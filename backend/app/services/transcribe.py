@@ -177,11 +177,14 @@ class BatchEngine:
         for entry in self._client.messages.batches.results(api_batch_id):
             result = entry.result
             transcription = None
-            tokens_in = tokens_out = None
+            tokens_in = tokens_out = tokens_cache_write = tokens_cache_read = None
             if result.type == "succeeded":
                 text_blocks = [b.text for b in result.message.content if b.type == "text"]
-                tokens_in = result.message.usage.input_tokens
-                tokens_out = result.message.usage.output_tokens
+                usage = result.message.usage
+                tokens_in = usage.input_tokens
+                tokens_out = usage.output_tokens
+                tokens_cache_write = usage.cache_creation_input_tokens
+                tokens_cache_read = usage.cache_read_input_tokens
                 try:
                     transcription = _parse_transcription_json("".join(text_blocks))
                 except (json.JSONDecodeError, IndexError):
@@ -193,6 +196,8 @@ class BatchEngine:
                     "transcription": transcription,
                     "tokens_in": tokens_in,
                     "tokens_out": tokens_out,
+                    "tokens_cache_write": tokens_cache_write,
+                    "tokens_cache_read": tokens_cache_read,
                 }
             )
         return results

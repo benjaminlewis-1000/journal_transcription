@@ -8,6 +8,7 @@ from __future__ import annotations
 from sqlalchemy.orm import Session
 
 from app.models import Batch, Page, Project, Run
+from app.services.pricing import compute_cost
 from app.services.transcribe import BatchEngine
 from app.services.transcription_results import attach_transcription
 
@@ -42,6 +43,16 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
         run.raw_json = page_json
         run.tokens_in = entry["tokens_in"]
         run.tokens_out = entry["tokens_out"]
+        run.tokens_cache_write = entry["tokens_cache_write"]
+        run.tokens_cache_read = entry["tokens_cache_read"]
+        run.cost = compute_cost(
+            model=run.model,
+            input_tokens=entry["tokens_in"] or 0,
+            output_tokens=entry["tokens_out"] or 0,
+            cache_write_tokens=entry["tokens_cache_write"] or 0,
+            cache_read_tokens=entry["tokens_cache_read"] or 0,
+            batch=True,
+        )
 
         page = db.get(Page, page_id)
         attach_transcription(db, page, run, page_json)
@@ -49,4 +60,4 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
 
     batch.status = "collected"
     db.commit()
-    return {"status": status, "collected": collected}
+    return {"status": status, "collected": collected, "total_cost": sum(r.cost for r in batch.runs if r.cost)}

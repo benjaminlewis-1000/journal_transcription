@@ -217,6 +217,10 @@ class Run(Base):
     raw_json: Mapped[dict] = mapped_column(JSON, default=dict)
     tokens_in: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tokens_out: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Split out from tokens_in because they're priced differently (see
+    # app/services/pricing.py) -- tokens_in is the uncached portion only.
+    tokens_cache_write: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_cache_read: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cost: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 

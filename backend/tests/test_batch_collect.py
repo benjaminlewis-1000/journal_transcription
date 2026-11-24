@@ -17,14 +17,19 @@ def _text_block(text):
     return SimpleNamespace(type="text", text=text)
 
 
-def _succeeded_entry(custom_id, text, input_tokens=100, output_tokens=50):
+def _succeeded_entry(custom_id, text, input_tokens=100, output_tokens=50, cache_write=0, cache_read=0):
     return SimpleNamespace(
         custom_id=custom_id,
         result=SimpleNamespace(
             type="succeeded",
             message=SimpleNamespace(
                 content=[_text_block(text)],
-                usage=SimpleNamespace(input_tokens=input_tokens, output_tokens=output_tokens),
+                usage=SimpleNamespace(
+                    input_tokens=input_tokens,
+                    output_tokens=output_tokens,
+                    cache_creation_input_tokens=cache_write,
+                    cache_read_input_tokens=cache_read,
+                ),
             ),
         ),
     )
@@ -57,6 +62,8 @@ def test_collect_unwraps_real_sdk_result_shape_including_json_fence():
         "transcription": {"lines": [{"n": 1, "text": "hello"}]},
         "tokens_in": 100,
         "tokens_out": 50,
+        "tokens_cache_write": 0,
+        "tokens_cache_read": 0,
     }
     assert results[1]["status"] == "errored"
     assert results[1]["transcription"] is None
@@ -111,28 +118,48 @@ def _make_project_with_submitted_page(db, tmp_path):
 def test_collect_batch_results_populates_page_text_from_real_shaped_result(db_session, tmp_path, monkeypatch):
     project, page, batch = _make_project_with_submitted_page(db_session, tmp_path)
     fake_engine = _FakeBatchEngine([
-        {"custom_id": page.id, "status": "succeeded", "transcription": {"lines": [{"n": 1, "text": "Dear diary"}]}, "tokens_in": 10, "tokens_out": 5}
+        {
+            "custom_id": page.id,
+            "status": "succeeded",
+            "transcription": {"lines": [{"n": 1, "text": "Dear diary"}]},
+            "tokens_in": 1_000_000,
+            "tokens_out": 1_000_000,
+            "tokens_cache_write": 0,
+            "tokens_cache_read": 0,
+        }
     ])
     monkeypatch.setattr("app.services.batch_collect.BatchEngine", lambda owner_id=None: fake_engine)
 
     result = collect_batch_results(db_session, batch)
 
-    assert result == {"status": "ended", "collected": 1}
+    assert result == {"status": "ended", "collected": 1, "total_cost": 6.00}  # (2+10)/2 batch-discounted
     db_session.refresh(page)
     assert page.status == "transcribed"
     page_text = db_session.query(PageText).filter_by(page_id=page.id).one()
     assert page_text.text == "Dear diary"
+    run = db_session.query(Run).filter_by(page_id=page.id).one()
+    assert run.cost == 6.00
+    assert run.tokens_cache_write == 0
+    assert run.tokens_cache_read == 0
 
 
 def test_collect_batch_results_resets_page_to_ready_on_unparseable_result(db_session, tmp_path, monkeypatch):
     project, page, batch = _make_project_with_submitted_page(db_session, tmp_path)
     fake_engine = _FakeBatchEngine([
-        {"custom_id": page.id, "status": "succeeded", "transcription": None, "tokens_in": None, "tokens_out": None}
+        {
+            "custom_id": page.id,
+            "status": "succeeded",
+            "transcription": None,
+            "tokens_in": None,
+            "tokens_out": None,
+            "tokens_cache_write": None,
+            "tokens_cache_read": None,
+        }
     ])
     monkeypatch.setattr("app.services.batch_collect.BatchEngine", lambda owner_id=None: fake_engine)
 
     result = collect_batch_results(db_session, batch)
 
-    assert result == {"status": "ended", "collected": 0}
+    assert result == {"status": "ended", "collected": 0, "total_cost": 0}
     db_session.refresh(page)
     assert page.status == "ready"
