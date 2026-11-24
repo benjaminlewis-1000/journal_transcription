@@ -7,9 +7,9 @@ from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
-from app.models import Batch, Page, PageText, Project, Run, Span
-from app.services.flagging import collect_flags
+from app.models import Batch, Page, Project, Run
 from app.services.transcribe import BatchEngine
+from app.services.transcription_results import attach_transcription
 
 
 def collect_batch_results(db: Session, batch: Batch) -> dict:
@@ -44,15 +44,7 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
         run.tokens_out = entry["tokens_out"]
 
         page = db.get(Page, page_id)
-        page_text = page.text or PageText(page_id=page.id, run_id=run.id, text="")
-        page_text.run_id = run.id
-        page_text.text = "\n".join(line["text"] for line in page_json.get("lines", []))
-        db.add(page_text)
-
-        for flag in collect_flags(page_json):
-            db.add(Span(run_id=run.id, line=flag.line, text=flag.text, alts=flag.alts, reason=flag.reason, source=flag.source, kind=flag.kind))
-
-        page.status = "transcribed"
+        attach_transcription(db, page, run, page_json)
         collected += 1
 
     batch.status = "collected"

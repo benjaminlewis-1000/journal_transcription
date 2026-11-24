@@ -81,6 +81,7 @@ def submit(project: str, notebook: str = None, engine: str = "batch", model: str
         UsageLimitError,
         require_transcription_enabled,
     )
+    from app.services.transcription_results import attach_transcription
 
     db = SessionLocal()
     try:
@@ -133,7 +134,8 @@ def submit(project: str, notebook: str = None, engine: str = "batch", model: str
                     break
                 run = Run(page_id=page.id, engine="cli", model=model or "default", raw_json=result)
                 db.add(run)
-                page.status = "transcribed"
+                db.flush()
+                attach_transcription(db, page, run, result)
                 done += 1
                 db.commit()
             typer.echo(f"Transcribed {done}/{len(pages)} pages via claude -p")
