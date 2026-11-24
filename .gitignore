@@ -24,3 +24,7 @@ data/
 
 # OS
 .DS_Store
+
+# Ad-hoc local scratch dirs (real page images/transcriptions pulled out
+# for manual testing) -- never meant to be committed.
+.scratch*/

@@ -33,16 +33,15 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
         run = db.query(Run).filter_by(page_id=page_id, batch_id=batch.id).one_or_none()
         if run is None:
             continue
-        result = entry["result"]
-        if result.get("type") != "succeeded":
+        page_json = entry["transcription"]
+        if entry["status"] != "succeeded" or page_json is None:
             page = db.get(Page, page_id)
-            page.status = "ready"  # errored/expired, not billed -> retry
+            page.status = "ready"  # errored/expired/unparseable, not billed -> retry
             continue
 
-        page_json = result["message"]["content"]  # parsed JSON per the transcription prompt
         run.raw_json = page_json
-        run.tokens_in = result["message"].get("usage", {}).get("input_tokens")
-        run.tokens_out = result["message"].get("usage", {}).get("output_tokens")
+        run.tokens_in = entry["tokens_in"]
+        run.tokens_out = entry["tokens_out"]
 
         page = db.get(Page, page_id)
         page_text = page.text or PageText(page_id=page.id, run_id=run.id, text="")

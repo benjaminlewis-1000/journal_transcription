@@ -16,6 +16,16 @@ file-naming scheme, bulk engine choice, split auto-approve threshold, etc.)
 live in the build outline doc this scaffold was generated from, not in this
 file — ask the user for it if you need that context.
 
+## Git
+
+Commit frequently rather than batching many unrelated changes into one
+commit — the user has explicitly asked for this. Always check for
+secrets before committing (`git add -A -n` dry run + grep for
+secret-like patterns + `git check-ignore -v` spot-checks on
+`.env`/`secrets/`/credential paths) — don't trust `.gitignore` as
+written without verifying it against the real paths `docker-compose.yml`
+mounts.
+
 ## Commands
 
 ### Backend (from `backend/`)

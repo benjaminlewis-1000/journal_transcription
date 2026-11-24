@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import base64
 import json
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -43,6 +44,16 @@ Portuguese (e.g. "25 Março 2010"); parse them to ISO regardless of language.
 
 MAX_BATCH_PAYLOAD_BYTES = 256 * 1024 * 1024
 IMAGE_SIZE_OVERHEAD = 1.33  # base64 is ~33% larger than raw bytes
+
+_FENCE_RE = re.compile(r"^```(?:json)?\s*\n?|\n?```\s*$", re.MULTILINE)
+
+
+def _parse_transcription_json(text: str) -> dict:
+    """The model sometimes wraps its JSON response in a ```json ... ```
+    fence despite the prompt asking for bare JSON -- strip it before
+    parsing rather than trusting the instruction was followed exactly.
+    """
+    return json.loads(_FENCE_RE.sub("", text).strip())
 
 
 @dataclass
@@ -137,12 +148,41 @@ class BatchEngine:
         return batch.processing_status  # in_progress | ended | canceling | ...
 
     def collect(self, api_batch_id: str) -> list[dict]:
-        """Returns [{"custom_id", "result"}] for each finished request.
-        Results are downloadable for 29 days — collect promptly.
+        """Returns [{"custom_id", "status", "transcription", "tokens_in",
+        "tokens_out"}] for each finished request. Results are
+        downloadable for 29 days — collect promptly.
+
+        `entry.result` is a typed SDK object, not a dict -- on
+        "succeeded" its `.message.content` is a list of content blocks
+        (normally one text block), not a ready-made dict, and that
+        block's `.text` is the model's raw response text, which still
+        needs JSON parsing (and may be ```-fenced -- see
+        _parse_transcription_json). Caller treats "transcription": None
+        as not-billed/needs-retry the same way it already treats a
+        non-"succeeded" status.
         """
         results = []
         for entry in self._client.messages.batches.results(api_batch_id):
-            results.append({"custom_id": entry.custom_id, "result": entry.result})
+            result = entry.result
+            transcription = None
+            tokens_in = tokens_out = None
+            if result.type == "succeeded":
+                text_blocks = [b.text for b in result.message.content if b.type == "text"]
+                tokens_in = result.message.usage.input_tokens
+                tokens_out = result.message.usage.output_tokens
+                try:
+                    transcription = _parse_transcription_json("".join(text_blocks))
+                except (json.JSONDecodeError, IndexError):
+                    transcription = None
+            results.append(
+                {
+                    "custom_id": entry.custom_id,
+                    "status": result.type,
+                    "transcription": transcription,
+                    "tokens_in": tokens_in,
+                    "tokens_out": tokens_out,
+                }
+            )
         return results
 
 
@@ -168,7 +208,20 @@ class CliEngine:
             if "usage limit" in proc.stderr.lower() or "rate limit" in proc.stderr.lower():
                 raise UsageLimitError(proc.stderr)
             raise RuntimeError(f"claude -p failed for {page.page_id}: {proc.stderr}")
-        return json.loads(proc.stdout)
+
+        # `--output-format json` wraps the actual response in a CLI
+        # metadata envelope ({"result": "...", "usage": {...}, "total_cost_usd": ...,
+        # ...}) -- the transcription JSON itself is a *string* inside
+        # "result", not the top-level object, and that string is
+        # typically fenced in ```json ... ``` even though the prompt
+        # asks for bare JSON. Confirmed empirically against real pages
+        # before this fix: without unwrapping both layers, this returned
+        # the CLI envelope itself as if it were the transcription,
+        # which doesn't match TRANSCRIPTION_PROMPT's schema at all and
+        # would have silently broken flagging/stitch for every CLI-
+        # engine run.
+        envelope = json.loads(proc.stdout)
+        return _parse_transcription_json(envelope["result"])
 
 
 class UsageLimitError(RuntimeError):
