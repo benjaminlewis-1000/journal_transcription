@@ -64,12 +64,30 @@ export interface SplitQueueItem {
   width: number | null;
 }
 
+export interface ReviewLine {
+  n: number;
+  text: string;
+  new_paragraph: boolean;
+  y: number | null; // best-effort vertical anchor on the page image (OCR-matched), or interpolated
+}
+
+export interface ReviewFlag {
+  id: string;
+  line: number;
+  text: string;
+  alts: string[];
+  reason: string;
+  status: string; // open|accepted|edited
+  kind: string; // uncertain|awkward
+  bbox: { x0: number; y0: number; x1: number; y1: number } | null;
+}
+
 export interface ReviewPage {
   page_id: string;
   image_path: string;
   status: string;
-  text: string | null;
-  flags: { id: string; line: number; text: string; alts: string[]; reason: string; status: string }[];
+  lines: ReviewLine[];
+  flags: ReviewFlag[];
 }
 
 export const api = {
@@ -132,13 +150,13 @@ export const api = {
     `/projects/${projectId}/pages/review-queue`
   ),
   getPage: (projectId: string, pageId: string) => request<ReviewPage>(`/projects/${projectId}/pages/${pageId}`),
-  updatePageText: (projectId: string, pageId: string, text: string) =>
-    request(`/projects/${projectId}/pages/${pageId}/text`, { method: "PUT", body: JSON.stringify({ text }) }),
-  resolveFlag: (projectId: string, pageId: string, spanId: string, acceptAlt?: number) =>
-    request(
-      `/projects/${projectId}/pages/${pageId}/flags/${spanId}/resolve${acceptAlt !== undefined ? `?accept_alt=${acceptAlt}` : ""}`,
-      { method: "POST" }
-    ),
+  updatePageText: (projectId: string, pageId: string, lines: { n: number; text: string; new_paragraph: boolean }[]) =>
+    request(`/projects/${projectId}/pages/${pageId}/text`, { method: "PUT", body: JSON.stringify({ lines }) }),
+  resolveFlag: (projectId: string, pageId: string, spanId: string, resolution: { acceptAlt?: number; customText?: string } = {}) =>
+    request(`/projects/${projectId}/pages/${pageId}/flags/${spanId}/resolve`, {
+      method: "POST",
+      body: JSON.stringify({ accept_alt: resolution.acceptAlt ?? null, custom_text: resolution.customText ?? null }),
+    }),
   bulkApprove: (projectId: string, pageIds: string[]) =>
     request(`/projects/${projectId}/pages/bulk-approve`, { method: "POST", body: JSON.stringify(pageIds) }),
 

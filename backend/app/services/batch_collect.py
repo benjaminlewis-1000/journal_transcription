@@ -50,7 +50,7 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
         db.add(page_text)
 
         for flag in collect_flags(page_json):
-            db.add(Span(run_id=run.id, line=flag.line, text=flag.text, alts=flag.alts, reason=flag.reason, source=flag.source))
+            db.add(Span(run_id=run.id, line=flag.line, text=flag.text, alts=flag.alts, reason=flag.reason, source=flag.source, kind=flag.kind))
 
         page.status = "transcribed"
         collected += 1

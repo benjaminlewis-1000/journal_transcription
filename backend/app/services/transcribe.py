@@ -30,12 +30,24 @@ line breaks. Return ONLY JSON matching this shape, nothing else:
   "date_header": {"raw": "<as written, or null>", "iso": "<YYYY-MM-DD or null>", "weekday": "<or null>"},
   "starts_mid_sentence": <bool>,
   "ends_mid_sentence": <bool>,
-  "lines": [{"n": <line number>, "text": "<transcribed line>"}],
+  "lines": [{"n": <line number>, "text": "<transcribed line>", "new_paragraph": <bool>}],
   "uncertain": [{"line": <n>, "text": "<word or phrase>", "alts": ["<alternative>"], "reason": "<why unsure>"}],
+  "awkward": [{"line": <n>, "text": "<word or phrase>", "alts": ["<alternative reading>"], "reason": "<why this seems like a possible misread>"}],
   "strikethrough": [{"line": <n>, "text": "<struck text>"}],
   "underlined": [{"line": <n>, "text": "<underlined text>"}],
   "non_english": [{"line": <n>, "text": "<span>", "lang": "<ISO 639-1 code>"}]
 }
+
+"new_paragraph" is true for the first line of a new paragraph (a visible
+indent, a blank line before it, or just a clear topic shift) and false for
+a line that continues the previous paragraph.
+
+"awkward" is a *different* signal from "uncertain": list a word or phrase
+here if you read it confidently from the handwriting but the resulting
+sentence seems semantically odd, ungrammatical, or doesn't quite make
+sense in context — that can mean a word was misread even though the
+letters themselves weren't ambiguous. Leave it empty if nothing reads
+strangely; don't force entries here.
 
 List every word or phrase you are not confident about in "uncertain" — it is
 far better to over-flag than to silently guess. Date headers may be in

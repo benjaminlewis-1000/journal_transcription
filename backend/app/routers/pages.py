@@ -5,7 +5,8 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, require_project_role
 from app.db import get_db
 from app.models import Page, PageText, Run, Span
-from app.schemas import PageTextUpdate
+from app.schemas import FlagResolve, PageLinesUpdate
+from app.services.pages_review import assemble_paragraph_text, build_review_detail
 
 router = APIRouter(prefix="/projects/{project_id}/pages", tags=["pages"])
 
@@ -48,31 +49,23 @@ def get_page_image(project_id: str, page_id: str, current: CurrentUser = Depends
 @router.get("/{page_id}")
 def get_page(project_id: str, page_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
     page = _get_page_in_project(db, project_id, page_id)
-    accepted_run = next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
-    spans = accepted_run.spans if accepted_run else []
-    return {
-        "page_id": page.id,
-        "image_path": page.image_path,
-        "status": page.status,
-        "text": page.text.text if page.text else None,
-        "flags": [
-            {"id": s.id, "line": s.line, "text": s.text, "alts": s.alts, "reason": s.reason, "status": s.review_status}
-            for s in spans
-        ],
-    }
+    return build_review_detail(db, page)
 
 
 @router.put("/{page_id}/text")
-def update_text(project_id: str, page_id: str, body: PageTextUpdate, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
-    """A human edit. Never overwritten by a later re-run (page.status moving
-    back to `ready` for retry attaches a *new* run; the accepted `run_id`
-    only changes here).
+def update_text(project_id: str, page_id: str, body: PageLinesUpdate, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    """A human edit, submitted as the per-line review state. Reassembled
+    into paragraph-flowed text (assemble_paragraph_text) for
+    page_text.text, which is what export/stitching actually consumes.
+    Never overwritten by a later re-run (page.status moving back to
+    `ready` for retry attaches a *new* run; the accepted `run_id` only
+    changes here).
     """
     page = _get_page_in_project(db, project_id, page_id)
 
     if page.text is None:
         raise HTTPException(status_code=400, detail="page has no transcription run yet")
-    page.text.text = body.text
+    page.text.text = assemble_paragraph_text([line.model_dump() for line in body.lines])
     page.text.edited_by_human = True
     page.text.edited_by_user_id = current.user.id
     page.status = "reviewed"
@@ -81,14 +74,28 @@ def update_text(project_id: str, page_id: str, body: PageTextUpdate, current: Cu
 
 
 @router.post("/{page_id}/flags/{span_id}/resolve")
-def resolve_flag(project_id: str, page_id: str, span_id: str, accept_alt: int | None = None, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+def resolve_flag(project_id: str, page_id: str, span_id: str, body: FlagResolve, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    """Records the human's decision on this one flagged span -- it does
+    *not* splice the resolution into the page's actual line text or
+    page_text.text. The review UI is responsible for applying the
+    chosen replacement into its local line state and including it in
+    the eventual PUT .../text save; this endpoint is just the flag's
+    own bookkeeping (so the review queue's open-flag count drops, and
+    there's a record of what was chosen) independent of whether/when
+    the page's text is actually saved.
+    """
     _get_page_in_project(db, project_id, page_id)
     span = db.get(Span, span_id)
     if span is None or span.run.page_id != page_id:
         raise HTTPException(status_code=404)
-    if accept_alt is not None:
-        span.text = span.alts[accept_alt]
-    span.review_status = "accepted" if accept_alt is None else "edited"
+    if body.custom_text is not None:
+        span.text = body.custom_text
+        span.review_status = "edited"
+    elif body.accept_alt is not None:
+        span.text = span.alts[body.accept_alt]
+        span.review_status = "edited"
+    else:
+        span.review_status = "accepted"
     db.commit()
     return {"ok": True}
 

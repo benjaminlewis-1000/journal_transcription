@@ -80,6 +80,25 @@ class PageTextUpdate(BaseModel):
     text: str
 
 
+class ReviewLineUpdate(BaseModel):
+    n: int
+    text: str
+    new_paragraph: bool = False
+
+
+class PageLinesUpdate(BaseModel):
+    """Per-line review edits -- reassembled server-side into the
+    paragraph-flowed text page_text.text actually stores (see
+    app/services/pages_review.py's assemble_paragraph_text)."""
+
+    lines: list[ReviewLineUpdate]
+
+
+class FlagResolve(BaseModel):
+    accept_alt: int | None = None
+    custom_text: str | None = None
+
+
 class EntryOut(BaseModel):
     id: str
     date: date | None

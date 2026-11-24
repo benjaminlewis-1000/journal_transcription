@@ -14,8 +14,11 @@ const PAGE: ReviewPage = {
   page_id: "pg1",
   image_path: "/img.jpg",
   status: "transcribed",
-  text: "Hello world",
-  flags: [{ id: "f1", line: 1, text: "wrld", alts: ["world"], reason: "unclear", status: "open" }],
+  lines: [
+    { n: 1, text: "Hello wrld", new_paragraph: true, y: null },
+    { n: 2, text: "second line", new_paragraph: false, y: null },
+  ],
+  flags: [{ id: "f1", line: 1, text: "wrld", alts: ["world"], reason: "unclear", status: "open", kind: "uncertain", bbox: null }],
 };
 
 function renderReview() {
@@ -31,7 +34,7 @@ function renderReview() {
 }
 
 describe("TranscriptionReview", () => {
-  it("opens a queued page and shows its text and flags", async () => {
+  it("opens a queued page and shows its lines with the flagged word highlighted", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1 }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
 
@@ -41,25 +44,48 @@ describe("TranscriptionReview", () => {
     await waitFor(() => expect(screen.getByText(/pg1/)).toBeInTheDocument());
     await user.click(screen.getByText(/pg1/));
 
-    expect(await screen.findByDisplayValue("Hello world")).toBeInTheDocument();
-    expect(screen.getByText(/unclear/)).toBeInTheDocument();
-    expect(screen.getByText('Use "world"')).toBeInTheDocument();
+    expect(await screen.findByText("wrld")).toBeInTheDocument();
+    expect(screen.getByText("second line")).toBeInTheDocument();
   });
 
-  it("saves edited text and removes the page from the queue", async () => {
+  it("clicking a flagged word offers alternatives and resolves it", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1 }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await user.click(await screen.findByText(/pg1/));
+    await user.click(await screen.findByText("wrld"));
+
+    const altButton = await screen.findByRole("button", { name: "world" });
+    await user.click(altButton);
+
+    await waitFor(() => expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: 0, customText: undefined }));
+    expect(await screen.findByText("world")).toBeInTheDocument();
+    expect(screen.queryByText("wrld")).not.toBeInTheDocument();
+  });
+
+  it("clicking elsewhere on a line makes the whole line editable, and saves per-line", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1 }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
 
     const user = userEvent.setup();
     renderReview();
-
     await user.click(await screen.findByText(/pg1/));
-    const textarea = await screen.findByDisplayValue("Hello world");
-    await user.clear(textarea);
-    await user.type(textarea, "Edited text");
-    await user.click(screen.getByRole("button", { name: "Save" }));
+    await user.click(await screen.findByText("second line"));
 
-    await waitFor(() => expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", "Edited text"));
+    const input = await screen.findByDisplayValue("second line");
+    await user.clear(input);
+    await user.type(input, "edited second line");
+    await user.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [
+        { n: 1, text: "Hello wrld", new_paragraph: true },
+        { n: 2, text: "edited second line", new_paragraph: false },
+      ])
+    );
   });
 });

@@ -1,0 +1,113 @@
+from app.models import Notebook, Page, PageText, Project, ProjectMember, Run, Scan, Span, User
+from tests.conftest import auth_headers
+
+AUTH_SUBJECT = "editor-a"
+
+
+def _add_member(db, auth_subject, project_id, role):
+    user = User(auth_subject=auth_subject, display_name=auth_subject)
+    db.add(user)
+    db.flush()
+    db.add(ProjectMember(project_id=project_id, user_id=user.id, role=role))
+    db.commit()
+    return user
+
+
+def _make_page_with_run(db, tmp_path, raw_json, spans=()):
+    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path))
+    db.add(project)
+    db.flush()
+    notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")
+    db.add(notebook)
+    db.flush()
+    img_path = tmp_path / "p0.jpg"
+    img_path.write_bytes(b"fake-jpeg-bytes")
+    scan = Scan(notebook_id=notebook.id, filename="p0.jpg", source_ref=str(img_path), file_hash="h0")
+    db.add(scan)
+    db.flush()
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", image_path=str(img_path), status="transcribed")
+    db.add(page)
+    db.flush()
+    run = Run(page_id=page.id, engine="cli", model="claude-sonnet-5-5", raw_json=raw_json)
+    db.add(run)
+    db.flush()
+    db.add(PageText(page_id=page.id, run_id=run.id, text="whatever"))
+    for s in spans:
+        s.run_id = run.id
+        db.add(s)
+    db.commit()
+    db.refresh(page)
+    return project, page
+
+
+def test_get_page_returns_lines_and_flags(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world", "new_paragraph": True}]}
+    span = Span(line=1, text="Hello", alts=["Hallo"], reason="unclear", kind="uncertain")
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+    _add_member(db_session, AUTH_SUBJECT, project.id, "viewer")
+
+    resp = client.get(f"/projects/{project.id}/pages/{page.id}", headers=auth_headers(AUTH_SUBJECT))
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["lines"] == [{"n": 1, "text": "Hello world", "new_paragraph": True, "y": None}]
+    assert body["flags"][0]["text"] == "Hello"
+    assert body["flags"][0]["kind"] == "uncertain"
+
+
+def test_update_text_assembles_lines_into_paragraphs_and_marks_reviewed(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "original", "new_paragraph": True}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    resp = client.put(
+        f"/projects/{project.id}/pages/{page.id}/text",
+        json={"lines": [
+            {"n": 1, "text": "First paragraph line one.", "new_paragraph": True},
+            {"n": 2, "text": "line two.", "new_paragraph": False},
+            {"n": 3, "text": "Second paragraph.", "new_paragraph": True},
+        ]},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+
+    assert resp.status_code == 200
+    db_session.refresh(page)
+    assert page.text.text == "First paragraph line one. line two.\n\nSecond paragraph."
+    assert page.text.edited_by_human is True
+    assert page.status == "reviewed"
+
+
+def test_resolve_flag_with_custom_text(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world", "new_paragraph": True}]}
+    span = Span(line=1, text="Hello", alts=["Hallo"], reason="unclear", kind="uncertain")
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    resp = client.post(
+        f"/projects/{project.id}/pages/{page.id}/flags/{span.id}/resolve",
+        json={"custom_text": "Howdy"},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+
+    assert resp.status_code == 200
+    db_session.refresh(span)
+    assert span.text == "Howdy"
+    assert span.review_status == "edited"
+
+
+def test_resolve_flag_accept_as_is(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world", "new_paragraph": True}]}
+    span = Span(line=1, text="Hello", alts=["Hallo"], reason="unclear", kind="uncertain")
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    resp = client.post(
+        f"/projects/{project.id}/pages/{page.id}/flags/{span.id}/resolve",
+        json={},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+
+    assert resp.status_code == 200
+    db_session.refresh(span)
+    assert span.text == "Hello"
+    assert span.review_status == "accepted"

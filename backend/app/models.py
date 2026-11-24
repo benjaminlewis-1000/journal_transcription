@@ -234,8 +234,9 @@ class Span(Base):
     text: Mapped[str] = mapped_column(Text, nullable=False)
     alts: Mapped[list] = mapped_column(JSON, default=list)
     reason: Mapped[str | None] = mapped_column(String, nullable=True)
-    bbox: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # phase 2: word box from Vision
+    bbox: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # word box from Vision OCR, fuzzy-matched (see app/services/ocr_align.py)
     source: Mapped[str] = mapped_column(String, default="claude")  # claude|vision|disagreement
+    kind: Mapped[str] = mapped_column(String, default="uncertain")  # uncertain|awkward -- see TRANSCRIPTION_PROMPT
     review_status: Mapped[str] = mapped_column(String, default="open")  # open|accepted|edited
 
     run: Mapped["Run"] = relationship(back_populates="spans")

@@ -1,0 +1,87 @@
+from app.models import Notebook, OcrRun, OcrWord, Page, PageText, Project, Run, Scan, Span
+from app.services.pages_review import assemble_paragraph_text, build_review_detail
+
+OWNER = "admin-a"
+
+
+def test_assemble_paragraph_text_joins_within_and_breaks_between_paragraphs():
+    lines = [
+        {"n": 1, "text": "First line of", "new_paragraph": True},
+        {"n": 2, "text": "the opening paragraph.", "new_paragraph": False},
+        {"n": 3, "text": "A new thought starts here.", "new_paragraph": True},
+    ]
+    assert assemble_paragraph_text(lines) == "First line of the opening paragraph.\n\nA new thought starts here."
+
+
+def test_assemble_paragraph_text_skips_blank_lines():
+    lines = [
+        {"n": 1, "text": "Some text.", "new_paragraph": True},
+        {"n": 2, "text": "   ", "new_paragraph": False},
+        {"n": 3, "text": "More text.", "new_paragraph": False},
+    ]
+    assert assemble_paragraph_text(lines) == "Some text. More text."
+
+
+def _make_page_with_run(db, tmp_path, raw_json, spans=()):
+    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=OWNER)
+    db.add(project)
+    db.flush()
+    notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")
+    db.add(notebook)
+    db.flush()
+    img_path = tmp_path / "p0.jpg"
+    img_path.write_bytes(b"fake-jpeg-bytes")
+    scan = Scan(notebook_id=notebook.id, filename="p0.jpg", source_ref=str(img_path), file_hash="h0")
+    db.add(scan)
+    db.flush()
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", image_path=str(img_path), status="transcribed")
+    db.add(page)
+    db.flush()
+    run = Run(page_id=page.id, engine="cli", model="claude-sonnet-5-5", raw_json=raw_json)
+    db.add(run)
+    db.flush()
+    db.add(PageText(page_id=page.id, run_id=run.id, text="whatever"))
+    for s in spans:
+        db.add(s)
+        s.run_id = run.id
+    db.commit()
+    db.refresh(page)
+    return page
+
+
+def test_build_review_detail_without_ocr_leaves_bbox_none(db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world", "new_paragraph": True}]}
+    span = Span(line=1, text="Hello", alts=["Hallo"], reason="unclear", kind="uncertain")
+    page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+
+    detail = build_review_detail(db_session, page)
+
+    assert detail["lines"] == [{"n": 1, "text": "Hello world", "new_paragraph": True, "y": None}]
+    assert detail["flags"][0]["bbox"] is None
+    assert detail["flags"][0]["kind"] == "uncertain"
+
+
+def test_build_review_detail_resolves_bbox_from_ocr_words(db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Our large group meeting", "new_paragraph": True}]}
+    span = Span(line=1, text="large", alts=[], reason="unclear", kind="uncertain")
+    page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db_session.add(ocr_run)
+    db_session.flush()
+    for i, text in enumerate(["Our", "large", "group", "meeting"]):
+        x0 = i * 100
+        db_session.add(
+            OcrWord(
+                ocr_run_id=ocr_run.id,
+                line=0,
+                text=text,
+                bbox={"vertices": [{"x": x0, "y": 10}, {"x": x0 + 90, "y": 10}, {"x": x0 + 90, "y": 30}, {"x": x0, "y": 30}]},
+            )
+        )
+    db_session.commit()
+
+    detail = build_review_detail(db_session, page)
+
+    assert detail["flags"][0]["bbox"] == {"x0": 100, "y0": 10, "x1": 190, "y1": 30}
+    assert detail["lines"][0]["y"] == 20  # midpoint of the whole line's merged bbox (y0=10, y1=30)

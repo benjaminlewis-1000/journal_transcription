@@ -22,13 +22,25 @@ class FlaggedSpan:
     reason: str
     alts: list[str] = field(default_factory=list)
     source: str = "claude"
+    kind: str = "uncertain"  # uncertain|awkward -- see TRANSCRIPTION_PROMPT
 
 
 def flags_from_model_output(page_json: dict) -> list[FlaggedSpan]:
-    return [
+    """"uncertain" (handwriting itself was ambiguous) and "awkward" (read
+    confidently, but the resulting sentence looks like a possible
+    misread) are different signals -- kept as separate `kind`s so the
+    review UI can distinguish them, even though both become spans the
+    same way.
+    """
+    flags = [
         FlaggedSpan(line=u["line"], text=u["text"], reason=u.get("reason", "model uncertain"), alts=u.get("alts", []))
         for u in page_json.get("uncertain", [])
     ]
+    flags += [
+        FlaggedSpan(line=a["line"], text=a["text"], reason=a.get("reason", "reads awkwardly"), alts=a.get("alts", []), kind="awkward")
+        for a in page_json.get("awkward", [])
+    ]
+    return flags
 
 
 def flags_from_disagreement(lines_a: list[dict], lines_b: list[dict]) -> list[FlaggedSpan]:
