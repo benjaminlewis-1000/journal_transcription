@@ -10,6 +10,7 @@ import { useEffect, useState } from "react";
 import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { api } from "./api/client";
 import SetupStatusBanner from "./components/SetupStatusBanner";
+import TimezoneReminderBanner from "./components/TimezoneReminderBanner";
 import { SetupStatusProvider } from "./context/SetupStatusContext";
 import AccountPage from "./pages/AccountPage";
 import AdminPanel from "./pages/AdminPanel";
@@ -26,6 +27,7 @@ const AUTHELIA_URL = import.meta.env.VITE_AUTHELIA_URL ?? "https://auth.example.
 export default function App() {
   const [isAdmin, setIsAdmin] = useState(false);
   const [displayName, setDisplayName] = useState<string | null>(null);
+  const [timezone, setTimezone] = useState<string | null>(null);
   const location = useLocation();
 
   useEffect(() => {
@@ -34,6 +36,7 @@ export default function App() {
       .then((me) => {
         setIsAdmin(me.is_admin);
         setDisplayName(me.display_name);
+        setTimezone(me.timezone);
       })
       .catch(() => undefined);
   }, []);
@@ -111,6 +114,7 @@ export default function App() {
       <AppShell.Main>
         <SetupStatusProvider isAdmin={isAdmin}>
           <SetupStatusBanner />
+          <TimezoneReminderBanner timezone={timezone} />
           <Routes>
             <Route path="/" element={<ProjectList />} />
             <Route path="/account" element={<AccountPage />} />

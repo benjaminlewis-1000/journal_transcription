@@ -7,9 +7,15 @@ import { renderWithProviders } from "../test/renderWithProviders";
 
 vi.mock("../api/client");
 
+function mockUsageAndProjects() {
+  vi.mocked(api.myUsage).mockResolvedValue([]);
+  vi.mocked(api.listProjects).mockResolvedValue([]);
+}
+
 describe("AccountPage", () => {
   it("shows who's signed in and their current timezone", async () => {
     vi.mocked(api.me).mockResolvedValue({ id: "1", auth_subject: "mom", display_name: "Mom", is_admin: false, timezone: "America/New_York" });
+    mockUsageAndProjects();
 
     renderWithProviders(<AccountPage />);
 
@@ -20,6 +26,7 @@ describe("AccountPage", () => {
   it("lets a non-admin user change and save their own timezone", async () => {
     vi.mocked(api.me).mockResolvedValue({ id: "1", auth_subject: "mom", display_name: "Mom", is_admin: false, timezone: "UTC" });
     vi.mocked(api.updateMyPreferences).mockResolvedValue({ id: "1", auth_subject: "mom", display_name: "Mom", is_admin: false, timezone: "Asia/Tokyo" });
+    mockUsageAndProjects();
     const user = userEvent.setup();
 
     renderWithProviders(<AccountPage />);

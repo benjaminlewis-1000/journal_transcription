@@ -39,3 +39,38 @@ def test_setting_timezone_does_not_affect_other_users(client, db_session):
 
     other = client.get("/me", headers=auth_headers("dad"))
     assert other.json()["timezone"] == "UTC"
+
+
+def test_my_usage_returns_only_the_caller_s_own_sessions(client, db_session):
+    from datetime import datetime
+
+    from app.models import ActivitySession, Project, User
+
+    me = db_session.query(User).filter_by(auth_subject="mom").one_or_none()
+    if me is None:
+        me = User(auth_subject="mom", display_name="mom")
+        db_session.add(me)
+        db_session.flush()
+    other = User(auth_subject="dad", display_name="dad")
+    db_session.add(other)
+    db_session.flush()
+    project = Project(name="p", source_type="local", source_path_or_folder_id="/x")
+    db_session.add(project)
+    db_session.flush()
+
+    db_session.add(ActivitySession(user_id=me.id, project_id=project.id, started_at=datetime(2026, 1, 1, 10, 0, 0), last_seen_at=datetime(2026, 1, 1, 10, 2, 0)))
+    db_session.add(ActivitySession(user_id=other.id, project_id=project.id, started_at=datetime(2026, 1, 1, 11, 0, 0), last_seen_at=datetime(2026, 1, 1, 11, 5, 0)))
+    db_session.commit()
+
+    resp = client.get("/me/usage", headers=auth_headers("mom"))
+    assert resp.status_code == 200
+    rows = resp.json()
+    assert len(rows) == 1
+    assert rows[0]["user_id"] == me.id
+    assert rows[0]["started_at"] == "2026-01-01T10:00:00Z"
+    assert rows[0]["seconds_active"] == 120
+
+
+def test_my_usage_does_not_require_admin(client, db_session):
+    resp = client.get("/me/usage", headers=auth_headers("mom"))
+    assert resp.status_code == 200

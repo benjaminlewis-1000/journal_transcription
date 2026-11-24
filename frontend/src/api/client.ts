@@ -210,6 +210,12 @@ export const api = {
     request<{ user_id: string; project_id: string | null; started_at: string; last_seen_at: string; seconds_active: number }[]>(
       `/admin/usage${projectId ? `?project_id=${projectId}` : ""}`
     ),
+  // Same shape as usageReport, but scoped to the caller's own sessions
+  // -- no admin role required.
+  myUsage: () =>
+    request<{ user_id: string; project_id: string | null; started_at: string; last_seen_at: string; seconds_active: number }[]>(
+      "/me/usage"
+    ),
   // actor_auth_subject and target are already human-readable (Authelia
   // username / project name), resolved server-side -- not raw ids.
   auditLog: () =>

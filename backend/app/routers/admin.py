@@ -3,7 +3,8 @@ from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_admin, require_credential_owner
 from app.db import get_db
-from app.models import ActivitySession, AuditLog, Project, ProjectMember, User
+from app.models import AuditLog, Project, ProjectMember, User
+from app.routers.activity import get_usage_rows
 from app.schemas import MemberIn
 from app.services.setup_check import check_setup
 
@@ -107,27 +108,7 @@ def usage_report(project_id: str | None = None, current: CurrentUser = Depends(r
     time is household-oversight data, not a secret, so any admin can see
     everyone's, across every project and admin.
     """
-    query = db.query(ActivitySession)
-
-    if project_id:
-        query = query.filter(ActivitySession.project_id == project_id)
-
-    return [
-        {
-            "user_id": row.user_id,
-            "project_id": row.project_id,
-            # "Z" suffix is load-bearing: every timestamp in this app is
-            # stored via datetime.utcnow() (naive, no tzinfo), and a
-            # naive isoformat() string with no timezone marker is parsed
-            # by JS Date() as *local* time, not UTC -- silently shifting
-            # every timestamp by the viewer's own UTC offset before any
-            # day/week/month bucketing even happens.
-            "started_at": row.started_at.isoformat() + "Z",
-            "last_seen_at": row.last_seen_at.isoformat() + "Z",
-            "seconds_active": round((row.last_seen_at - row.started_at).total_seconds(), 1),
-        }
-        for row in query.all()
-    ]
+    return get_usage_rows(db, project_id=project_id)
 
 
 @router.get("/audit-log")

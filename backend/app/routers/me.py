@@ -4,6 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, get_current_user
 from app.db import get_db
+from app.routers.activity import get_usage_rows
 
 router = APIRouter(tags=["me"])
 
@@ -41,3 +42,14 @@ def update_my_preferences(body: MyPreferencesUpdate, current: CurrentUser = Depe
         current.user.timezone = body.timezone
     db.commit()
     return _public_view(current)
+
+
+@router.get("/me/usage")
+def my_usage(current: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    """Self-service -- any authenticated user sees their own time, not
+    admin-gated the way the full cross-user usage_report is (see
+    app/routers/admin.py's usage_report for why that one stays
+    unscoped: household oversight, not a secret). Same shape as that
+    endpoint's rows, filtered to just this user.
+    """
+    return get_usage_rows(db, user_id=current.user.id)

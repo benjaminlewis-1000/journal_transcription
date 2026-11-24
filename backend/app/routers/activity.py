@@ -13,6 +13,37 @@ router = APIRouter(prefix="/activity", tags=["activity"])
 IDLE_GAP = timedelta(minutes=2)
 
 
+def get_usage_rows(db: Session, user_id: str | None = None, project_id: str | None = None) -> list[dict]:
+    """The one place that builds a usage-report response -- both the
+    admin usage_report (everyone, optionally one project) and the
+    self-service /me/usage (this caller only) call this directly
+    rather than each building their own query + serialization.
+    """
+    query = db.query(ActivitySession)
+    if user_id:
+        query = query.filter(ActivitySession.user_id == user_id)
+    if project_id:
+        query = query.filter(ActivitySession.project_id == project_id)
+    rows = query.all()
+
+    return [
+        {
+            "user_id": row.user_id,
+            "project_id": row.project_id,
+            # "Z" suffix is load-bearing: every timestamp in this app is
+            # stored via datetime.utcnow() (naive, no tzinfo), and a
+            # naive isoformat() string with no timezone marker is parsed
+            # by JS Date() as *local* time, not UTC -- silently shifting
+            # every timestamp by the viewer's own UTC offset before any
+            # day/week/month bucketing even happens.
+            "started_at": row.started_at.isoformat() + "Z",
+            "last_seen_at": row.last_seen_at.isoformat() + "Z",
+            "seconds_active": round((row.last_seen_at - row.started_at).total_seconds(), 1),
+        }
+        for row in rows
+    ]
+
+
 @router.post("/heartbeat")
 def heartbeat(body: HeartbeatIn, current: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
     """Browser sends this every 30s while there's been mouse/key/scroll/
