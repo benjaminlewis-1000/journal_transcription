@@ -1,0 +1,316 @@
+import numpy as np
+from PIL import Image
+
+from app.config import Settings
+from app.models import Notebook, Page, Scan
+from app.routers.scans import score_pending_scans
+from tests.conftest import auth_headers
+
+
+def _make_project(client, headers, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    resp = client.post(
+        "/projects",
+        json={"name": "Mission", "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+        headers=headers,
+    )
+    return resp.json()["id"]
+
+
+def _spread_image(path, width=1200, height=800, spine_x=600):
+    arr = np.full((height, width), 230, dtype=np.uint8)
+    arr[:, spine_x - 10:spine_x + 10] = 30
+    Image.fromarray(arr, mode="L").convert("RGB").save(path, "JPEG")
+
+
+def _single_page_image(path, width=700, height=1000):
+    arr = np.full((height, width), 230, dtype=np.uint8)
+    Image.fromarray(arr, mode="L").convert("RGB").save(path, "JPEG")
+
+
+def test_a_non_spread_scan_becomes_a_single_page_automatically(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "page1.jpg"
+    _single_page_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="page1.jpg", source_ref=str(img_path), file_hash="h1")
+    db_session.add(scan)
+    db_session.commit()
+
+    score_pending_scans(db_session, notebook.id)
+
+    db_session.refresh(scan)
+    assert scan.is_spread is False
+    assert scan.split_status == "auto"
+    pages = db_session.query(Page).filter_by(scan_id=scan.id).all()
+    assert len(pages) == 1
+    assert pages[0].side == "single"
+    assert pages[0].status == "ready"
+
+    # Never enters the manual split queue -- nothing to review.
+    resp = client.get(f"/projects/{project_id}/notebooks/{notebook.id}/split-queue", headers=headers)
+    assert resp.json() == []
+
+
+def test_a_spread_scan_is_left_pending_for_manual_split_review(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "spread1.jpg"
+    _spread_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="spread1.jpg", source_ref=str(img_path), file_hash="h2")
+    db_session.add(scan)
+    db_session.commit()
+
+    score_pending_scans(db_session, notebook.id)
+
+    db_session.refresh(scan)
+    assert scan.is_spread is True
+    assert scan.split_status == "pending"
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 0
+
+    resp = client.get(f"/projects/{project_id}/notebooks/{notebook.id}/split-queue", headers=headers)
+    assert [item["scan_id"] for item in resp.json()] == [scan.id]
+
+
+def test_approve_split_creates_left_and_right_pages(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "spread2.jpg"
+    _spread_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="spread2.jpg", source_ref=str(img_path), file_hash="h3")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    resp = client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers)
+    assert resp.status_code == 200
+    pages = db_session.query(Page).filter_by(scan_id=scan.id).order_by(Page.side).all()
+    assert [p.side for p in pages] == ["L", "R"]
+    db_session.refresh(scan)
+    assert scan.split_status == "reviewed"
+
+
+def test_fix_rotation_resets_an_already_reviewed_scan_back_to_pending(client, db_session, tmp_path, monkeypatch):
+    """The old split coordinates are meaningless once the image is
+    rotated -- even an already-approved scan has to go through review
+    again, since the rotated frame is effectively a different image.
+    """
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "spread3.jpg"
+    _spread_image(img_path, width=1200, height=800, spine_x=600)
+    scan = Scan(notebook_id=notebook.id, filename="spread3.jpg", source_ref=str(img_path), file_hash="h4")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+    client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers)
+
+    db_session.refresh(scan)
+    assert scan.split_status == "reviewed"
+
+    resp = client.post(
+        f"/projects/{project_id}/scans/fix-rotation",
+        json={"scan_id": scan.id, "rotation": 90},
+        headers=headers,
+    )
+    assert resp.status_code == 200
+
+    db_session.refresh(scan)
+    assert scan.rotation == 90
+    assert scan.split_status == "pending"  # thrown back into review, not left "reviewed"
+
+
+def test_thumbnail_serves_rotated_image_on_the_fly(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "rot.jpg"
+    _single_page_image(img_path, width=700, height=1000)
+    scan = Scan(notebook_id=notebook.id, filename="rot.jpg", source_ref=str(img_path), file_hash="h5", rotation=90)
+    db_session.add(scan)
+    db_session.commit()
+
+    resp = client.get(f"/projects/{project_id}/scans/{scan.id}/thumbnail", headers=headers)
+    assert resp.status_code == 200
+    served = Image.open(__import__("io").BytesIO(resp.content))
+    assert served.size == (1000, 700)  # width/height swapped by the 90-degree rotation
+
+
+def test_multiple_non_spread_scans_in_one_notebook_get_distinct_seq_numbers(client, db_session, tmp_path, monkeypatch):
+    """Regression: _next_seq's COUNT query doesn't see pages added
+    earlier in the same uncommitted batch (autoflush is off, see
+    app/db.py) unless each page-creating call flushes before the next
+    one queries -- without that, every non-spread scan in a notebook
+    got the same seq=0 and the second insert violated the
+    (notebook_id, seq) unique constraint.
+    """
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    for i in range(3):
+        img_path = tmp_path / f"page{i}.jpg"
+        _single_page_image(img_path)
+        db_session.add(Scan(notebook_id=notebook.id, filename=f"page{i}.jpg", source_ref=str(img_path), file_hash=f"h{i}"))
+    db_session.commit()
+
+    score_pending_scans(db_session, notebook.id)  # must not raise IntegrityError
+
+    pages = db_session.query(Page).filter_by(notebook_id=notebook.id).order_by(Page.seq).all()
+    assert [p.seq for p in pages] == [0, 1, 2]
+
+
+def test_fix_layout_single_to_spread_undoes_the_auto_page_and_enters_the_queue(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "wrongly_single.jpg"
+    _spread_image(img_path, width=1200, height=800, spine_x=600)  # genuinely a spread
+    scan = Scan(notebook_id=notebook.id, filename="wrongly_single.jpg", source_ref=str(img_path), file_hash="h1", is_spread=False, split_status="auto")
+    db_session.add(scan)
+    db_session.flush()
+    from app.routers.scans import _create_single_page
+
+    _create_single_page(db_session, scan)
+    db_session.commit()
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 1
+
+    resp = client.post(
+        f"/projects/{project_id}/scans/fix-layout",
+        json={"scan_id": scan.id, "is_spread": True},
+        headers=headers,
+    )
+    assert resp.status_code == 200
+    assert resp.json()["is_spread"] is True
+
+    db_session.refresh(scan)
+    assert scan.is_spread_override is True
+    assert scan.split_status == "pending"
+    assert scan.split_x is not None
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 0  # auto page undone
+
+
+def test_fix_layout_spread_to_single_creates_the_page_and_leaves_the_queue(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "wrongly_spread.jpg"
+    _spread_image(img_path, width=1200, height=800, spine_x=600)
+    scan = Scan(notebook_id=notebook.id, filename="wrongly_spread.jpg", source_ref=str(img_path), file_hash="h2", is_spread=True, split_status="pending", split_x=600, split_score=0.5)
+    db_session.add(scan)
+    db_session.commit()
+
+    resp = client.post(
+        f"/projects/{project_id}/scans/fix-layout",
+        json={"scan_id": scan.id, "is_spread": False},
+        headers=headers,
+    )
+    assert resp.status_code == 200
+    assert resp.json()["is_spread"] is False
+
+    db_session.refresh(scan)
+    assert scan.is_spread_override is False
+    assert scan.split_status == "auto"
+    pages = db_session.query(Page).filter_by(scan_id=scan.id).all()
+    assert len(pages) == 1
+    assert pages[0].side == "single"
+
+
+def test_fix_layout_refuses_to_discard_a_transcribed_page(client, db_session, tmp_path, monkeypatch):
+    from app.models import PageText, Run
+
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "already_done.jpg"
+    _single_page_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="already_done.jpg", source_ref=str(img_path), file_hash="h3", is_spread=False, split_status="auto")
+    db_session.add(scan)
+    db_session.flush()
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", image_path=str(img_path), status="transcribed")
+    db_session.add(page)
+    db_session.flush()
+    run = Run(page_id=page.id, engine="batch", model="m")
+    db_session.add(run)
+    db_session.flush()
+    db_session.add(PageText(page_id=page.id, run_id=run.id, text="hello"))
+    db_session.commit()
+
+    resp = client.post(
+        f"/projects/{project_id}/scans/fix-layout",
+        json={"scan_id": scan.id, "is_spread": True},
+        headers=headers,
+    )
+    assert resp.status_code == 400
+    assert "already has a page" in resp.json()["detail"]
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 1  # untouched
+
+
+def test_score_pending_scans_rescues_stale_pending_scans_on_algorithm_change(client, db_session, tmp_path, monkeypatch):
+    """The actual point: a later algorithm tweak (like the _smooth()
+    edge-bias fix) should get picked up automatically next time
+    scoring runs, without anyone having to remember a manual re-run --
+    but only for scans still awaiting review.
+    """
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "stale.jpg"
+    _spread_image(img_path, width=1200, height=800, spine_x=600)
+    pending_scan = Scan(
+        notebook_id=notebook.id, filename="stale.jpg", source_ref=str(img_path), file_hash="h4",
+        is_spread=True, split_status="pending", split_x=1, split_score=0.1, split_algorithm_version="old-version",
+    )
+    reviewed_scan = Scan(
+        notebook_id=notebook.id, filename="stale2.jpg", source_ref=str(img_path), file_hash="h5",
+        is_spread=True, split_status="reviewed", split_x=1, split_score=0.1, split_algorithm_version="old-version",
+    )
+    db_session.add_all([pending_scan, reviewed_scan])
+    db_session.commit()
+
+    score_pending_scans(db_session, notebook.id)
+
+    db_session.refresh(pending_scan)
+    db_session.refresh(reviewed_scan)
+    from app.services.split import SPLIT_ALGORITHM_VERSION
+
+    assert pending_scan.split_algorithm_version == SPLIT_ALGORITHM_VERSION
+    assert abs(pending_scan.split_x - 600) <= 10  # re-scored for real this time
+
+    # A human already reviewed this one -- an algorithm change must not
+    # silently revert their decision.
+    assert reviewed_scan.split_algorithm_version == "old-version"
+    assert reviewed_scan.split_x == 1

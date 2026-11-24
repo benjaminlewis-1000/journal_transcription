@@ -1,0 +1,144 @@
+import json
+import os
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+
+from app.auth import CurrentUser, require_admin
+from app.config import Settings, get_settings, write_overrides
+from app.schemas import SettingsUpdate
+
+router = APIRouter(prefix="/admin/settings", tags=["settings"])
+
+
+def _public_view(settings: Settings) -> dict:
+    """Never returns a secret's actual value -- just whether it's set, and
+    for the Anthropic key, its last 4 characters so an admin can tell which
+    key is active without the full value crossing the network again.
+    """
+    return {
+        "authelia_user_header": settings.authelia_user_header,
+        "authelia_groups_header": settings.authelia_groups_header,
+        "authelia_email_header": settings.authelia_email_header,
+        "journal_admin_group": settings.journal_admin_group,
+        "google_auth_mode": settings.google_auth_mode,
+        "google_service_account_file": settings.google_service_account_file,
+        "google_service_account_present": os.path.exists(settings.google_service_account_file),
+        "google_oauth_client_secret_file": settings.google_oauth_client_secret_file,
+        "google_oauth_client_secret_present": os.path.exists(settings.google_oauth_client_secret_file),
+        "google_oauth_token_cache": settings.google_oauth_token_cache,
+        "google_oauth_token_present": os.path.exists(settings.google_oauth_token_cache),
+        "anthropic_api_key_set": bool(settings.anthropic_api_key),
+        "anthropic_api_key_last4": settings.anthropic_api_key[-4:] if settings.anthropic_api_key else None,
+        "journal_default_engine": settings.journal_default_engine,
+        "journal_default_model": settings.journal_default_model,
+        "google_vision_enabled": settings.google_vision_enabled,
+        "transcription_enabled": settings.transcription_enabled,
+        "batch_min_pages": settings.batch_min_pages,
+    }
+
+
+@router.get("")
+def get_settings_view(current: CurrentUser = Depends(require_admin)):
+    """Always "my own settings" -- these are per-admin now (Drive/Vision
+    credentials, Anthropic key, default engine/model), scoped to
+    `current.user.id`. A second admin editing their own settings never
+    touches this admin's values at all, by construction.
+    """
+    return _public_view(get_settings(current.user.id))
+
+
+@router.put("")
+def update_settings(body: SettingsUpdate, current: CurrentUser = Depends(require_admin)):
+    updates = body.model_dump(exclude_unset=True)
+
+    # Validate a newly-entered Anthropic key immediately -- a free
+    # call, so saving a bad key fails loudly here rather than only
+    # surfacing the next time a real batch is submitted.
+    new_key = updates.get("anthropic_api_key")
+    if new_key:
+        from app.services.anthropic_key import check_anthropic_key
+
+        result = check_anthropic_key(new_key)
+        if not result["valid"]:
+            raise HTTPException(status_code=400, detail=f"This key doesn't look valid: {result['detail']}")
+
+    new_settings = write_overrides(updates, current.user.id)
+    return _public_view(new_settings)
+
+
+_CREDENTIAL_TARGETS = {
+    "service_account": "google_service_account_file",
+    "oauth_client_secret": "google_oauth_client_secret_file",
+}
+
+
+@router.post("/google-credential")
+async def upload_google_credential(
+    kind: str,
+    acknowledged_shared_credential: bool = False,
+    file: UploadFile = File(...),
+    current: CurrentUser = Depends(require_admin),
+):
+    """Saves an uploaded Google credential JSON straight to the path this
+    admin's own Drive/Vision access is configured to read it from -- the
+    same file a `scp` would have landed, just uploaded through the
+    settings page instead.
+
+    `acknowledged_shared_credential` must be explicitly true: this one
+    credential is used for every project this admin creates and every
+    member (including other admins) invited into those projects, not
+    scoped per-project or per-person. Enforced server-side, not just by
+    the frontend showing a confirmation dialog first, since this is a
+    real, easy-to-get-wrong access-boundary fact about the credential
+    being uploaded.
+    """
+    if not acknowledged_shared_credential:
+        raise HTTPException(
+            status_code=400,
+            detail="Must acknowledge that this credential is shared across every project you own and everyone in them.",
+        )
+
+    field = _CREDENTIAL_TARGETS.get(kind)
+    if field is None:
+        raise HTTPException(status_code=400, detail="kind must be 'service_account' or 'oauth_client_secret'")
+
+    contents = await file.read()
+    try:
+        json.loads(contents)
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="Uploaded file is not valid JSON")
+
+    target = Path(getattr(get_settings(current.user.id), field))
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(contents)
+    return {"ok": True, "path": str(target)}
+
+
+@router.get("/anthropic-api-status")
+def anthropic_api_status(current: CurrentUser = Depends(require_admin)):
+    """On-demand recheck of the currently-saved key -- catches a key that
+    was valid when entered but has since expired or been revoked, since
+    that can happen at any time without the admin touching Settings.
+    """
+    from app.services.anthropic_key import check_anthropic_key
+
+    return check_anthropic_key(get_settings(current.user.id).anthropic_api_key)
+
+
+@router.get("/google-api-status")
+def google_api_status(current: CurrentUser = Depends(require_admin)):
+    """Trial-calls Drive and Vision with whatever credential is currently
+    configured for this admin, so a disabled API surfaces right after
+    upload instead of only failing later during a real ingest/OCR run.
+    See `drive_client.check_api_status` for how each call is interpreted.
+    """
+    from app.services.drive_client import check_api_status
+
+    try:
+        return check_api_status(current.user.id)
+    except Exception as exc:
+        # Credentials themselves aren't usable yet (missing file, no
+        # OAuth consent completed) -- same "not configured" shape either
+        # API would report, not a 500.
+        return {"drive": {"enabled": False, "detail": str(exc)}, "vision": {"enabled": False, "detail": str(exc)}}

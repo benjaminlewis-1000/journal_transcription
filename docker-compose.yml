@@ -1,0 +1,102 @@
+services:
+  api:
+    container_name: journal_api
+    build: ./backend
+    # Previously a single bare uvicorn process, which serialized every
+    # request -- including every thumbnail image request the split-
+    # review grid fires at once -- through one process. Same fix
+    # applied in the picasa/facewires_frontend project for the same
+    # symptom (slow-loading thumbnails): multiple worker processes
+    # instead of one. ASGI workers (UvicornWorker) don't take gunicorn's
+    # --threads the way picasa's sync WSGI workers do -- each process
+    # already handles concurrent requests internally via its own
+    # asyncio event loop, so more worker *processes* (for real
+    # parallelism across CPU cores, e.g. during image rotation/JPEG
+    # encoding) is the right lever here, not threads-per-worker.
+    command: gunicorn app.main:app -k uvicorn.workers.UvicornWorker --workers 4 -b 0.0.0.0:8000 --access-logfile - --error-logfile -
+    env_file: .env
+    volumes:
+      - ./backend/app:/app/app
+      - ./backend/cli:/app/cli
+      - data:/data
+      # Read-write: the in-app settings page (Admin -> Settings) uploads
+      # Google credential files straight to this path.
+      - ./secrets:/secrets
+    # Not reached from outside the Docker network: the frontend container's
+    # nginx proxies /api to it internally (see frontend/nginx.conf), and
+    # that's the only container exposed to the shared Cloudflare/Authelia
+    # proxy. Add a host port mapping here temporarily if you need to hit
+    # the API directly for debugging.
+    restart: unless-stopped
+
+  worker:
+    container_name: journal_worker
+    build: ./backend
+    command: python -m app.worker.worker
+    env_file: .env
+    volumes:
+      - ./backend/app:/app/app
+      - ./backend/cli:/app/cli
+      - data:/data
+      - ./secrets:/secrets:ro
+    depends_on:
+      - api
+    restart: unless-stopped
+
+  # Built as a static production bundle served by its own nginx, which also
+  # reverse-proxies /api to the `api` service -- NOT the Vite dev server.
+  # This is the one container that joins the shared `traefik_proxy` network,
+  # since it's the one the home server's existing Cloudflare Tunnel +
+  # Authelia reverse-proxy setup forwards requests to. See docs/SETUP.md
+  # ("Expose via Cloudflare Tunnel") for how that's wired up.
+  frontend:
+    container_name: journal_frontend
+    build: ./frontend
+    # No host port: reached via journal.example.com through
+    # Cloudflare -> nginx-proxy -> journal_frontend:80 over traefik_proxy.
+    environment:
+      # Templated into nginx.conf at container startup -- see
+      # frontend/Dockerfile and nginx.conf.template.
+      - AUTH_DOMAIN=${AUTH_DOMAIN}
+    depends_on:
+      - api
+    networks:
+      - default
+      - traefik_proxy
+    restart: unless-stopped
+
+  # Vite's own dev server, not nginx -- `./frontend` is bind-mounted in, so
+  # editing a file on the host shows up in the browser instantly (HMR), no
+  # rebuild/restart. Lives side by side with `frontend` (prod) rather than
+  # replacing it: reachable at journal-dev.example.com once wired
+  # up in Cloudflare/nginx-proxy (see docs/SETUP.md), or locally via the
+  # host port below. Bring it up only while actively developing --
+  # `docker compose up -d frontend_dev`.
+  frontend_dev:
+    container_name: journal_frontend_dev
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile.dev
+    environment:
+      - CHOKIDAR_USEPOLLING=true
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules  # anonymous volume: keeps the container's own node_modules from being shadowed by the bind mount above
+    # No host port: reached via journal-dev.example.com through
+    # Cloudflare -> nginx-proxy -> journal_frontend_dev:5173 over
+    # traefik_proxy, same as the prod frontend container.
+    depends_on:
+      - api
+    networks:
+      - default
+      - traefik_proxy
+    restart: unless-stopped
+
+volumes:
+  data:
+
+networks:
+  default:
+    driver: bridge
+  traefik_proxy:
+    external: true

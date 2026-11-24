@@ -1,0 +1,144 @@
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from app.auth import CurrentUser, get_current_user, require_admin, require_credential_owner, require_project_role, visible_project_ids
+from app.db import get_db
+from app.models import IngestRun, Project, ProjectMember
+from app.schemas import ProjectCreate, ProjectOut, ProjectUpdate
+from app.services.ingest_run import run_ingest_tracked
+from app.services.project_delete import delete_project as delete_project_cascade
+
+router = APIRouter(prefix="/projects", tags=["projects"])
+
+
+@router.get("", response_model=list[ProjectOut])
+def list_my_projects(current: CurrentUser = Depends(get_current_user), db: Session = Depends(get_db)):
+    """An admin sees projects they *own* (`credential_owner_id`) plus
+    anything they've been invited into as a member -- not every project
+    in the app. Each admin is its own domain with its own credentials; an
+    unrelated admin having blanket visibility into another admin's
+    private projects would defeat the point of that separation.
+    """
+    return db.query(Project).filter(Project.id.in_(visible_project_ids(db, current))).all()
+
+
+@router.post("", response_model=ProjectOut)
+def create_project(body: ProjectCreate, current: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    project = Project(**body.model_dump(), credential_owner_id=current.user.id)
+    db.add(project)
+    db.flush()
+    db.add(ProjectMember(project_id=project.id, user_id=current.user.id, role="owner"))
+    db.commit()
+    return project
+
+
+@router.get("/{project_id}", response_model=ProjectOut)
+def get_project(project_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404)
+    return project
+
+
+@router.patch("/{project_id}", response_model=ProjectOut)
+def update_project(
+    project_id: str,
+    body: ProjectUpdate,
+    current: CurrentUser = Depends(require_credential_owner),
+    db: Session = Depends(get_db),
+):
+    """Fixing a project's source/name/languages after the fact -- e.g. a
+    Drive folder ID that was pasted wrong -- without needing to delete
+    and recreate it (which would also lose its notebooks/pages/history).
+    Only the owning admin can edit it, same as archiving or managing
+    membership.
+    """
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404)
+    for field, value in body.model_dump(exclude_unset=True).items():
+        setattr(project, field, value)
+    db.commit()
+    return project
+
+
+@router.delete("/{project_id}")
+def delete_project(
+    project_id: str,
+    confirm_name: str,
+    current: CurrentUser = Depends(require_credential_owner),
+    db: Session = Depends(get_db),
+):
+    """Permanently deletes the project and everything under it
+    (notebooks, scans, pages, runs, entries, people, usage history --
+    see `project_delete.delete_project`). Irreversible, unlike
+    `/archive` -- `confirm_name` must match the project's current name
+    exactly, enforced here rather than trusting the frontend's type-the-
+    name confirmation alone, since this is destructive enough to be
+    worth a server-side check too.
+    """
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404)
+    if confirm_name != project.name:
+        raise HTTPException(status_code=400, detail="confirm_name must exactly match the project's current name")
+    delete_project_cascade(db, project)
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/{project_id}/ingest")
+def trigger_ingest(
+    project_id: str,
+    background_tasks: BackgroundTasks,
+    current: CurrentUser = Depends(require_project_role("owner")),
+    db: Session = Depends(get_db),
+):
+    """Starts ingest in the background and returns immediately with the
+    new `IngestRun`'s id -- poll `GET /{project_id}/ingest-status` for
+    its live phase/counts rather than waiting on this request, which
+    could otherwise block for as long as the whole folder takes to walk
+    and download.
+    """
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404)
+    run = IngestRun(project_id=project_id)
+    db.add(run)
+    db.commit()
+    background_tasks.add_task(run_ingest_tracked, project_id, run.id)
+    return {"ingest_run_id": run.id}
+
+
+@router.get("/{project_id}/ingest-status")
+def ingest_status(project_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
+    """The most recent ingest attempt for this project, for the frontend
+    to poll while one is running. `None` if ingest has never been
+    triggered (manually or by the worker's auto-discovery) for this
+    project yet.
+    """
+    run = db.query(IngestRun).filter_by(project_id=project_id).order_by(IngestRun.started_at.desc()).first()
+    if run is None:
+        return None
+    return {
+        "id": run.id,
+        "status": run.status,
+        "phase": run.phase,
+        "total_files": run.total_files,
+        "processed_files": run.processed_files,
+        "added_count": run.added_count,
+        "changed_files": run.changed_files,
+        "error": run.error,
+        "started_at": run.started_at.isoformat(),
+        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+    }
+
+
+@router.post("/{project_id}/archive")
+def archive_project(project_id: str, current: CurrentUser = Depends(require_credential_owner), db: Session = Depends(get_db)):
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404)
+    project.archived = True
+    db.commit()
+    return {"ok": True}

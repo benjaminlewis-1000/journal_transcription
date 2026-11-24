@@ -1,0 +1,264 @@
+import io
+from pathlib import Path
+
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse, StreamingResponse
+from PIL import Image
+from sqlalchemy.orm import Session
+
+from app.auth import CurrentUser, require_project_role
+from app.config import get_settings
+from app.db import get_db
+from app.models import Page, PageText, Scan
+from app.schemas import LayoutFix, RotationFix, SplitFix
+from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_split, split_image
+
+router = APIRouter(prefix="/projects/{project_id}/scans", tags=["scans"])
+
+
+def _next_seq(db: Session, notebook_id: str) -> int:
+    """Callers must flush after adding each page before calling this
+    again for the same notebook -- the app's session factory has
+    autoflush disabled (see app/db.py), so this COUNT query would
+    otherwise not see pages added earlier in the same uncommitted
+    batch (score_pending_scans / approve_row looping over several
+    scans in one notebook before a single final commit), and hand out
+    the same seq twice.
+    """
+    return db.query(Page).filter_by(notebook_id=notebook_id).count()
+
+
+def _split_and_create_pages(db: Session, scan: Scan, split_x: int) -> list[Page]:
+    image = Image.open(scan.source_ref)
+    left, right = split_image(image, split_x, rotation=scan.rotation)
+
+    settings = get_settings()
+    out_dir = Path(settings.journal_data_dir) / "pages" / scan.notebook_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    next_seq = _next_seq(db, scan.notebook_id)
+    pages = []
+    for side, img in (("L", left), ("R", right)):
+        path = out_dir / f"{scan.id}_{side}.jpg"
+        img.convert("RGB").save(path, "JPEG", quality=90)
+        page = Page(scan_id=scan.id, notebook_id=scan.notebook_id, seq=next_seq, side=side, image_path=str(path), status="ready")
+        db.add(page)
+        next_seq += 1
+        pages.append(page)
+    db.flush()
+    return pages
+
+
+def _create_single_page(db: Session, scan: Scan) -> Page:
+    """A scan that isn't a two-page spread needs no split review at all
+    -- it becomes one Page straight away, using the full (rotated)
+    image. Called automatically from score_pending_scans, not from a
+    human approval action, since there's nothing to review.
+    """
+    image = apply_rotation(Image.open(scan.source_ref), scan.rotation)
+
+    settings = get_settings()
+    out_dir = Path(settings.journal_data_dir) / "pages" / scan.notebook_id
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    path = out_dir / f"{scan.id}_single.jpg"
+    image.convert("RGB").save(path, "JPEG", quality=90)
+    page = Page(
+        scan_id=scan.id,
+        notebook_id=scan.notebook_id,
+        seq=_next_seq(db, scan.notebook_id),
+        side="single",
+        image_path=str(path),
+        status="ready",
+    )
+    db.add(page)
+    db.flush()
+    return page
+
+
+@router.get("/{scan_id}/thumbnail")
+def get_scan_image(project_id: str, scan_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
+    """Serves the scan rotated per `scan.rotation`, applied on the fly --
+    the cached file on disk is never rewritten, consistent with ingest
+    never mutating originals. Checking `scan.notebook.project_id`
+    against the path's `project_id` (not just requiring *some* project
+    membership) keeps a guessed scan ID from leaking another project's
+    page images to a member of a different project.
+    """
+    scan = db.get(Scan, scan_id)
+    if scan is None or scan.notebook.project_id != project_id:
+        raise HTTPException(status_code=404)
+    if scan.rotation == 0:
+        return FileResponse(scan.source_ref)
+
+    image = apply_rotation(Image.open(scan.source_ref), scan.rotation)
+    buf = io.BytesIO()
+    image.convert("RGB").save(buf, "JPEG", quality=90)
+    buf.seek(0)
+    return StreamingResponse(buf, media_type="image/jpeg")
+
+
+@router.post("/{scan_id}/approve-split")
+def approve_split(project_id: str, scan_id: str, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    scan = db.get(Scan, scan_id)
+    if scan is None:
+        raise HTTPException(status_code=404)
+    if scan.split_x is None:
+        raise HTTPException(status_code=400, detail="scan has no proposed split yet")
+    pages = _split_and_create_pages(db, scan, scan.split_x)
+    scan.split_status = "reviewed"
+    db.commit()
+    return {"pages": [p.id for p in pages]}
+
+
+@router.post("/approve-row")
+def approve_row(project_id: str, scan_ids: list[str], current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    created = 0
+    for scan_id in scan_ids:
+        scan = db.get(Scan, scan_id)
+        if scan is None or scan.split_x is None:
+            continue
+        _split_and_create_pages(db, scan, scan.split_x)
+        scan.split_status = "reviewed"
+        created += 1
+    db.commit()
+    return {"approved": created}
+
+
+@router.post("/fix-split")
+def fix_split(project_id: str, body: SplitFix, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    scan = db.get(Scan, body.scan_id)
+    if scan is None:
+        raise HTTPException(status_code=404)
+    scan.split_x = body.split_x
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/fix-rotation")
+def fix_rotation(project_id: str, body: RotationFix, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    """Sets rotation and immediately re-scores the split against the
+    newly-rotated image -- any previous split_x/score was computed in
+    the old (wrong) orientation and is meaningless now. Always resets
+    to "pending", even if this scan's split was already reviewed/
+    approved: the old split coordinates no longer apply to the rotated
+    image, so it has to go through review again regardless.
+    """
+    scan = db.get(Scan, body.scan_id)
+    if scan is None or scan.notebook.project_id != project_id:
+        raise HTTPException(status_code=404)
+    scan.rotation = body.rotation % 360
+
+    result = score_split(Image.open(scan.source_ref), rotation=scan.rotation)
+    scan.split_x = result.split_x
+    scan.split_score = result.score
+    scan.is_spread = scan.is_spread_override if scan.is_spread_override is not None else result.is_spread_candidate
+    scan.width = result.width
+    scan.split_algorithm_version = SPLIT_ALGORITHM_VERSION
+    scan.split_status = "pending"
+    db.commit()
+    return {"ok": True, "split_x": scan.split_x, "score": scan.split_score, "is_spread": scan.is_spread}
+
+
+def _delete_pages_if_untouched(db: Session, scan: Scan) -> None:
+    """Refuses (raises) if any existing page for this scan has
+    transcription or review progress -- discarding that silently would
+    be a real loss, not just an undo of an auto-guess.
+    """
+    pages = db.query(Page).filter_by(scan_id=scan.id).all()
+    for page in pages:
+        if page.status != "ready" or page.text is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="This scan already has a page with transcription or review progress -- can't undo it automatically.",
+            )
+    for page in pages:
+        Path(page.image_path).unlink(missing_ok=True)
+        db.delete(page)
+
+
+@router.post("/fix-layout")
+def fix_layout(project_id: str, body: LayoutFix, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    """Overrides the auto-detected is_spread guess (just width > height)
+    -- a human can always correct it either direction, and every later
+    re-score (score_pending_scans, fix_rotation) respects the override
+    instead of silently reverting it back to the auto-guess.
+    """
+    scan = db.get(Scan, body.scan_id)
+    if scan is None or scan.notebook.project_id != project_id:
+        raise HTTPException(status_code=404)
+
+    scan.is_spread_override = body.is_spread
+    _delete_pages_if_untouched(db, scan)
+
+    if body.is_spread:
+        # Re-score now so there's a real split_x/score to review in the
+        # split queue, rather than whatever value a non-spread scoring
+        # pass last left behind.
+        result = score_split(Image.open(scan.source_ref), rotation=scan.rotation)
+        scan.split_x = result.split_x
+        scan.split_score = result.score
+        scan.width = result.width
+        scan.split_algorithm_version = SPLIT_ALGORITHM_VERSION
+        scan.is_spread = True
+        scan.split_status = "pending"
+    else:
+        scan.is_spread = False
+        _create_single_page(db, scan)
+        scan.split_status = "auto"
+
+    db.commit()
+    return {"ok": True, "is_spread": scan.is_spread}
+
+
+def score_pending_scans(db: Session, notebook_id: str, on_progress=None) -> int:
+    """Runs split scoring on scans that don't have one yet, *and*
+    "pending" (not yet reviewed, not auto-resolved) scans stamped with
+    an older SPLIT_ALGORITHM_VERSION -- an algorithm change (like the
+    _smooth() edge-bias fix) gets picked up and re-scored automatically
+    on the next ingest/worker tick, no one has to remember to re-run it
+    by hand. Deliberately excludes "auto" and "reviewed" scans: a human
+    (or the auto-single-page path) already settled those, and silently
+    re-deciding them on every algorithm tweak would be its own hazard,
+    not a fix.
+
+    Called automatically right after ingest (both the UI-triggered path
+    and the worker's auto-discovery tick) so a scan never sits unscored
+    waiting on a separate manual step, and exposed here too for the
+    CLI's `journal split` to re-run by hand if needed. A scan that isn't
+    a spread needs no human split review at all -- it's turned straight
+    into a single Page here, not left to the split queue (which only
+    ever lists is_spread=True scans).
+
+    `on_progress(i, total)` is optional, called after each scan --
+    purely for a live progress display, callers that don't need one
+    (worker, CLI) just omit it.
+    """
+    scored = 0
+    scans = (
+        db.query(Scan)
+        .filter(Scan.notebook_id == notebook_id)
+        .filter(
+            (Scan.split_score.is_(None))
+            | ((Scan.split_status == "pending") & (Scan.split_algorithm_version != SPLIT_ALGORITHM_VERSION))
+        )
+        .all()
+    )
+    total = len(scans)
+    for i, scan in enumerate(scans, start=1):
+        image = Image.open(scan.source_ref)
+        result = score_split(image, rotation=scan.rotation)
+        scan.split_x = result.split_x
+        scan.split_score = result.score
+        scan.is_spread = scan.is_spread_override if scan.is_spread_override is not None else result.is_spread_candidate
+        scan.width = result.width
+        scan.split_algorithm_version = SPLIT_ALGORITHM_VERSION
+        if not scan.is_spread:
+            if not db.query(Page).filter_by(scan_id=scan.id).count():
+                _create_single_page(db, scan)
+            scan.split_status = "auto"
+        scored += 1
+        if on_progress:
+            on_progress(i, total)
+    db.commit()
+    return scored

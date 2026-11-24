@@ -1,0 +1,127 @@
+"""Computes what's still missing before the app is actually usable, for the
+admin-only setup banner. Deliberately file-existence checks, not live
+network calls (e.g. refreshing an OAuth token) — this runs on every admin
+page load, so it needs to stay cheap and side-effect-free.
+"""
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass, field
+
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.models import Project
+
+
+@dataclass
+class SetupIssue:
+    id: str
+    severity: str  # "error" | "warning"
+    title: str
+    detail: str
+    steps: list[str] = field(default_factory=list)
+    action: dict | None = None  # {"label": str, "to": str} -- an in-app route to fix it, if there is one
+
+
+def check_setup(db: Session, user_id: str | None = None) -> list[SetupIssue]:
+    """Scoped to the logged-in admin's *own* domain -- their own projects
+    and their own credentials (see app/config.py's per-admin settings),
+    not the whole app. A second admin's missing Anthropic key isn't this
+    admin's problem to see or fix.
+    """
+    settings = get_settings(user_id)
+    issues: list[SetupIssue] = []
+
+    projects = db.query(Project).filter_by(archived=False, credential_owner_id=user_id).all()
+
+    if not projects:
+        issues.append(
+            SetupIssue(
+                id="no_projects",
+                severity="warning",
+                title="No projects yet",
+                detail="Nothing can be ingested or transcribed until you create at least one project.",
+                steps=["Go to Admin → Projects and create one."],
+                action={"label": "Create a project", "to": "/admin#projects"},
+            )
+        )
+
+    # Same credential backs both Drive access and Vision OCR (see
+    # drive_client.get_shared_credentials), so either needing it is reason
+    # enough to check for it -- not just a Drive-sourced project.
+    needs_google_credentials = any(p.source_type == "drive" for p in projects) or settings.google_vision_enabled
+    if needs_google_credentials:
+        issues.extend(_check_drive_credentials(settings, vision_enabled=settings.google_vision_enabled))
+
+    if not settings.anthropic_api_key:
+        issues.append(
+            SetupIssue(
+                id="anthropic_api_key",
+                severity="warning",
+                title="No Anthropic API key configured",
+                detail="The Batch API transcription engine needs ANTHROPIC_API_KEY. "
+                "Skip this if you only plan to use the claude -p / Pro-plan engine.",
+                steps=[
+                    "Get a key from the Claude Console (console.claude.com) → API Keys.",
+                    "Add prepaid credit and turn auto-reload OFF.",
+                    "Paste it into Admin → Settings — no restart needed.",
+                ],
+                action={"label": "Open Settings", "to": "/admin/settings"},
+            )
+        )
+
+    return issues
+
+
+def _check_drive_credentials(settings, vision_enabled: bool = False) -> list[SetupIssue]:
+    needs = "A Drive-sourced project and/or Vision OCR need" if vision_enabled else "At least one project uses a Drive source and can't ingest until"
+
+    if settings.google_auth_mode == "service_account":
+        if not os.path.exists(settings.google_service_account_file):
+            return [
+                SetupIssue(
+                    id="google_service_account_missing",
+                    severity="error",
+                    title="Google service account key not found",
+                    detail=f"GOOGLE_AUTH_MODE is 'service_account' but "
+                    f"{settings.google_service_account_file} doesn't exist. "
+                    f"{needs} this is fixed.",
+                    steps=[
+                        "See docs/SETUP.md §2b (Service account).",
+                        "Download the service account's JSON key and upload it from Admin → Settings.",
+                        "Share any Drive project folders with the service account's email address.",
+                    ],
+                    action={"label": "Open Settings", "to": "/admin/settings"},
+                )
+            ]
+        return []
+
+    if settings.google_auth_mode == "oauth":
+        if not os.path.exists(settings.google_oauth_token_cache):
+            return [
+                SetupIssue(
+                    id="google_oauth_not_authorized",
+                    severity="error",
+                    title="Google OAuth consent not completed",
+                    detail=f"GOOGLE_AUTH_MODE is 'oauth' but no cached token was found. {needs} this is fixed.",
+                    steps=[
+                        "See docs/SETUP.md §2b (OAuth).",
+                        "Upload the OAuth client secret JSON from Admin → Settings.",
+                        "Run: docker compose run --rm api python -m cli auth google",
+                        "Complete the one-time browser consent as the Google account that can see the relevant Drive folders.",
+                    ],
+                    action={"label": "Open Settings", "to": "/admin/settings"},
+                )
+            ]
+        return []
+
+    return [
+        SetupIssue(
+            id="google_auth_mode_invalid",
+            severity="error",
+            title=f"Unknown GOOGLE_AUTH_MODE: '{settings.google_auth_mode}'",
+            detail="Expected 'service_account' or 'oauth'.",
+            steps=["Fix GOOGLE_AUTH_MODE in .env."],
+        )
+    ]

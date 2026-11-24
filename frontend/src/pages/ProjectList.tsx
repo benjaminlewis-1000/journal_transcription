@@ -1,0 +1,112 @@
+import { Badge, Button, Card, Group, SimpleGrid, Stack, Text, Title } from "@mantine/core";
+import { IconRefresh } from "@tabler/icons-react";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { api, Notebook, Project } from "../api/client";
+import IngestProgress from "../components/IngestProgress";
+import SubmitBatchButton from "../components/SubmitBatchButton";
+import { languageName } from "../constants/languages";
+import { useIngestStatus } from "../hooks/useIngestStatus";
+
+function ProjectCard({ project, notebooks }: { project: Project; notebooks: Notebook[] }) {
+  const { status, trigger } = useIngestStatus(project.id);
+  const ingesting = status?.status === "running";
+
+  return (
+    <Card withBorder shadow="sm" padding="lg" radius="md">
+      <Stack gap="sm">
+        <Group justify="space-between" align="flex-start">
+          <Title order={4}>{project.name}</Title>
+          <Button size="xs" variant="light" leftSection={<IconRefresh size={14} />} onClick={trigger} loading={ingesting}>
+            Ingest
+          </Button>
+        </Group>
+
+        <Group gap={6}>
+          <Badge variant="light" color={project.source_type === "drive" ? "blue" : "gray"}>
+            {project.source_type}
+          </Badge>
+          <Badge variant="outline" color="grape">
+            {project.grouping_rule === "subfolder" ? "grouped by folder" : "grouped by filename prefix"}
+          </Badge>
+          {project.languages.map((code) => (
+            <Badge key={code} variant="outline">
+              {languageName(code)}
+            </Badge>
+          ))}
+        </Group>
+
+        <Text size="xs" c="dimmed" truncate>
+          {project.source_type === "drive" && project.source_display_name
+            ? project.source_display_name
+            : project.source_path_or_folder_id}
+        </Text>
+
+        <IngestProgress status={status} />
+
+        <SubmitBatchButton projectId={project.id} />
+
+        <Stack gap={4}>
+          {notebooks.map((nb) => (
+            <Group key={nb.id} justify="space-between">
+              <Text size="sm">
+                {nb.label} <Text span c="dimmed" size="xs">({nb.layout})</Text>
+              </Text>
+              <Group gap="xs">
+                <Button component={Link} to={`/projects/${project.id}/notebooks/${nb.id}/split`} size="xs" variant="subtle">
+                  Split
+                </Button>
+                <Button component={Link} to={`/projects/${project.id}/review`} size="xs" variant="subtle">
+                  Review
+                </Button>
+                <Button component={Link} to={`/projects/${project.id}/notebooks/${nb.id}/entries`} size="xs" variant="subtle">
+                  Read
+                </Button>
+              </Group>
+            </Group>
+          ))}
+          {notebooks.length === 0 && (
+            <Text size="xs" c="dimmed">
+              No notebooks ingested yet.
+            </Text>
+          )}
+        </Stack>
+      </Stack>
+    </Card>
+  );
+}
+
+export default function ProjectList() {
+  const [projects, setProjects] = useState<Project[]>([]);
+  const [notebooksByProject, setNotebooksByProject] = useState<Record<string, Notebook[]>>({});
+
+  useEffect(() => {
+    api.listProjects().then(async (list) => {
+      setProjects(list);
+      const entries = await Promise.all(
+        list.map(async (p) => [p.id, await api.listNotebooks(p.id)] as const)
+      );
+      setNotebooksByProject(Object.fromEntries(entries));
+    });
+  }, []);
+
+  if (projects.length === 0) {
+    return (
+      <Stack align="flex-start" gap="xs">
+        <Title order={2}>Projects</Title>
+        <Text c="dimmed">No projects yet. An admin can create one from Admin → Projects.</Text>
+      </Stack>
+    );
+  }
+
+  return (
+    <Stack gap="lg">
+      <Title order={2}>Projects</Title>
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="lg">
+        {projects.map((project) => (
+          <ProjectCard key={project.id} project={project} notebooks={notebooksByProject[project.id] ?? []} />
+        ))}
+      </SimpleGrid>
+    </Stack>
+  );
+}

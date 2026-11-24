@@ -1,0 +1,94 @@
+"""Decides which spans go to the review queue. A span is flagged if any of:
+
+1. The model listed it in `uncertain`.
+2. Two readings disagree (two models' transcriptions diffed with difflib).
+3. Phase 2: Google Vision gave the word low confidence or read it differently.
+4. The date header's weekday doesn't match the calendar for the parsed date.
+"""
+from __future__ import annotations
+
+import calendar
+import difflib
+from dataclasses import dataclass, field
+from datetime import date
+
+VISION_CONFIDENCE_THRESHOLD = 0.75
+
+
+@dataclass
+class FlaggedSpan:
+    line: int
+    text: str
+    reason: str
+    alts: list[str] = field(default_factory=list)
+    source: str = "claude"
+
+
+def flags_from_model_output(page_json: dict) -> list[FlaggedSpan]:
+    return [
+        FlaggedSpan(line=u["line"], text=u["text"], reason=u.get("reason", "model uncertain"), alts=u.get("alts", []))
+        for u in page_json.get("uncertain", [])
+    ]
+
+
+def flags_from_disagreement(lines_a: list[dict], lines_b: list[dict]) -> list[FlaggedSpan]:
+    """Compares two models' `lines` arrays line-by-line with difflib; any
+    line where the texts differ is flagged. Both inputs are a page's
+    `lines` list (each `{"n": int, "text": str}`).
+    """
+    by_n_a = {l["n"]: l["text"] for l in lines_a}
+    by_n_b = {l["n"]: l["text"] for l in lines_b}
+    flagged = []
+    for n, text_a in by_n_a.items():
+        text_b = by_n_b.get(n)
+        if text_b is None:
+            continue
+        ratio = difflib.SequenceMatcher(None, text_a, text_b).ratio()
+        if ratio < 0.98:
+            flagged.append(
+                FlaggedSpan(line=n, text=text_a, reason=f"model disagreement (vs: {text_b!r})", source="disagreement")
+            )
+    return flagged
+
+
+def flags_from_vision(ocr_words: list[dict]) -> list[FlaggedSpan]:
+    """Phase 2 stub: expects word dicts with `text`, `confidence`, `line`.
+    Not wired into the pipeline until Vision OCR (app/services/vision_ocr.py)
+    is implemented.
+    """
+    return [
+        FlaggedSpan(line=w["line"], text=w["text"], reason="low Vision OCR confidence", source="vision")
+        for w in ocr_words
+        if w.get("confidence", 1.0) < VISION_CONFIDENCE_THRESHOLD
+    ]
+
+
+def check_weekday(iso_date: str | None, weekday_raw: str | None) -> FlaggedSpan | None:
+    if not iso_date or not weekday_raw:
+        return None
+    try:
+        parsed = date.fromisoformat(iso_date)
+    except ValueError:
+        return FlaggedSpan(line=0, text=iso_date, reason="date header did not parse as ISO date")
+
+    actual_weekday = calendar.day_name[parsed.weekday()]
+    if actual_weekday.lower()[:3] != weekday_raw.strip().lower()[:3]:
+        return FlaggedSpan(
+            line=0,
+            text=f"{iso_date} ({weekday_raw})",
+            reason=f"calendar says {iso_date} is a {actual_weekday}, not {weekday_raw}",
+        )
+    return None
+
+
+def collect_flags(page_json: dict, disagreement_json: dict | None = None) -> list[FlaggedSpan]:
+    flags = flags_from_model_output(page_json)
+    if disagreement_json:
+        flags += flags_from_disagreement(page_json.get("lines", []), disagreement_json.get("lines", []))
+
+    header = page_json.get("date_header") or {}
+    weekday_flag = check_weekday(header.get("iso"), header.get("weekday"))
+    if weekday_flag:
+        flags.append(weekday_flag)
+
+    return flags

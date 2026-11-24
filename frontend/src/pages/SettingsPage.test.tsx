@@ -1,0 +1,223 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import SettingsPage from "./SettingsPage";
+import { api } from "../api/client";
+import { notifications } from "@mantine/notifications";
+import { renderWithProviders } from "../test/renderWithProviders";
+
+vi.mock("../api/client");
+vi.mock("@mantine/notifications", () => ({ notifications: { show: vi.fn() } }));
+
+beforeEach(() => {
+  vi.mocked(api.me).mockResolvedValue({ id: "u1", auth_subject: "root", display_name: "root", is_admin: true });
+});
+
+const BASE_SETTINGS = {
+  authelia_user_header: "Remote-User",
+  authelia_groups_header: "Remote-Groups",
+  authelia_email_header: "Remote-Email",
+  journal_admin_group: "admins",
+  google_auth_mode: "service_account" as const,
+  google_service_account_file: "/secrets/google_service_account.json",
+  google_service_account_present: false,
+  google_oauth_client_secret_file: "/secrets/google_client_secret.json",
+  google_oauth_client_secret_present: false,
+  google_oauth_token_cache: "/secrets/google_token.json",
+  google_oauth_token_present: false,
+  anthropic_api_key_set: false,
+  anthropic_api_key_last4: null,
+  journal_default_engine: "batch" as const,
+  journal_default_model: "claude-sonnet-5-5",
+  google_vision_enabled: false,
+  transcription_enabled: false,
+  batch_min_pages: 20,
+};
+
+describe("SettingsPage", () => {
+  it("shows the Anthropic key as not set initially", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
+
+    renderWithProviders(<SettingsPage />);
+
+    expect(await screen.findByText(/not set/)).toBeInTheDocument();
+  });
+
+  it("saves a new Anthropic key and shows the masked status", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
+    vi.mocked(api.updateSettings).mockResolvedValue({
+      ...BASE_SETTINGS,
+      anthropic_api_key_set: true,
+      anthropic_api_key_last4: "6789",
+    });
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+
+    await screen.findByText(/not set/);
+    await user.type(screen.getByPlaceholderText("New API key"), "sk-abcd-6789");
+    await user.click(screen.getByRole("button", { name: "Save key" }));
+
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ anthropic_api_key: "sk-abcd-6789" }));
+    expect(await screen.findByText(/ending in ...6789/)).toBeInTheDocument();
+  });
+
+  it("surfaces the backend's rejection when a saved key turns out invalid", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
+    vi.mocked(api.updateSettings).mockRejectedValue(new Error("This key doesn't look valid: Key is invalid, revoked, or past its expiration date"));
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+
+    await screen.findByText(/not set/);
+    await user.type(screen.getByPlaceholderText("New API key"), "sk-bad");
+    await user.click(screen.getByRole("button", { name: "Save key" }));
+
+    await waitFor(() =>
+      expect(notifications.show).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("doesn't look valid") }))
+    );
+  });
+
+  it("lets an admin recheck an already-saved key and shows it's since gone invalid", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue({
+      ...BASE_SETTINGS,
+      anthropic_api_key_set: true,
+      anthropic_api_key_last4: "6789",
+    });
+    vi.mocked(api.checkAnthropicApiStatus).mockResolvedValue({
+      valid: false,
+      detail: "Key is invalid, revoked, or past its expiration date",
+    });
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+
+    await screen.findByText(/ending in ...6789/);
+    await user.click(screen.getByRole("button", { name: /check key now/i }));
+
+    expect(await screen.findByText("Invalid or expired")).toBeInTheDocument();
+    expect(screen.getByText(/generate a new key/)).toBeInTheDocument();
+  });
+
+  it("shows Drive and Vision merged into one credential section, with a Vision toggle", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
+
+    renderWithProviders(<SettingsPage />);
+
+    await screen.findByText("Google credential — Drive & Vision OCR", { exact: false });
+    expect(screen.getByText("Vision OCR enabled")).toBeInTheDocument();
+    expect(screen.queryByText("Phase 2: Google Vision OCR")).not.toBeInTheDocument();
+  });
+
+  it("opens the setup-help modal instead of always showing the full instructions inline", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+
+    await screen.findByText(/not set/);
+    expect(screen.queryByText(/Cloud Vision API/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByText("How do I set this up?"));
+
+    expect(await screen.findByText(/Cloud Vision API/)).toBeInTheDocument();
+  });
+
+  it("checks both APIs' status and shows the result as badges", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
+    vi.mocked(api.checkGoogleApiStatus).mockResolvedValue({
+      drive: { enabled: true, detail: null },
+      vision: { enabled: false, detail: "API is not enabled for this Google Cloud project." },
+    });
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+
+    await screen.findByText(/not set/);
+    await user.click(screen.getByRole("button", { name: /check apis are enabled/i }));
+
+    expect(await screen.findByText(/Drive: enabled/)).toBeInTheDocument();
+    expect(screen.getByText(/Vision: not enabled/)).toBeInTheDocument();
+    expect(screen.getByText(/API is not enabled for this Google Cloud project/)).toBeInTheDocument();
+  });
+
+  it("shows the share-acknowledgment modal before uploading, and does not upload until confirmed", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
+    vi.mocked(api.uploadGoogleCredential).mockResolvedValue({ ok: true, path: "/secrets/google_service_account.json" });
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+
+    await screen.findByText(/not set/);
+    const file = new File([JSON.stringify({ type: "service_account" })], "sa.json", { type: "application/json" });
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await user.upload(input, file);
+
+    expect(await screen.findByText("will make it the one Google credential for", { exact: false })).toBeInTheDocument();
+    expect(api.uploadGoogleCredential).not.toHaveBeenCalled();
+
+    const dialog = screen.getByRole("dialog");
+    const confirmButton = within(dialog).getByRole("button", { name: "Upload" });
+    expect(confirmButton).toBeDisabled();
+    await user.click(within(dialog).getByRole("checkbox"));
+    expect(confirmButton).toBeEnabled();
+    await user.click(confirmButton);
+
+    await waitFor(() => expect(api.uploadGoogleCredential).toHaveBeenCalledWith("service_account", file, true));
+  });
+
+  it("cancelling the acknowledgment modal does not upload anything", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+
+    await screen.findByText(/not set/);
+    const file = new File([JSON.stringify({ type: "service_account" })], "sa.json", { type: "application/json" });
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await user.upload(input, file);
+
+    await screen.findByText("will make it the one Google credential for", { exact: false });
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+
+    expect(api.uploadGoogleCredential).not.toHaveBeenCalled();
+  });
+
+  it("automatically re-checks API status right after a confirmed service-account upload", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
+    vi.mocked(api.uploadGoogleCredential).mockResolvedValue({ ok: true, path: "/secrets/google_service_account.json" });
+    vi.mocked(api.checkGoogleApiStatus).mockResolvedValue({
+      drive: { enabled: true, detail: null },
+      vision: { enabled: true, detail: null },
+    });
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+
+    await screen.findByText(/not set/);
+    const file = new File([JSON.stringify({ type: "service_account" })], "sa.json", { type: "application/json" });
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement;
+    await user.upload(input, file);
+    await screen.findByText("will make it the one Google credential for", { exact: false });
+    const dialog = screen.getByRole("dialog");
+    await user.click(within(dialog).getByRole("checkbox"));
+    await user.click(within(dialog).getByRole("button", { name: "Upload" }));
+
+    await waitFor(() => expect(api.checkGoogleApiStatus).toHaveBeenCalled());
+    expect(await screen.findByText(/Vision: enabled/)).toBeInTheDocument();
+  });
+
+  it("switches the Google auth mode and shows the OAuth fields", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
+    vi.mocked(api.updateSettings).mockResolvedValue({ ...BASE_SETTINGS, google_auth_mode: "oauth" });
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+
+    await screen.findByText(/not set/);
+    await user.click(screen.getAllByLabelText("Auth mode")[0]);
+    await user.click(await screen.findByText("OAuth"));
+
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ google_auth_mode: "oauth" }));
+  });
+});

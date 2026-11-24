@@ -1,0 +1,249 @@
+# CLAUDE.md
+
+This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+
+## What this is
+
+A self-hosted app that turns scanned handwritten journal pages into a dated,
+searchable journal, with human review only where the machine is unsure.
+First use case: ~500 Brazil mission journal pages (2010, English +
+Portuguese). Designed to scale to a second, much larger collection
+(tens of thousands of pages) without schema changes — see "Phase
+boundary" below.
+
+Full design rationale and the open questions still being decided (final
+file-naming scheme, bulk engine choice, split auto-approve threshold, etc.)
+live in the build outline doc this scaffold was generated from, not in this
+file — ask the user for it if you need that context.
+
+## Commands
+
+### Backend (from `backend/`)
+
+```
+python -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+
+# run the API directly (without Docker)
+JOURNAL_DATABASE_URL=sqlite:///./dev.db uvicorn app.main:app --reload
+
+# migrations
+alembic revision --autogenerate -m "description"
+alembic upgrade head
+
+# CLI (ingest/split/submit/collect/stitch/export) — see cli/__init__.py
+python -m cli ingest --project <name-or-id>
+python -m cli split --project <name> --notebook <name>
+python -m cli submit --project <name> --notebook <name> --engine batch|cli --model <model>
+python -m cli stitch --project <name> --notebook <name> [--dry-run]
+python -m cli export --project <name> --notebook <name> --format md|epub
+python -m cli auth google   # one-time OAuth consent flow (GOOGLE_AUTH_MODE=oauth only)
+
+# tests
+pytest                      # all tests
+pytest tests/test_stitch.py -k idempotent   # one test by name
+```
+
+Tests use a fresh temp-file SQLite DB per test (`tests/conftest.py`'s
+`db_session` fixture — not `:memory:`, since some code under test opens a
+second connection) and a `client` fixture (FastAPI `TestClient` with that
+same DB wired in via `dependency_overrides`). Identity is set via headers
+(`tests.conftest.auth_headers("user", "groups")`), matching how Authelia's
+forward-auth works in production, rather than mocking `get_current_user`.
+`tests/test_project_isolation.py` is the regression test for the
+cross-project page-leak pattern described below — extend it rather than
+dropping the check when adding new project-scoped routes.
+
+### Frontend (from `frontend/`)
+
+```
+npm install
+npm run dev      # Vite dev server, proxies /api to the backend (see vite.config.ts)
+npm run build
+npx tsc --noEmit # type-check only
+```
+
+### Whole stack
+
+```
+docker compose up -d --build
+docker compose exec api alembic upgrade head
+```
+
+## Architecture
+
+One Docker Compose app: a FastAPI backend (`backend/app`), a background
+worker (`backend/app/worker/worker.py`, same codebase as the API, separate
+process), a Typer CLI (`backend/cli`) that calls the same service functions
+as the HTTP routes, SQLite (WAL mode) for all state, and a React+Vite
+frontend (`frontend/`). The transcription step is swappable: the app reads
+transcription JSON and doesn't care whether it came from the Batch API or a
+`claude -p` script.
+
+**Layering**: routers (`app/routers/`) are thin — auth/validation plus a
+call into `app/services/`, which holds the actual logic (ingest, split
+scoring, transcription engines, flagging, stitching, date resolution,
+export). The CLI and the worker both import from `app/services/` directly
+rather than going through HTTP, so a function added there is usable from
+all three entry points for free.
+
+**Auth model, two layers**: Authelia (existing infra, not part of this
+repo) decides who reaches the app at all — but there's no shared
+nginx-proxy forward-auth hop in front of this app the way there is for
+some other self-hosted apps on this host. Instead `app/auth.py`'s
+`_verify_with_authelia` calls Authelia's own `/api/verify` directly,
+passing along the browser's `authelia_session` cookie (apex-domain-scoped,
+so it's already present once you've logged into anything), and reads
+`Remote-User`/`Remote-Groups` off *that* response (same header names,
+configurable in `.env`, just sourced differently) — same pattern as the
+sibling projects `finance_projections`/`facewires_frontend`. Fails closed:
+no cookie, an invalid one, or Authelia being unreachable all mean
+"not authenticated," never "allowed anyway." `get_current_user` then maps
+that identity to a `users` row. Inside the app, `project_members` decides
+which *projects* each person can
+see — `require_project_role(min_role)` in `app/auth.py` is the dependency
+every project-scoped route sits behind. **Every lookup of a scan, page, or
+other project-owned row must check `.notebook.project_id == project_id`
+against the route's own path parameter**, not just require *some*
+membership — otherwise a guessed ID can leak across projects even though
+the user is a legitimate member of a different one. See
+`_get_page_in_project` in `app/routers/pages.py` and the equivalent check in
+`app/routers/scans.py`'s image-serving route for the pattern to follow when
+adding new project-scoped routes.
+
+**Multi-admin, separate credentials per admin**: each admin is its own
+domain. `Project.credential_owner_id` (nullable -- `None` means "predates
+this column," handled as a permissive legacy fallback everywhere below,
+not an error) is the admin whose Drive/Vision/Anthropic credential and
+default engine/model apply to that project -- a different concept from
+`project_members.role == "owner"`, which is about per-project access rank,
+not whose credentials/billing apply. `app/config.py` splits settings into
+`GLOBAL_FIELDS` (Authelia header names, admin group -- one copy, app-wide)
+and `PER_ADMIN_FIELDS` (everything credential/engine-related); `get_settings
+(user_id)` and `write_overrides(updates, user_id)` take that id explicitly
+rather than inferring it. **The rule for which `user_id` to pass: anywhere
+there's a `Project` in hand (ingest, transcription, Vision OCR, the
+worker's three tick functions), use that project's `credential_owner_id`
+-- never the currently-authenticated user, since the worker has no logged-
+in user at all. Only the settings router/page itself ("my own settings")
+and the Drive folder picker (no project exists yet) use the logged-in
+admin's own id.** Per-admin credential *files* live under
+`per_admin_secrets_dir(user_id)` (`/secrets/<user_id>/...`), not the flat
+paths a single-admin install would use.
+
+`require_project_role`'s admin bypass only applies to the admin who *owns*
+the project (or an unowned/legacy one) -- a different admin with no
+explicit `project_members` row is just a stranger there, same as a non-
+admin. `require_credential_owner` (also in `app/auth.py`) is the stricter
+dependency for actions that *manage* a project rather than just work
+inside it (archiving, adding/removing members) -- being the owning admin
+is required even though `require_project_role` might otherwise let a
+different admin through via some membership row.
+
+**Data model invariants** (`app/models.py`) — these matter more than the
+table list itself:
+- `pages.seq` is written only at ingest and by the manual reorder endpoint
+  (`notebooks.py`'s `reorder_pages`). Never derive page order from
+  processing/batch-completion order — batches return in any order, and
+  every result attaches back to its page by ID (`custom_id` = page ID).
+- A human edit to `page_text` (`edited_by_human=True`) is never overwritten
+  by a later transcription re-run. Re-running creates a new `runs` row; the
+  accepted run is whichever `page_text.run_id` points at, and that only
+  changes through the explicit review-screen edit path.
+- `entries`/`entry_pages` are fully rebuilt on every `stitch` call (see
+  `app/services/stitch.py` — it deletes the notebook's existing entries
+  before regenerating), so fixing a page's text or date and re-stitching
+  just updates the result. Stitching stops at the first page that isn't
+  `transcribed`/`reviewed` and resumes from there next time; it never joins
+  text across notebooks.
+- Date resolution is `header` (read from the page) / `inferred` (inherits
+  the previous entry's date) / `manual` (human-set, never auto-overwritten).
+  Fixing a header date must call `reflow_inferred_dates`
+  (`app/services/dates.py`) to re-propagate dates after it.
+
+**Phase boundary**: Phase 2 tables (`ocr_runs`, `ocr_words`) and the
+`vision_ocr.py` / `benchmark.py` stubs exist in the schema now so the later
+work needs no migration, but nothing in the phase-1 pipeline
+(`worker.py`, the routers) calls into them yet. When starting phase 2 work,
+wire calls in rather than restructuring what's there — that was the point
+of stubbing the tables early.
+
+**Split detection** (`app/services/split.py`) is pure image code, no API
+calls: the spine is found as the darkest smoothed column band in the
+image's middle 30%, and the candidate split line is scored 0–1 from a
+weighted combination (gutter clearance weighted heaviest, then spine
+contrast, spine width, half balance). `TYPICAL_SPINE_WIDTH` and the other
+constants at the top of that file are meant to be calibrated once real
+scans exist — don't treat them as settled.
+
+**Transcription engines** (`app/services/transcribe.py`) both write the
+same JSON shape (`TRANSCRIPTION_PROMPT`'s schema) so `app/services/
+flagging.py` and `stitch.py` don't need to know which engine produced a
+run. `BatchEngine` submits/polls/collects via the Anthropic Message Batches
+API; `split_into_batches` keeps each batch under the 256MB payload cap
+accounting for base64 overhead. `CliEngine` shells out to `claude -p` and
+raises `UsageLimitError` on a Pro-plan usage-limit error so the caller (CLI
+`submit` command) can stop cleanly and resume later without reprocessing
+already-done pages.
+
+**Settings** (`app/config.py`, `GET`/`PUT /admin/settings`,
+`POST /admin/settings/google-credential`, frontend `SettingsPage.tsx`):
+admin-editable settings are **not** DB-backed — they live in small JSON
+override files under `{JOURNAL_DATA_DIR}/`, layered over the env-sourced
+`Settings` on every `get_settings(user_id)` call (re-checked by mtime, so
+it's cheap and live — no restart, and `api`/`worker` both pick up a change
+since they share the data volume). One file is global
+(`settings_overrides.json`, for `GLOBAL_FIELDS`); one per admin
+(`settings/<user_id>.json`, for `PER_ADMIN_FIELDS` — see the multi-admin
+note above). This keeps the same trust boundary the app already had
+(secrets on disk, not in SQLite) while still giving a real UI. The three
+bootstrap fields (`journal_secret_key`, `journal_data_dir`,
+`journal_database_url`) are excluded from both whitelists since they have
+to exist before any overrides file's own location is even known. Google
+credential *files* (JSON blobs, not key=value) go through a separate
+upload endpoint that writes to `per_admin_secrets_dir(user_id)` — same
+file a manual `scp` would produce, just namespaced per admin — and
+requires an explicit `acknowledged_shared_credential=true` on the request
+(enforced server-side, not just a frontend confirmation dialog): the
+credential applies to every project that admin owns and everyone invited
+into them, not per-project or per-person, and that's easy to get wrong
+without stating it plainly at upload time.
+
+**Setup status** (`app/services/setup_check.py`, `GET /admin/setup-status`,
+`GET /me`): the admin-only banner in the frontend (`SetupStatusBanner.tsx`,
+via `SetupStatusContext`) surfaces missing config — Anthropic key, Drive
+credentials — as file-presence checks, not live API calls, since it runs
+on every admin page load. `check_setup(db, user_id)` is scoped to that
+admin's *own* domain — their own projects (`credential_owner_id ==
+user_id`) and their own credentials — not the whole app; a second admin's
+missing key isn't this admin's problem to see. It only flags Drive
+credentials when some project's `source_type` is actually `drive`, or
+Vision OCR is enabled (same shared credential either way); a local-only
+install should never be nagged about Google setup. Each issue's `action`
+links straight to `/admin/settings` or `/admin#projects`. `SetupStatusContext`'s
+`refresh()` is called by any action that resolves an issue (creating a
+project, saving a key, uploading a credential) so the banner updates
+immediately rather than only on the next page load. Extend
+`check_setup`'s issue list for any future config that can silently break a
+feature rather than failing loudly at the point of use.
+
+**Google Drive access** (`app/services/drive_client.py`) supports both a
+service account and an OAuth installed-app flow behind one `DriveClient`
+interface, selected by `GOOGLE_AUTH_MODE`; callers never branch on which
+mode is active. `DriveClient(user_id)`/`get_shared_credentials(user_id)`
+take the relevant admin's id explicitly — see the multi-admin note above
+for which `user_id` that should be, depending on the caller. See
+`docs/SETUP.md` for getting credentials, including how to reuse an
+existing Google Cloud project instead of creating a new one.
+
+`get_shared_credentials()` in that same module is also what Vision OCR
+(`app/services/vision_ocr.py`) builds its client from -- one Google Cloud
+project/credential for both rather than a separate upload for each, since
+in practice that's usually a single already-existing project (e.g. one
+already set up for handwriting OCR work). `SCOPES` in `drive_client.py`
+covers both APIs for that reason; `check_api_status(user_id)` there
+trial-calls both with that admin's credential (not the Service Usage API,
+which would need an extra IAM grant) and backs
+`GET /admin/settings/google-api-status`, called from the settings page
+right after a service-account upload so a disabled API surfaces
+immediately instead of only failing during the next real ingest/OCR run.

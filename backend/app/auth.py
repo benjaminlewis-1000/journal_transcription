@@ -1,0 +1,181 @@
+from dataclasses import dataclass
+from typing import Mapping
+
+import httpx
+from fastapi import Depends, HTTPException, Request
+from sqlalchemy.orm import Session
+
+from app.config import get_settings
+from app.db import get_db
+from app.models import User
+
+
+@dataclass
+class CurrentUser:
+    user: User
+    groups: list[str]
+
+    @property
+    def is_admin(self) -> bool:
+        return self.user.is_admin
+
+
+def _verify_with_authelia(request: Request) -> Mapping[str, str] | None:
+    """Calls Authelia's own `/api/verify` directly with the browser's
+    session cookie and returns its response headers (Remote-User /
+    Remote-Groups / Remote-Email) on success, or None if there's no
+    session, it's invalid, or Authelia can't be reached. Fails closed in
+    every case -- never treat "couldn't check" as "allowed".
+
+    This app sits directly behind the Cloudflare tunnel with no shared
+    nginx-proxy forward-auth hop in front of it (see `docs/SETUP.md`) --
+    same pattern as `finance_projections`/`facewires_frontend`. Authelia's
+    session cookie is scoped to the apex domain, so it's already present
+    in the browser once the user has logged into anything on it.
+
+    Monkeypatched in tests (see `tests/conftest.py`'s `client` fixture) to
+    read `Remote-User`/`Remote-Groups` straight off the test request
+    instead of calling a real Authelia -- standing in for what Authelia
+    would have echoed back for a verified session.
+    """
+    settings = get_settings()
+    cookie = request.cookies.get(settings.authelia_session_cookie)
+    if not cookie:
+        return None
+    try:
+        resp = httpx.get(
+            settings.authelia_verify_url,
+            cookies={settings.authelia_session_cookie: cookie},
+            timeout=5,
+            follow_redirects=False,
+        )
+    except httpx.HTTPError:
+        return None
+    if resp.status_code != 200:
+        return None
+    return resp.headers
+
+
+def get_current_user(request: Request, db: Session = Depends(get_db)) -> CurrentUser:
+    """Identity comes from Authelia, not a login form of this app's own.
+
+    `_verify_with_authelia` is the actual Authelia call; this just maps
+    the identity it returns to a `users` row (creating it on first sight)
+    and refreshes the cached `is_admin` flag from the groups header on
+    every request.
+    """
+    settings = get_settings()
+    headers = _verify_with_authelia(request)
+    if headers is None:
+        raise HTTPException(status_code=401, detail="Not authenticated with Authelia")
+
+    subject = headers.get(settings.authelia_user_header)
+    if not subject:
+        raise HTTPException(status_code=401, detail="Authelia did not return an identity header")
+
+    groups_raw = headers.get(settings.authelia_groups_header, "")
+    groups = [g.strip() for g in groups_raw.split(",") if g.strip()]
+    email = headers.get(settings.authelia_email_header)
+    is_admin = settings.journal_admin_group in groups
+
+    user = db.query(User).filter_by(auth_subject=subject).one_or_none()
+    if user is None:
+        user = User(auth_subject=subject, display_name=subject, email=email, is_admin=is_admin)
+        db.add(user)
+        db.commit()
+    elif user.is_admin != is_admin or (email and user.email != email):
+        user.is_admin = is_admin
+        if email:
+            user.email = email
+        db.commit()
+
+    return CurrentUser(user=user, groups=groups)
+
+
+def require_admin(current: CurrentUser = Depends(get_current_user)) -> CurrentUser:
+    if not current.is_admin:
+        raise HTTPException(status_code=403, detail="Admin access required")
+    return current
+
+
+_ROLE_RANK = {"viewer": 0, "editor": 1, "owner": 2}
+
+
+def require_project_role(min_role: str = "viewer"):
+    """Dependency factory: 403s unless the user is an admin or a project
+    member with at least `min_role`. Every route touching project-scoped data
+    (scans, pages, images, exports) should sit behind this, not just behind
+    `get_current_user` — Authelia controls who reaches the app, this controls
+    which projects they can see once they're in.
+
+    Usage: `current: CurrentUser = Depends(require_project_role("editor"))`
+    on a route with a `project_id` path parameter — FastAPI resolves
+    `project_id` below from that same path parameter.
+    """
+
+    def _check(
+        project_id: str,
+        current: CurrentUser = Depends(get_current_user),
+        db: Session = Depends(get_db),
+    ) -> CurrentUser:
+        from app.models import Project, ProjectMember
+
+        if current.is_admin:
+            project = db.get(Project, project_id)
+            # Only the admin who owns this project gets the automatic
+            # bypass -- a *different* admin (e.g. a sibling running their
+            # own side of the family journals) is just a regular member
+            # here, same as anyone else, so their own per-project role
+            # still applies below. An un-owned (pre-migration) project
+            # keeps the old blanket-admin-access behavior, and a
+            # nonexistent id is let through too so the route's own lookup
+            # produces a 404 instead of this masking it as a 403.
+            if project is None or project.credential_owner_id in (None, current.user.id):
+                return current
+
+        membership = (
+            db.query(ProjectMember)
+            .filter_by(project_id=project_id, user_id=current.user.id)
+            .one_or_none()
+        )
+        if membership is None or _ROLE_RANK[membership.role] < _ROLE_RANK[min_role]:
+            raise HTTPException(status_code=403, detail="Not a member of this project")
+        return current
+
+    return _check
+
+
+def require_credential_owner(project_id: str, current: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)) -> CurrentUser:
+    """For admin actions that are specifically about *managing* a project
+    (archiving it, adding/removing its members) rather than just working
+    inside it -- `require_project_role`'s blanket bypass for the owning
+    admin isn't enough here, since any admin could otherwise reconfigure
+    membership on a project they don't own. An un-owned (pre-migration)
+    project is left manageable by any admin, same as `require_project_role`.
+    """
+    from app.models import Project
+
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404)
+    if project.credential_owner_id not in (None, current.user.id):
+        raise HTTPException(status_code=403, detail="Only the admin who owns this project can manage it")
+    return current
+
+
+def visible_project_ids(db: Session, current: CurrentUser) -> list[str]:
+    """Projects `current` owns (`credential_owner_id`) plus anything
+    they've been invited into as a member -- the same rule
+    `routers/projects.py`'s `list_my_projects` uses, factored out so
+    `usage_report` can scope to the same domain (a different admin's
+    usage data is exactly as private as their projects/credentials).
+    """
+    from app.models import Project
+
+    member_ids = [m.project_id for m in current.user.memberships]
+    query = db.query(Project.id).filter(Project.archived.is_(False))
+    if current.is_admin:
+        query = query.filter(Project.id.in_(member_ids) | (Project.credential_owner_id == current.user.id))
+    else:
+        query = query.filter(Project.id.in_(member_ids))
+    return [row[0] for row in query.all()]

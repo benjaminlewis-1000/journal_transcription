@@ -1,0 +1,66 @@
+server {
+    listen 80;
+    server_name _;
+
+    # Re-resolve container names (and, below, ${AUTH_DOMAIN}) at
+    # request time via Docker's embedded DNS, rather than once at nginx
+    # startup: resolving at startup (the default when proxy_pass's target
+    # is a literal, not a variable) means this container either fails to
+    # boot if the target isn't resolvable yet, or keeps using a stale IP
+    # forever after it changes. Docker's embedded resolver forwards
+    # anything it doesn't own (like a public hostname) upstream.
+    resolver 127.0.0.11 valid=30s ipv6=off;
+
+    root /usr/share/nginx/html;
+    index index.html;
+
+    # Gate the *entire* container -- the SPA shell included, not just the
+    # API -- on a valid Authelia session, by calling Authelia's own
+    # /api/verify directly (same call app/auth.py's _verify_with_authelia
+    # makes server-side; this is defense in depth; the backend still
+    # checks for itself too). There's no shared nginx-proxy in front of
+    # this app doing that anymore, so it has to happen here instead of
+    # nowhere -- otherwise anyone who reaches the Cloudflare hostname sees
+    # the app, logged in or not.
+    auth_request /authelia_verify;
+    error_page 401 = @error401;
+
+    location @error401 {
+        return 302 https://${AUTH_DOMAIN}/?rd=https://$http_host$request_uri;
+    }
+
+    location = /authelia_verify {
+        internal;
+        set $authelia_backend https://${AUTH_DOMAIN};
+        proxy_pass $authelia_backend/api/verify;
+        proxy_ssl_server_name on;
+        proxy_set_header Host ${AUTH_DOMAIN};
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Forwarded-Host $http_host;
+        proxy_set_header X-Original-URL https://$http_host$request_uri;
+        proxy_pass_request_body off;
+        proxy_set_header Content-Length "";
+    }
+
+    location /api/ {
+        # proxy_pass to a variable (needed above for runtime DNS resolution
+        # instead of resolving `api` once at nginx startup) disables
+        # nginx's usual "replace the matched location prefix" rewriting --
+        # it just appends the ORIGINAL URI unmodified, so without the
+        # rewrite below this silently forwarded /api/me as
+        # http://api:8000/api/me (a 404; the API has no /api prefix) rather
+        # than the intended http://api:8000/me. Strip it explicitly instead
+        # and rebuild the target from the post-rewrite $uri.
+        set $api_backend http://api:8000;
+        rewrite ^/api/(.*)$ /$1 break;
+        proxy_pass $api_backend$uri$is_args$args;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location / {
+        try_files $uri $uri/ /index.html;
+    }
+}

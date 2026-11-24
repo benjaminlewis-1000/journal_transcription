@@ -1,0 +1,368 @@
+import {
+  Anchor,
+  Badge,
+  Button,
+  Checkbox,
+  FileInput,
+  Group,
+  NumberInput,
+  PasswordInput,
+  Select,
+  Stack,
+  Text,
+  TextInput,
+  Title,
+} from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { IconCheck, IconRefresh, IconUpload, IconX } from "@tabler/icons-react";
+import { useEffect, useState } from "react";
+import { api } from "../api/client";
+import CredentialShareAcknowledgment from "../components/CredentialShareAcknowledgment";
+import GoogleCredentialHelpModal from "../components/GoogleCredentialHelpModal";
+import { useSetupStatus } from "../context/SetupStatusContext";
+import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
+
+type SettingsState = Awaited<ReturnType<typeof api.getSettings>>;
+type ApiStatus = Awaited<ReturnType<typeof api.checkGoogleApiStatus>>;
+type AnthropicStatus = Awaited<ReturnType<typeof api.checkAnthropicApiStatus>>;
+type CredentialKind = "service_account" | "oauth_client_secret";
+
+export default function SettingsPage() {
+  useActivityHeartbeat(null);
+
+  const [settings, setSettings] = useState<SettingsState | null>(null);
+  const [myAuthSubject, setMyAuthSubject] = useState<string | null>(null);
+  const [newApiKey, setNewApiKey] = useState("");
+  const [apiStatus, setApiStatus] = useState<ApiStatus | null>(null);
+  const [checkingApiStatus, setCheckingApiStatus] = useState(false);
+  const [anthropicStatus, setAnthropicStatus] = useState<AnthropicStatus | null>(null);
+  const [checkingAnthropicStatus, setCheckingAnthropicStatus] = useState(false);
+  const [pendingUpload, setPendingUpload] = useState<{ kind: CredentialKind; file: File } | null>(null);
+  const [fileInputKey, setFileInputKey] = useState(0); // bumped to force-clear the FileInput's displayed filename after cancel/confirm
+  const [helpOpened, setHelpOpened] = useState(false);
+  const { refresh: refreshSetupStatus } = useSetupStatus();
+
+  const reload = () => {
+    api.getSettings().then(setSettings);
+  };
+  useEffect(reload, []);
+  useEffect(() => {
+    api.me().then((me) => setMyAuthSubject(me.auth_subject));
+  }, []);
+
+  const checkApiStatus = () => {
+    setCheckingApiStatus(true);
+    api
+      .checkGoogleApiStatus()
+      .then(setApiStatus)
+      .finally(() => setCheckingApiStatus(false));
+  };
+
+  const checkAnthropicStatus = () => {
+    setCheckingAnthropicStatus(true);
+    api
+      .checkAnthropicApiStatus()
+      .then(setAnthropicStatus)
+      .catch((err: Error) => notifications.show({ message: err.message, color: "red", icon: <IconX size={16} /> }))
+      .finally(() => setCheckingAnthropicStatus(false));
+  };
+
+  if (!settings) return <Text c="dimmed">Loading…</Text>;
+
+  const save = (updates: Record<string, unknown>) => {
+    api
+      .updateSettings(updates)
+      .then((updated) => {
+        setSettings(updated as SettingsState);
+        notifications.show({
+          message: "Saved — takes effect immediately, no restart needed.",
+          color: "green",
+          icon: <IconCheck size={16} />,
+        });
+        refreshSetupStatus();
+        // A just-saved key is already known good -- reflect that without
+        // a second round-trip, and clear any stale failure from before.
+        if ("anthropic_api_key" in updates) setAnthropicStatus({ valid: true, detail: null });
+      })
+      .catch((err: Error) =>
+        notifications.show({ message: err.message, color: "red", icon: <IconX size={16} /> })
+      );
+  };
+
+  const confirmUpload = () => {
+    if (!pendingUpload) return;
+    const { kind, file } = pendingUpload;
+    api
+      .uploadGoogleCredential(kind, file, true)
+      .then(() => {
+        notifications.show({ message: "Credential uploaded", color: "green" });
+        reload();
+        refreshSetupStatus();
+        // Only meaningful right away in service-account mode -- an OAuth
+        // client secret still needs the one-time consent flow before
+        // there's a usable token to trial-call either API with.
+        if (kind === "service_account") checkApiStatus();
+      })
+      .catch(() =>
+        notifications.show({ message: "Upload failed — check the file is valid JSON", color: "red", icon: <IconX size={16} /> })
+      )
+      .finally(() => {
+        setPendingUpload(null);
+        setFileInputKey((k) => k + 1);
+      });
+  };
+
+  const cancelUpload = () => {
+    setPendingUpload(null);
+    setFileInputKey((k) => k + 1);
+  };
+
+  return (
+    <Stack gap={40} maw={640}>
+      <Title order={2}>Settings</Title>
+
+      <Stack gap="sm">
+        <Title order={4}>Anthropic API</Title>
+        <Group gap="xs">
+          <Text size="sm" c={settings.anthropic_api_key_set ? "green" : "red"}>
+            Status: {settings.anthropic_api_key_set ? `set, ending in ...${settings.anthropic_api_key_last4}` : "not set"}
+          </Text>
+          {settings.anthropic_api_key_set && anthropicStatus && (
+            <Badge color={anthropicStatus.valid ? "green" : "red"} variant="light">
+              {anthropicStatus.valid ? "Valid" : "Invalid or expired"}
+            </Badge>
+          )}
+        </Group>
+        {anthropicStatus && !anthropicStatus.valid && (
+          <Text size="sm" c="red">
+            {anthropicStatus.detail} — generate a new key at{" "}
+            <Anchor href="https://console.anthropic.com/settings/keys" target="_blank" rel="noreferrer">
+              console.anthropic.com
+            </Anchor>{" "}
+            and paste it below.
+          </Text>
+        )}
+        {settings.anthropic_api_key_set && (
+          <Button
+            variant="default"
+            size="xs"
+            leftSection={<IconRefresh size={14} />}
+            onClick={checkAnthropicStatus}
+            loading={checkingAnthropicStatus}
+            w="fit-content"
+          >
+            Check key now
+          </Button>
+        )}
+        <PasswordInput
+          placeholder="New API key"
+          value={newApiKey}
+          onChange={(e) => setNewApiKey(e.target.value)}
+        />
+        <Button
+          onClick={() => {
+            save({ anthropic_api_key: newApiKey });
+            setNewApiKey("");
+          }}
+          disabled={!newApiKey}
+          w="fit-content"
+        >
+          Save key
+        </Button>
+      </Stack>
+
+      <Stack gap="sm">
+        <Group gap="xs" align="baseline">
+          <Title order={4}>Google credential — Drive &amp; Vision OCR</Title>
+          <Anchor size="sm" onClick={() => setHelpOpened(true)}>
+            How do I set this up?
+          </Anchor>
+        </Group>
+        <Text size="sm" c="dimmed">
+          One credential for both — Drive access and Vision OCR below always use the exact same Google Cloud
+          project, never a separate one for each. This is <Text span fw={600}>your own</Text> credential: it
+          applies to every project you create and everyone (including another admin) you invite into those
+          projects — a different admin brings their own, under their own account, with no overlap with yours.
+        </Text>
+        <GoogleCredentialHelpModal
+          opened={helpOpened}
+          onClose={() => setHelpOpened(false)}
+          authSubject={myAuthSubject ?? "<your-authelia-username>"}
+        />
+        <Select
+          label="Auth mode"
+          value={settings.google_auth_mode}
+          onChange={(v) => v && save({ google_auth_mode: v })}
+          data={[
+            { value: "service_account", label: "Service account" },
+            { value: "oauth", label: "OAuth" },
+          ]}
+          w={260}
+        />
+
+        {settings.google_auth_mode === "service_account" ? (
+          <Stack gap={4}>
+            <Text size="sm" c={settings.google_service_account_present ? "green" : "red"}>
+              Service account key: {settings.google_service_account_present ? "present" : "missing"} (
+              {settings.google_service_account_file})
+            </Text>
+            <FileInput
+              key={`sa-${fileInputKey}`}
+              placeholder="Upload service_account.json"
+              accept="application/json"
+              leftSection={<IconUpload size={16} />}
+              onChange={(file) => file && setPendingUpload({ kind: "service_account", file })}
+              w={320}
+            />
+          </Stack>
+        ) : (
+          <Stack gap={4}>
+            <Text size="sm" c={settings.google_oauth_client_secret_present ? "green" : "red"}>
+              OAuth client secret: {settings.google_oauth_client_secret_present ? "present" : "missing"} (
+              {settings.google_oauth_client_secret_file})
+            </Text>
+            <FileInput
+              key={`oauth-${fileInputKey}`}
+              placeholder="Upload client_secret.json"
+              accept="application/json"
+              leftSection={<IconUpload size={16} />}
+              onChange={(file) => file && setPendingUpload({ kind: "oauth_client_secret", file })}
+              w={320}
+            />
+            <Text size="sm" c={settings.google_oauth_token_present ? "green" : "yellow"}>
+              Browser consent: {settings.google_oauth_token_present ? "completed" : "not completed yet"} — run{" "}
+              <Text component="code" fz="sm">
+                docker compose run --rm api python -m cli auth google --user {myAuthSubject ?? "<your-authelia-username>"}
+              </Text>{" "}
+              after uploading the client secret.
+            </Text>
+          </Stack>
+        )}
+
+        <CredentialShareAcknowledgment
+          opened={pendingUpload !== null}
+          fileName={pendingUpload?.file.name ?? ""}
+          onCancel={cancelUpload}
+          onConfirm={confirmUpload}
+        />
+
+        <Group gap="sm" mt="xs">
+          <Button
+            size="xs"
+            variant="default"
+            leftSection={<IconRefresh size={14} />}
+            loading={checkingApiStatus}
+            onClick={checkApiStatus}
+          >
+            Check APIs are enabled
+          </Button>
+          {apiStatus && (
+            <Group gap="xs">
+              <Badge color={apiStatus.drive.enabled ? "green" : "red"} variant="light">
+                Drive: {apiStatus.drive.enabled ? "enabled" : "not enabled"}
+              </Badge>
+              <Badge color={apiStatus.vision.enabled ? "green" : "red"} variant="light">
+                Vision: {apiStatus.vision.enabled ? "enabled" : "not enabled"}
+              </Badge>
+            </Group>
+          )}
+        </Group>
+        {apiStatus && !apiStatus.drive.enabled && apiStatus.drive.detail && (
+          <Text size="xs" c="red">
+            Drive: {apiStatus.drive.detail}
+          </Text>
+        )}
+        {apiStatus && !apiStatus.vision.enabled && apiStatus.vision.detail && (
+          <Text size="xs" c="red">
+            Vision: {apiStatus.vision.detail}
+          </Text>
+        )}
+
+        <Checkbox
+          label="Vision OCR enabled"
+          description="A second, independent transcription signal per page (word-level boxes and confidence), to help catch where the main transcription engine might be wrong. Runs automatically on every page once it's past split review — nothing to trigger manually."
+          checked={settings.google_vision_enabled}
+          onChange={(e) => save({ google_vision_enabled: e.target.checked })}
+          mt="xs"
+        />
+      </Stack>
+
+      <Stack gap="sm">
+        <Title order={4}>Transcription defaults</Title>
+        <Select
+          label="Default engine"
+          value={settings.journal_default_engine}
+          onChange={(v) => v && save({ journal_default_engine: v })}
+          data={[
+            { value: "batch", label: "Batch API" },
+            { value: "cli", label: "claude -p (Pro plan)" },
+          ]}
+          w={260}
+        />
+        <Select
+          label="Default model"
+          value={settings.journal_default_model}
+          onChange={(v) => v && save({ journal_default_model: v })}
+          data={[
+            { value: "claude-opus-5-5", label: "Claude Opus 5.5 — most capable, $4/$20 per MTok" },
+            { value: "claude-sonnet-5-5", label: "Claude Sonnet 5.5 — balanced, $2/$10 per MTok" },
+            { value: "claude-haiku-5-5", label: "Claude Haiku 5.5 — fastest/cheapest, $0.10/$0.50 per MTok" },
+            { value: "claude-fable-5-1", label: "Claude Fable 5.1 — highest quality, $10/$50 per MTok" },
+          ]}
+          // Batch API (this app's default engine) runs at 50% of these
+          // per-token rates -- the figures shown are the standard rate.
+          description="Prices shown are standard per-token rates; the Batch API runs at 50% of these."
+          w={420}
+        />
+      </Stack>
+
+      <Stack gap="sm">
+        <Title order={4}>Transcription spend</Title>
+        <Checkbox
+          label="Transcription enabled"
+          description={
+            settings.transcription_enabled
+              ? "On -- submitting a batch will spend real API credit."
+              : "Off -- submitting a batch is blocked server-side (not just hidden in the UI) until you turn this on."
+          }
+          checked={settings.transcription_enabled}
+          onChange={(e) => save({ transcription_enabled: e.target.checked })}
+        />
+        <NumberInput
+          label="Minimum pages before a batch submits"
+          description="Below this, a submit is held rather than fired immediately (an inefficient tiny batch costs about the same overhead as a well-sized one) -- unless it's forced, or a page has been waiting more than 24 hours."
+          value={settings.batch_min_pages}
+          onChange={(v) => typeof v === "number" && save({ batch_min_pages: v })}
+          min={1}
+          w={320}
+        />
+      </Stack>
+
+      <Stack gap="sm">
+        <Title order={4}>Authelia</Title>
+        <Text size="sm" c="dimmed">
+          Header names Authelia's verify response returns, and which Authelia group grants admin access here. Only
+          change these if your Authelia setup differs from the default.
+        </Text>
+        <TextInput
+          label="User header"
+          defaultValue={settings.authelia_user_header}
+          onBlur={(e) => e.target.value !== settings.authelia_user_header && save({ authelia_user_header: e.target.value })}
+          w={260}
+        />
+        <TextInput
+          label="Groups header"
+          defaultValue={settings.authelia_groups_header}
+          onBlur={(e) => e.target.value !== settings.authelia_groups_header && save({ authelia_groups_header: e.target.value })}
+          w={260}
+        />
+        <TextInput
+          label="Admin group"
+          defaultValue={settings.journal_admin_group}
+          onBlur={(e) => e.target.value !== settings.journal_admin_group && save({ journal_admin_group: e.target.value })}
+          w={260}
+        />
+      </Stack>
+    </Stack>
+  );
+}

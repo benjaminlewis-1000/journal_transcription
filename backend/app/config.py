@@ -1,0 +1,220 @@
+import json
+import threading
+from functools import lru_cache
+from pathlib import Path
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="", case_sensitive=False)
+
+    # Bootstrap-only: needed before the data dir (and so the overrides file
+    # inside it) can even be located, so these are never admin-editable --
+    # they only ever come from the environment / .env.
+    journal_secret_key: str = "change-me"
+    journal_data_dir: str = "/data"
+    journal_database_url: str = "sqlite:////data/journal.db"
+
+    authelia_user_header: str = "Remote-User"
+    authelia_groups_header: str = "Remote-Groups"
+    authelia_email_header: str = "Remote-Email"
+    journal_admin_group: str = "journal-admins"
+
+    # No shared nginx-proxy forward-auth hop in front of this app (see
+    # sibling projects finance_projections/facewires_frontend for the same
+    # pattern) -- the backend calls Authelia's own verify endpoint directly
+    # with the browser's session cookie, and reads the three headers above
+    # off *that* response instead of off the incoming request.
+    authelia_verify_url: str = "https://auth.example.com/api/verify"
+    authelia_session_cookie: str = "authelia_session"
+
+    google_auth_mode: str = "service_account"  # service_account | oauth
+    google_service_account_file: str = "/secrets/google_service_account.json"
+    google_oauth_client_secret_file: str = "/secrets/google_client_secret.json"
+    google_oauth_token_cache: str = "/secrets/google_token.json"
+
+    anthropic_api_key: str = ""
+    journal_default_engine: str = "batch"  # batch | cli
+    journal_default_model: str = "claude-sonnet-5-5"
+    # Hard server-side gate on real transcription spend -- checked by
+    # every call site that would actually hit the API (batches router,
+    # CLI submit), not just left to "don't click submit". Defaults off
+    # so a fresh admin never fires real spend before deliberately
+    # opting in once they're ready. See require_transcription_enabled.
+    transcription_enabled: bool = False
+    # Below this many ready pages, a submit is held rather than fired
+    # immediately -- an inefficient tiny batch costs about the same
+    # Batch API overhead as a well-sized one. Callers can still force
+    # a submit below this (e.g. for a deliberate small test batch).
+    batch_min_pages: int = 20
+
+    # Reuses whichever Drive credential is configured above (service
+    # account or OAuth) -- see drive_client.get_shared_credentials -- not
+    # a separate file, since in practice Vision and Drive access share one
+    # Google Cloud project/credential more often than not.
+    google_vision_enabled: bool = False
+
+    @property
+    def database_url(self) -> str:
+        return self.journal_database_url
+
+
+# Genuinely app-wide fields -- one copy regardless of which admin is
+# asking, since they're about the auth plumbing itself (how identity is
+# established at all), not a credential any one admin "owns".
+GLOBAL_FIELDS = {
+    "authelia_user_header",
+    "authelia_groups_header",
+    "authelia_email_header",
+    "journal_admin_group",
+    "authelia_verify_url",
+    "authelia_session_cookie",
+}
+
+# Per-admin fields: each admin has their own Drive/Vision credential and
+# Anthropic key, scoped to the projects *they* own (Project.
+# credential_owner_id) -- so a second admin (e.g. a sibling running their
+# own side of the family journals) brings their own Drive folder and pays
+# for their own Anthropic usage, independent of anyone else's. Which admin
+# a given call means is the caller's job: the settings router uses
+# whichever admin is logged in ("my settings"), everything else
+# (ingest/transcribe/Vision OCR/the worker) uses the relevant *project's*
+# credential_owner_id, never the currently-authenticated user.
+PER_ADMIN_FIELDS = {
+    "google_auth_mode",
+    "google_service_account_file",
+    "google_oauth_client_secret_file",
+    "google_oauth_token_cache",
+    "anthropic_api_key",
+    "journal_default_engine",
+    "journal_default_model",
+    "google_vision_enabled",
+    "transcription_enabled",
+    "batch_min_pages",
+}
+
+# Combined whitelist, kept for anything that just wants to validate a key
+# is admin-editable at all without caring which bucket it's in.
+EDITABLE_FIELDS = GLOBAL_FIELDS | PER_ADMIN_FIELDS
+
+# Per-admin file-path fields default to a location namespaced by user id
+# instead of the flat bootstrap default above, so two admins' credential
+# files never collide on disk. Only used when a user_id is given and that
+# admin hasn't already got an override for the field (e.g. from before
+# this per-admin split existed).
+_PER_ADMIN_PATH_DEFAULTS = {
+    "google_service_account_file": "google_service_account.json",
+    "google_oauth_client_secret_file": "google_client_secret.json",
+    "google_oauth_token_cache": "google_token.json",
+}
+
+
+@lru_cache
+def _base_settings() -> Settings:
+    """Environment-sourced settings. Cached: these come from the process
+    environment, set once at container start, and never change at runtime.
+    """
+    return Settings()
+
+
+def _global_overrides_path() -> Path:
+    return Path(_base_settings().journal_data_dir) / "settings_overrides.json"
+
+
+def _per_admin_overrides_path(user_id: str) -> Path:
+    return Path(_base_settings().journal_data_dir) / "settings" / f"{user_id}.json"
+
+
+def per_admin_secrets_dir(user_id: str) -> Path:
+    """Where a given admin's uploaded credential files live -- a
+    subdirectory of the same /secrets volume mount every other credential
+    already used, just namespaced per admin instead of flat.
+    """
+    return Path("/secrets") / user_id
+
+
+# Keyed by the overrides file's own path (as a string) rather than a
+# single fixed location, since there can now be many of these (one global
+# + one per admin) -- same mtime-check idea as before, just generalized.
+_overrides_caches: dict[str, dict] = {}
+_overrides_lock = threading.Lock()
+
+
+def _load_overrides_file(path: Path) -> dict:
+    key = str(path)
+    with _overrides_lock:
+        cache = _overrides_caches.setdefault(key, {"mtime": None, "data": {}})
+        try:
+            mtime = path.stat().st_mtime
+        except FileNotFoundError:
+            cache["mtime"] = None
+            cache["data"] = {}
+            return {}
+        if mtime != cache["mtime"]:
+            try:
+                cache["data"] = json.loads(path.read_text())
+            except (json.JSONDecodeError, OSError):
+                cache["data"] = {}
+            cache["mtime"] = mtime
+        return dict(cache["data"])
+
+
+def _write_overrides_file(path: Path, updates: dict, allowed_fields: set) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    current = _load_overrides_file(path)
+    current.update({k: v for k, v in updates.items() if k in allowed_fields})
+    path.write_text(json.dumps(current, indent=2))
+    key = str(path)
+    with _overrides_lock:
+        if key in _overrides_caches:
+            _overrides_caches[key]["mtime"] = None  # force a re-read on the next load in THIS process
+
+
+def get_settings(user_id: str | None = None) -> Settings:
+    """The effective settings: env/.env values with the global overrides
+    layered on top, and -- when `user_id` is given -- that admin's own
+    overrides layered on top of *that*. Re-checks each overrides file's
+    mtime on every call (cheap -- a few bytes) rather than caching the
+    merged result, so a save from the settings page is visible on the
+    very next call, in this process or any other sharing the same data
+    volume.
+
+    `user_id=None` means "no admin scoping" -- global fields still apply,
+    but per-admin fields fall back to the plain bootstrap `Settings`
+    defaults (the pre-multi-admin flat /secrets paths). That's the right
+    behavior for a `Project` row that predates `credential_owner_id`
+    (nullable, see models.py), not a bug to special-case away.
+    """
+    merged: dict = {}
+
+    global_overrides = _load_overrides_file(_global_overrides_path())
+    merged.update({k: v for k, v in global_overrides.items() if k in GLOBAL_FIELDS})
+
+    if user_id:
+        for field, filename in _PER_ADMIN_PATH_DEFAULTS.items():
+            merged[field] = str(per_admin_secrets_dir(user_id) / filename)
+        per_admin_overrides = _load_overrides_file(_per_admin_overrides_path(user_id))
+        merged.update({k: v for k, v in per_admin_overrides.items() if k in PER_ADMIN_FIELDS})
+
+    if not merged:
+        return _base_settings()
+    return _base_settings().model_copy(update=merged)
+
+
+def write_overrides(updates: dict, user_id: str | None = None) -> Settings:
+    """Merges `updates` into the global and/or per-admin overrides file as
+    appropriate (silently drops any key in neither whitelist) and returns
+    the new effective Settings for `user_id`.
+    """
+    global_updates = {k: v for k, v in updates.items() if k in GLOBAL_FIELDS}
+    per_admin_updates = {k: v for k, v in updates.items() if k in PER_ADMIN_FIELDS}
+
+    if global_updates:
+        _write_overrides_file(_global_overrides_path(), global_updates, GLOBAL_FIELDS)
+    if per_admin_updates:
+        if not user_id:
+            raise ValueError("per-admin settings require a user_id")
+        _write_overrides_file(_per_admin_overrides_path(user_id), per_admin_updates, PER_ADMIN_FIELDS)
+
+    return get_settings(user_id)

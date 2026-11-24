@@ -1,0 +1,130 @@
+from app.config import Settings
+from app.models import Notebook, Page, Scan
+from tests.conftest import auth_headers
+
+
+class _FakeBatchEngine:
+    def __init__(self, owner_id=None):
+        pass
+
+    def submit(self, pages, model):
+        return "fake-batch-id"
+
+
+def _patch_engine(monkeypatch, tmp_path):
+    monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+
+
+def _make_project_with_ready_pages(client, headers, tmp_path, db_session, count, notebook_label="nb"):
+    project_id = client.post(
+        "/projects",
+        json={"name": "Mission", "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+        headers=headers,
+    ).json()["id"]
+    notebook = Notebook(project_id=project_id, label=notebook_label, sort_key=notebook_label, layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+    for i in range(count):
+        img_path = tmp_path / f"p{i}.jpg"
+        img_path.write_bytes(b"fake-jpeg-bytes")
+        scan = Scan(notebook_id=notebook.id, filename=f"p{i}.jpg", source_ref=str(img_path), file_hash=f"h{i}")
+        db_session.add(scan)
+        db_session.flush()
+        db_session.add(Page(scan_id=scan.id, notebook_id=notebook.id, seq=i, side="single", image_path=str(img_path), status="ready"))
+    db_session.commit()
+    return project_id, notebook.id
+
+
+def _enable_transcription(client, headers):
+    client.put("/admin/settings", json={"transcription_enabled": True}, headers=headers)
+
+
+def test_submit_is_blocked_while_transcription_is_disabled(client, db_session, tmp_path, monkeypatch):
+    _patch_engine(monkeypatch, tmp_path)
+    headers = auth_headers("root", "journal-admins")
+    project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=25)
+
+    resp = client.post(f"/projects/{project_id}/batches/submit", headers=headers)
+    assert resp.status_code == 403
+    assert "disabled" in resp.json()["detail"].lower()
+
+    # Confirms it really didn't submit anything.
+    assert db_session.query(Page).filter_by(status="submitted").count() == 0
+
+
+def test_submit_holds_a_batch_below_the_minimum_page_threshold(client, db_session, tmp_path, monkeypatch):
+    _patch_engine(monkeypatch, tmp_path)
+    headers = auth_headers("root", "journal-admins")
+    _enable_transcription(client, headers)
+    project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=3)
+
+    resp = client.post(f"/projects/{project_id}/batches/submit", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["held"] is True
+    assert body["pages"] == 3
+    assert body["min_pages"] == 20
+    assert db_session.query(Page).filter_by(status="submitted").count() == 0
+
+
+def test_submit_force_overrides_the_holding_threshold(client, db_session, tmp_path, monkeypatch):
+    _patch_engine(monkeypatch, tmp_path)
+    headers = auth_headers("root", "journal-admins")
+    _enable_transcription(client, headers)
+    project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=3)
+
+    resp = client.post(f"/projects/{project_id}/batches/submit?force=true", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body.get("held") is not True
+    assert len(body["batches"]) == 1
+    assert db_session.query(Page).filter_by(status="submitted").count() == 3
+
+
+def test_submit_proceeds_once_enabled_and_above_the_threshold(client, db_session, tmp_path, monkeypatch):
+    _patch_engine(monkeypatch, tmp_path)
+    headers = auth_headers("root", "journal-admins")
+    _enable_transcription(client, headers)
+    project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=25)
+
+    resp = client.post(f"/projects/{project_id}/batches/submit", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body.get("held") is not True
+    assert body["pages"] == 25
+    assert db_session.query(Page).filter_by(status="submitted").count() == 25
+
+
+def test_ready_count_reports_before_a_submit_is_attempted(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=5)
+
+    resp = client.get(f"/projects/{project_id}/batches/ready-count", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body == {"ready": 5, "min_pages": 20, "transcription_enabled": False}
+
+
+def test_a_page_waiting_past_24h_submits_even_below_the_threshold(client, db_session, tmp_path, monkeypatch):
+    """The time-based override: a small, slow-growing project shouldn't
+    hold its pages forever just because it never reaches batch_min_pages
+    on its own.
+    """
+    from datetime import datetime, timedelta
+
+    _patch_engine(monkeypatch, tmp_path)
+    headers = auth_headers("root", "journal-admins")
+    _enable_transcription(client, headers)
+    project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=3)
+
+    old = datetime.utcnow() - timedelta(hours=25)
+    db_session.query(Page).update({"created_at": old})
+    db_session.commit()
+
+    resp = client.post(f"/projects/{project_id}/batches/submit", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body.get("held") is not True
+    assert body["auto_aged"] is True
+    assert db_session.query(Page).filter_by(status="submitted").count() == 3

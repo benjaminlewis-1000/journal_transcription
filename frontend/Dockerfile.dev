@@ -1,0 +1,11 @@
+# Dev image: no build step, no static bundle. `frontend/` is bind-mounted
+# over this at runtime (see docker-compose.yml's frontend_dev service), so
+# `npm install` here just seeds node_modules into the image/anonymous
+# volume and `npm run dev` runs Vite's own dev server with HMR -- editing
+# a file on the host is visible in the browser with no rebuild/restart.
+FROM node:20-slim
+WORKDIR /app
+COPY package.json ./
+RUN npm install
+EXPOSE 5173
+CMD ["npm", "run", "dev"]

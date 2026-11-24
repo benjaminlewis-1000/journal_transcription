@@ -1,0 +1,116 @@
+import { AppShell, Group, NavLink as MantineNavLink, Stack, Text } from "@mantine/core";
+import {
+  IconLogout,
+  IconNotebook,
+  IconSettings,
+  IconShieldLock,
+} from "@tabler/icons-react";
+import { useEffect, useState } from "react";
+import { NavLink, Route, Routes, useLocation } from "react-router-dom";
+import { api } from "./api/client";
+import SetupStatusBanner from "./components/SetupStatusBanner";
+import { SetupStatusProvider } from "./context/SetupStatusContext";
+import AdminPanel from "./pages/AdminPanel";
+import EntryReader from "./pages/EntryReader";
+import ProjectList from "./pages/ProjectList";
+import SettingsPage from "./pages/SettingsPage";
+import SplitReview from "./pages/SplitReview";
+import TranscriptionReview from "./pages/TranscriptionReview";
+
+// Build-time env var (see frontend/.env.example) -- never hardcode a
+// real domain here, since this is checked into a public-ish repo.
+const AUTHELIA_URL = import.meta.env.VITE_AUTHELIA_URL ?? "https://auth.example.com";
+
+export default function App() {
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [displayName, setDisplayName] = useState<string | null>(null);
+  const location = useLocation();
+
+  useEffect(() => {
+    api
+      .me()
+      .then((me) => {
+        setIsAdmin(me.is_admin);
+        setDisplayName(me.display_name);
+      })
+      .catch(() => undefined);
+  }, []);
+
+  const logoutUrl = `${AUTHELIA_URL}/logout?rd=${encodeURIComponent(window.location.origin)}`;
+
+  return (
+    <AppShell navbar={{ width: 240, breakpoint: 0 }} header={{ height: 56 }} padding="lg">
+      <AppShell.Header>
+        <Group h="100%" px="md" justify="space-between">
+          <Group gap="xs">
+            <img src="/favicon.svg" alt="" width={24} height={24} />
+            <Text fw={600}>Journal Transcription</Text>
+          </Group>
+          {displayName && (
+            <Text size="sm" c="dimmed">
+              {displayName}
+            </Text>
+          )}
+        </Group>
+      </AppShell.Header>
+
+      <AppShell.Navbar p="md">
+        <Stack gap={4} justify="space-between" h="100%">
+          <Stack gap={4}>
+            <MantineNavLink
+              component={NavLink}
+              to="/"
+              label="Projects"
+              leftSection={<IconNotebook size={18} />}
+              active={location.pathname === "/"}
+            />
+            {isAdmin && (
+              <>
+                <Text size="xs" c="dimmed" fw={600} mt="md" px="xs">
+                  ADMINISTRATION
+                </Text>
+                <MantineNavLink
+                  component={NavLink}
+                  to="/admin"
+                  end
+                  label="Admin"
+                  description="Projects, users, usage, audit"
+                  leftSection={<IconShieldLock size={18} />}
+                  active={location.pathname === "/admin"}
+                />
+                <MantineNavLink
+                  component={NavLink}
+                  to="/admin/settings"
+                  label="My Settings"
+                  description="Your credentials & defaults"
+                  leftSection={<IconSettings size={18} />}
+                  active={location.pathname === "/admin/settings"}
+                />
+              </>
+            )}
+          </Stack>
+          <MantineNavLink
+            component="a"
+            href={logoutUrl}
+            label="Log out"
+            leftSection={<IconLogout size={18} />}
+          />
+        </Stack>
+      </AppShell.Navbar>
+
+      <AppShell.Main>
+        <SetupStatusProvider isAdmin={isAdmin}>
+          <SetupStatusBanner />
+          <Routes>
+            <Route path="/" element={<ProjectList />} />
+            <Route path="/projects/:projectId/notebooks/:notebookId/split" element={<SplitReview />} />
+            <Route path="/projects/:projectId/review" element={<TranscriptionReview />} />
+            <Route path="/projects/:projectId/notebooks/:notebookId/entries" element={<EntryReader />} />
+            <Route path="/admin" element={<AdminPanel />} />
+            <Route path="/admin/settings" element={<SettingsPage />} />
+          </Routes>
+        </SetupStatusProvider>
+      </AppShell.Main>
+    </AppShell>
+  );
+}

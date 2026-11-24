@@ -1,0 +1,131 @@
+from datetime import date, datetime
+
+from pydantic import BaseModel
+
+
+class ProjectCreate(BaseModel):
+    name: str
+    source_type: str  # drive | local
+    source_path_or_folder_id: str
+    # Captured from the Drive folder picker at selection time (it already
+    # has the name in hand) -- meaningless for source_type == "local".
+    source_display_name: str | None = None
+    grouping_rule: str = "subfolder"
+    languages: list[str] = []
+
+
+class ProjectUpdate(BaseModel):
+    """All fields optional, like SettingsUpdate -- an omitted field is
+    left unchanged (the route reads this with `exclude_unset=True`).
+    Deliberately excludes `credential_owner_id`: transferring a project
+    to a different admin isn't something this endpoint does.
+    """
+
+    name: str | None = None
+    source_type: str | None = None
+    source_path_or_folder_id: str | None = None
+    source_display_name: str | None = None
+    grouping_rule: str | None = None
+    languages: list[str] | None = None
+
+
+class ProjectOut(BaseModel):
+    id: str
+    name: str
+    source_type: str
+    source_path_or_folder_id: str
+    source_display_name: str | None = None
+    grouping_rule: str
+    languages: list[str]
+    archived: bool
+
+    class Config:
+        from_attributes = True
+
+
+class MemberIn(BaseModel):
+    auth_subject: str
+    role: str  # owner | editor | viewer
+
+
+class NotebookOut(BaseModel):
+    id: str
+    label: str
+    layout: str
+
+    class Config:
+        from_attributes = True
+
+
+class NotebookLayoutUpdate(BaseModel):
+    layout: str
+
+
+class SplitFix(BaseModel):
+    scan_id: str
+    split_x: int
+
+
+class RotationFix(BaseModel):
+    scan_id: str
+    rotation: int  # degrees clockwise: 0 | 90 | 180 | 270
+
+
+class LayoutFix(BaseModel):
+    scan_id: str
+    is_spread: bool
+
+
+class PageTextUpdate(BaseModel):
+    text: str
+
+
+class EntryOut(BaseModel):
+    id: str
+    date: date | None
+    date_source: str
+    text: str
+
+    class Config:
+        from_attributes = True
+
+
+class PersonIn(BaseModel):
+    canonical_name: str
+    role: str | None = None
+    notes: str | None = None
+
+
+class HeartbeatIn(BaseModel):
+    project_id: str | None = None  # None = time spent on admin tasks, not inside a project
+
+
+class SettingsUpdate(BaseModel):
+    """All fields optional and default to None, which means "leave
+    unchanged" -- the route reads this with `exclude_unset=True` so a
+    field the client never sent isn't mistaken for "clear this to empty".
+    Send an explicit "" to actually clear a string field (e.g. the
+    Anthropic key).
+    """
+
+    authelia_user_header: str | None = None
+    authelia_groups_header: str | None = None
+    authelia_email_header: str | None = None
+    journal_admin_group: str | None = None
+    google_auth_mode: str | None = None
+    google_service_account_file: str | None = None
+    google_oauth_client_secret_file: str | None = None
+    google_oauth_token_cache: str | None = None
+    anthropic_api_key: str | None = None
+    journal_default_engine: str | None = None
+    journal_default_model: str | None = None
+    google_vision_enabled: bool | None = None
+    transcription_enabled: bool | None = None
+    batch_min_pages: int | None = None
+
+
+class UsageOut(BaseModel):
+    user_id: str
+    project_id: str
+    seconds_active: float
+    day: str

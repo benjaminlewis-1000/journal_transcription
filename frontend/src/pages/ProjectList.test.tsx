@@ -1,0 +1,137 @@
+import { screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import ProjectList from "./ProjectList";
+import { api, IngestStatus, Project } from "../api/client";
+import { renderWithProviders } from "../test/renderWithProviders";
+
+vi.mock("../api/client");
+
+const PROJECT: Project = {
+  id: "p1",
+  name: "Brazil Mission Journals",
+  source_type: "drive",
+  source_path_or_folder_id: "folder-abc",
+  source_display_name: "Brazil Mission Scans",
+  grouping_rule: "prefix",
+  languages: ["en", "pt"],
+  archived: false,
+};
+
+function mockListed(status: IngestStatus | null = null) {
+  vi.mocked(api.listProjects).mockResolvedValue([PROJECT]);
+  vi.mocked(api.listNotebooks).mockResolvedValue([]);
+  vi.mocked(api.ingestStatus).mockResolvedValue(status);
+  // SubmitBatchButton renders nothing when transcription is off --
+  // the common default, so most ProjectList tests don't need to care.
+  vi.mocked(api.readyCount).mockResolvedValue({ ready: 0, min_pages: 20, transcription_enabled: false });
+}
+
+describe("ProjectList", () => {
+  it("shows an empty state with no projects", async () => {
+    vi.mocked(api.listProjects).mockResolvedValue([]);
+
+    renderWithProviders(<ProjectList />);
+
+    await waitFor(() => expect(screen.getByText(/no projects yet/i)).toBeInTheDocument());
+  });
+
+  it("renders a project card with its languages, notebooks, and the Drive folder's display name", async () => {
+    mockListed();
+    vi.mocked(api.listNotebooks).mockResolvedValue([{ id: "nb1", label: "Book 1", layout: "single" }]);
+
+    renderWithProviders(<ProjectList />);
+
+    await waitFor(() => expect(screen.getByText("Brazil Mission Journals")).toBeInTheDocument());
+    expect(screen.getByText("English")).toBeInTheDocument();
+    expect(screen.getByText("Portuguese")).toBeInTheDocument();
+    expect(screen.getByText(/Book 1/)).toBeInTheDocument();
+    expect(screen.getByText("Brazil Mission Scans")).toBeInTheDocument(); // not the raw folder id
+  });
+
+  it("shows the current ingest status on mount, even without clicking Ingest", async () => {
+    mockListed({
+      id: "r1",
+      status: "running",
+      phase: "listing",
+      total_files: null,
+      processed_files: 0,
+      added_count: 0,
+      changed_files: [],
+      error: null,
+      started_at: "2026-01-01T00:00:00",
+      finished_at: null,
+    });
+
+    renderWithProviders(<ProjectList />);
+
+    expect(await screen.findByText("Walking through folders...")).toBeInTheDocument();
+  });
+
+  it("triggers ingest and shows live progress through to completion", async () => {
+    mockListed();
+    vi.mocked(api.triggerIngest).mockResolvedValue({ ingest_run_id: "r1" });
+    vi.mocked(api.ingestStatus).mockResolvedValueOnce(null).mockResolvedValueOnce({
+      id: "r1",
+      status: "done",
+      phase: "done",
+      total_files: 3,
+      processed_files: 3,
+      added_count: 3,
+      changed_files: [],
+      error: null,
+      started_at: "2026-01-01T00:00:00",
+      finished_at: "2026-01-01T00:00:05",
+    });
+
+    const user = userEvent.setup();
+    renderWithProviders(<ProjectList />);
+
+    await waitFor(() => expect(screen.getByText("Brazil Mission Journals")).toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: /ingest/i }));
+
+    expect(api.triggerIngest).toHaveBeenCalledWith("p1");
+    expect(await screen.findByText(/Added 3 new scans/)).toBeInTheDocument();
+  });
+
+  it("shows a clear error, not a silent failure, when ingest fails", async () => {
+    mockListed({
+      id: "r1",
+      status: "failed",
+      phase: "adding",
+      total_files: 5,
+      processed_files: 2,
+      added_count: 1,
+      changed_files: [],
+      error: "Google Drive API error: insufficient permissions",
+      started_at: "2026-01-01T00:00:00",
+      finished_at: "2026-01-01T00:00:05",
+    });
+
+    renderWithProviders(<ProjectList />);
+
+    expect(await screen.findByText(/Ingest failed/)).toBeInTheDocument();
+    expect(screen.getByText(/insufficient permissions/)).toBeInTheDocument();
+  });
+
+  it("warns about files changed since last ingest, without hiding the success summary", async () => {
+    mockListed({
+      id: "r1",
+      status: "done",
+      phase: "done",
+      total_files: 3,
+      processed_files: 3,
+      added_count: 0,
+      changed_files: ["page_0003.jpg", "page_0007.jpg"],
+      error: null,
+      started_at: "2026-01-01T00:00:00",
+      finished_at: "2026-01-01T00:00:05",
+    });
+
+    renderWithProviders(<ProjectList />);
+
+    expect(await screen.findByText(/Added 0 new scans/)).toBeInTheDocument();
+    expect(screen.getByText(/2 files changed since last ingest/)).toBeInTheDocument();
+    expect(screen.getByText(/page_0003\.jpg, page_0007\.jpg/)).toBeInTheDocument();
+  });
+});

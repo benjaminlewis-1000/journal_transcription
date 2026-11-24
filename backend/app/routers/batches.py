@@ -1,0 +1,69 @@
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session
+
+from app.auth import CurrentUser, require_project_role
+from app.config import get_settings
+from app.db import get_db
+from app.models import Batch, Page, Project
+from app.services.batch_collect import collect_batch_results
+from app.services.batch_submit import submit_ready_pages
+from app.services.transcribe import TranscriptionDisabledError
+
+router = APIRouter(prefix="/projects/{project_id}/batches", tags=["batches"])
+
+
+@router.get("/ready-count")
+def ready_count(project_id: str, notebook_id: str | None = None, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
+    """Lets the UI show "N of M pages needed" before a submit is even
+    attempted, rather than only finding out it was held after the fact.
+    """
+    project = db.get(Project, project_id)
+    settings = get_settings(project.credential_owner_id)
+    query = db.query(Page).filter(Page.notebook.has(project_id=project_id), Page.status == "ready")
+    if notebook_id:
+        query = query.filter(Page.notebook_id == notebook_id)
+    count = query.count()
+    return {
+        "ready": count,
+        "min_pages": settings.batch_min_pages,
+        "transcription_enabled": settings.transcription_enabled,
+    }
+
+
+@router.post("/submit")
+def submit_batch(
+    project_id: str,
+    notebook_id: str | None = None,
+    model: str | None = None,
+    force: bool = False,
+    current: CurrentUser = Depends(require_project_role("owner")),
+    db: Session = Depends(get_db),
+):
+    """Submits all `ready` pages (optionally scoped to one notebook) to the
+    Batch API, splitting into multiple batches if the 256MB payload cap
+    requires it. The `claude -p` engine is driven from the CLI instead,
+    since it's an interactive/cron flow, not a fire-and-forget API call.
+
+    The actual gate/threshold/submit logic lives in
+    app.services.batch_submit.submit_ready_pages, shared with the CLI
+    and the worker's auto-submit tick -- see there for the two guards
+    (transcription_enabled, batch_min_pages unless force/aged-out).
+    """
+    project = db.get(Project, project_id)
+    try:
+        return submit_ready_pages(db, project, notebook_id=notebook_id, model=model, force=force)
+    except TranscriptionDisabledError as exc:
+        raise HTTPException(status_code=403, detail=str(exc))
+
+
+@router.post("/{batch_id}/collect")
+def collect_batch(project_id: str, batch_id: str, current: CurrentUser = Depends(require_project_role("owner")), db: Session = Depends(get_db)):
+    """Manual trigger for the same collection the worker now also runs
+    automatically once a batch ends (see worker.py's poll_batches) --
+    kept for CLI use and as a way to force an immediate check rather
+    than waiting for the next tick. Safe to repeat.
+    """
+    batch = db.get(Batch, batch_id)
+    if batch is None:
+        raise HTTPException(status_code=404)
+    return collect_batch_results(db, batch)

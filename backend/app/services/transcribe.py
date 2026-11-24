@@ -1,0 +1,178 @@
+"""Two interchangeable transcription engines that write the same JSON shape
+per page (see TRANSCRIPTION_PROMPT / the output schema below). Which one to
+use is a `batches` row setting, decided by the benchmark in
+app/services/benchmark.py, not hardcoded here.
+
+Engine A: Anthropic Message Batches API — bulk, paid, 50% off standard
+  pricing, results within ~an hour (max 24h), 256MB payload cap per batch.
+Engine B: `claude -p` on a Pro plan — bulk, no extra API cost, counts
+  against shared Pro usage limits, runs in fixed-size chunks so it can pause
+  cleanly on a limit error and resume at the next page.
+"""
+from __future__ import annotations
+
+import base64
+import json
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+import anthropic
+
+from app.config import get_settings
+
+TRANSCRIPTION_PROMPT = """\
+Transcribe this handwritten journal page image exactly as written, preserving
+line breaks. Return ONLY JSON matching this shape, nothing else:
+
+{
+  "date_header": {"raw": "<as written, or null>", "iso": "<YYYY-MM-DD or null>", "weekday": "<or null>"},
+  "starts_mid_sentence": <bool>,
+  "ends_mid_sentence": <bool>,
+  "lines": [{"n": <line number>, "text": "<transcribed line>"}],
+  "uncertain": [{"line": <n>, "text": "<word or phrase>", "alts": ["<alternative>"], "reason": "<why unsure>"}],
+  "strikethrough": [{"line": <n>, "text": "<struck text>"}],
+  "underlined": [{"line": <n>, "text": "<underlined text>"}],
+  "non_english": [{"line": <n>, "text": "<span>", "lang": "<ISO 639-1 code>"}]
+}
+
+List every word or phrase you are not confident about in "uncertain" — it is
+far better to over-flag than to silently guess. Date headers may be in
+Portuguese (e.g. "25 Março 2010"); parse them to ISO regardless of language.
+"""
+
+MAX_BATCH_PAYLOAD_BYTES = 256 * 1024 * 1024
+IMAGE_SIZE_OVERHEAD = 1.33  # base64 is ~33% larger than raw bytes
+
+
+@dataclass
+class PageInput:
+    page_id: str
+    image_path: str
+    languages: list[str]
+
+
+def _image_block(image_path: str) -> dict:
+    data = base64.standard_b64encode(Path(image_path).read_bytes()).decode()
+    media_type = "image/jpeg" if image_path.lower().endswith((".jpg", ".jpeg")) else "image/png"
+    return {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}}
+
+
+def _build_request(page: PageInput, model: str) -> dict:
+    lang_note = f" The expected languages on this page are: {', '.join(page.languages)}." if page.languages else ""
+    return {
+        "custom_id": page.page_id,
+        "params": {
+            "model": model,
+            "max_tokens": 4096,
+            "system": [
+                {
+                    "type": "text",
+                    "text": TRANSCRIPTION_PROMPT + lang_note,
+                    "cache_control": {"type": "ephemeral"},
+                }
+            ],
+            "messages": [{"role": "user", "content": [_image_block(page.image_path)]}],
+        },
+    }
+
+
+def split_into_batches(pages: list[PageInput], model: str) -> list[list[PageInput]]:
+    """Splits pages into multiple batches so none exceeds the 256MB cap,
+    accounting for base64 overhead on the images.
+    """
+    batches: list[list[PageInput]] = []
+    current: list[PageInput] = []
+    current_bytes = 0
+
+    for page in pages:
+        size = Path(page.image_path).stat().st_size * IMAGE_SIZE_OVERHEAD
+        if current and current_bytes + size > MAX_BATCH_PAYLOAD_BYTES * 0.9:  # headroom for prompt/overhead
+            batches.append(current)
+            current, current_bytes = [], 0
+        current.append(page)
+        current_bytes += size
+    if current:
+        batches.append(current)
+    return batches
+
+
+class TranscriptionDisabledError(RuntimeError):
+    """Raised when something tries to actually spend on transcription
+    while the admin's transcription_enabled setting is still off. A
+    deliberate, server-side gate -- not just a frontend button left
+    unbuilt -- so nothing fires real API spend by accident while the
+    pipeline is still being built/tested.
+    """
+
+
+def require_transcription_enabled(owner_id: str | None) -> None:
+    settings = get_settings(owner_id)
+    if not settings.transcription_enabled:
+        raise TranscriptionDisabledError(
+            "Transcription is currently disabled for this project's admin. "
+            "Enable it in Settings once you're ready to start spending on real transcription."
+        )
+
+
+class BatchEngine:
+    """Engine A: Message Batches API."""
+
+    def __init__(self, owner_id: str | None = None):
+        """`owner_id` is the project's `credential_owner_id` -- whichever
+        admin's Anthropic key pays for this batch, not whoever happens to
+        be calling (the worker polls/collects with no logged-in user at
+        all).
+        """
+        settings = get_settings(owner_id)
+        self._client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
+
+    def submit(self, pages: list[PageInput], model: str) -> str:
+        requests = [_build_request(p, model) for p in pages]
+        batch = self._client.messages.batches.create(requests=requests)
+        return batch.id
+
+    def poll(self, api_batch_id: str) -> str:
+        batch = self._client.messages.batches.retrieve(api_batch_id)
+        return batch.processing_status  # in_progress | ended | canceling | ...
+
+    def collect(self, api_batch_id: str) -> list[dict]:
+        """Returns [{"custom_id", "result"}] for each finished request.
+        Results are downloadable for 29 days — collect promptly.
+        """
+        results = []
+        for entry in self._client.messages.batches.results(api_batch_id):
+            results.append({"custom_id": entry.custom_id, "result": entry.result})
+        return results
+
+
+class CliEngine:
+    """Engine B: `claude -p` on a Pro plan. Runs one page per subprocess
+    call; the caller (worker/CLI) is responsible for chunking and for
+    stopping cleanly on a usage-limit error so the run can resume later at
+    the next unprocessed page.
+    """
+
+    def transcribe_one(self, page: PageInput, model: str | None = None) -> dict:
+        lang_note = f" Expected languages: {', '.join(page.languages)}." if page.languages else ""
+        prompt = TRANSCRIPTION_PROMPT + lang_note
+        cmd = ["claude", "-p", prompt, "--output-format", "json"]
+        if model:
+            cmd += ["--model", model]
+        # The image is passed as a file reference in the prompt; `claude -p`
+        # reads local file paths mentioned in the prompt text.
+        cmd[2] = f"{prompt}\n\nImage file: {page.image_path}"
+
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
+        if proc.returncode != 0:
+            if "usage limit" in proc.stderr.lower() or "rate limit" in proc.stderr.lower():
+                raise UsageLimitError(proc.stderr)
+            raise RuntimeError(f"claude -p failed for {page.page_id}: {proc.stderr}")
+        return json.loads(proc.stdout)
+
+
+class UsageLimitError(RuntimeError):
+    """Raised by CliEngine when the Pro plan's shared usage limit is hit.
+    Callers should stop the chunk cleanly and resume later without losing
+    progress on pages already processed.
+    """

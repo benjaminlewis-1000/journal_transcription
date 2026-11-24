@@ -1,0 +1,128 @@
+from app.config import Settings
+from app.models import Project
+from app.services.setup_check import check_setup
+
+ADMIN_ID = "admin-1"
+
+
+def _settings(**overrides):
+    base = dict(
+        anthropic_api_key="sk-present",
+        google_auth_mode="service_account",
+        google_service_account_file="/does/not/exist.json",
+        google_oauth_token_cache="/does/not/exist.json",
+    )
+    base.update(overrides)
+    return Settings(**base)
+
+
+def _mock_settings(monkeypatch, **overrides):
+    monkeypatch.setattr("app.services.setup_check.get_settings", lambda user_id=None: _settings(**overrides))
+
+
+def test_no_projects_is_flagged(db_session, monkeypatch):
+    _mock_settings(monkeypatch)
+    issues = check_setup(db_session, ADMIN_ID)
+    assert any(i.id == "no_projects" for i in issues)
+
+
+def test_someone_elses_projects_dont_count_toward_no_projects(db_session, monkeypatch):
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id="a-different-admin"))
+    db_session.commit()
+    _mock_settings(monkeypatch)
+
+    issues = check_setup(db_session, ADMIN_ID)
+    assert any(i.id == "no_projects" for i in issues)
+
+
+def test_local_only_project_never_triggers_a_drive_credential_check(db_session, monkeypatch):
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.commit()
+    _mock_settings(monkeypatch)
+
+    issues = check_setup(db_session, ADMIN_ID)
+    assert not any("google" in i.id for i in issues)
+    assert not any(i.id == "no_projects" for i in issues)
+
+
+def test_drive_project_with_missing_service_account_file_is_an_error(db_session, monkeypatch):
+    db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=ADMIN_ID))
+    db_session.commit()
+    _mock_settings(monkeypatch, google_auth_mode="service_account")
+
+    issues = check_setup(db_session, ADMIN_ID)
+    drive_issues = [i for i in issues if i.id == "google_service_account_missing"]
+    assert len(drive_issues) == 1
+    assert drive_issues[0].severity == "error"
+
+
+def test_drive_project_with_service_account_file_present_is_fine(db_session, monkeypatch, tmp_path):
+    key_file = tmp_path / "key.json"
+    key_file.write_text("{}")
+    db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=ADMIN_ID))
+    db_session.commit()
+    _mock_settings(monkeypatch, google_auth_mode="service_account", google_service_account_file=str(key_file))
+
+    issues = check_setup(db_session, ADMIN_ID)
+    assert not any("google" in i.id for i in issues)
+
+
+def test_drive_project_with_oauth_mode_and_no_cached_token_is_an_error(db_session, monkeypatch):
+    db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=ADMIN_ID))
+    db_session.commit()
+    _mock_settings(monkeypatch, google_auth_mode="oauth")
+
+    issues = check_setup(db_session, ADMIN_ID)
+    assert any(i.id == "google_oauth_not_authorized" and i.severity == "error" for i in issues)
+
+
+def test_missing_anthropic_key_is_a_warning_not_an_error(db_session, monkeypatch):
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.commit()
+    _mock_settings(monkeypatch, anthropic_api_key="")
+
+    issues = check_setup(db_session, ADMIN_ID)
+    anthropic_issues = [i for i in issues if i.id == "anthropic_api_key"]
+    assert len(anthropic_issues) == 1
+    assert anthropic_issues[0].severity == "warning"
+
+
+def test_vision_disabled_never_triggers_a_credentials_check_without_a_drive_project(db_session, monkeypatch):
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.commit()
+    _mock_settings(monkeypatch, google_vision_enabled=False, google_service_account_file="/does/not/exist.json")
+
+    issues = check_setup(db_session, ADMIN_ID)
+    assert not any("google_service_account" in i.id for i in issues)
+
+
+def test_vision_enabled_with_no_drive_project_still_checks_the_shared_credential(db_session, monkeypatch):
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.commit()
+    _mock_settings(monkeypatch, google_vision_enabled=True, google_service_account_file="/does/not/exist.json")
+
+    issues = check_setup(db_session, ADMIN_ID)
+    credential_issues = [i for i in issues if i.id == "google_service_account_missing"]
+    assert len(credential_issues) == 1
+    assert credential_issues[0].severity == "error"
+
+
+def test_vision_enabled_with_shared_credential_present_is_fine(db_session, monkeypatch, tmp_path):
+    key_file = tmp_path / "service_account.json"
+    key_file.write_text("{}")
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.commit()
+    _mock_settings(monkeypatch, google_vision_enabled=True, google_service_account_file=str(key_file))
+
+    issues = check_setup(db_session, ADMIN_ID)
+    assert not any("google_service_account" in i.id or "google_oauth" in i.id for i in issues)
+
+
+def test_fully_configured_project_has_no_issues(db_session, monkeypatch, tmp_path):
+    key_file = tmp_path / "key.json"
+    key_file.write_text("{}")
+    db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=ADMIN_ID))
+    db_session.commit()
+    _mock_settings(monkeypatch, google_service_account_file=str(key_file))
+
+    assert check_setup(db_session, ADMIN_ID) == []

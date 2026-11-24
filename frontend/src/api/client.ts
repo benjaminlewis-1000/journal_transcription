@@ -1,0 +1,280 @@
+const BASE = "/api";
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    headers: { "Content-Type": "application/json" },
+    ...init,
+  });
+  if (!res.ok) {
+    const text = await res.text();
+    let detail: string | undefined;
+    try {
+      const parsed = JSON.parse(text).detail;
+      if (typeof parsed === "string") detail = parsed;
+    } catch {
+      // not a {"detail": "..."} body -- fall through to the raw-text form
+    }
+    throw new Error(detail ?? `${init?.method ?? "GET"} ${path} failed: ${res.status} ${text}`);
+  }
+  if (res.headers.get("content-type")?.includes("application/json")) {
+    return res.json() as Promise<T>;
+  }
+  return undefined as T;
+}
+
+export interface Project {
+  id: string;
+  name: string;
+  source_type: "drive" | "local";
+  source_path_or_folder_id: string;
+  // Captured once from the Drive folder picker at selection time --
+  // meaningless for source_type "local" (the path itself is already
+  // human-readable). Null for a Drive project created/edited before
+  // this field existed, until it's next re-picked.
+  source_display_name?: string | null;
+  grouping_rule: string;
+  languages: string[];
+  archived: boolean;
+}
+
+export interface IngestStatus {
+  id: string;
+  status: "running" | "done" | "failed";
+  phase: "listing" | "adding" | "scoring" | "done";
+  total_files: number | null;
+  processed_files: number;
+  added_count: number;
+  changed_files: string[];
+  error: string | null;
+  started_at: string;
+  finished_at: string | null;
+}
+
+export interface Notebook {
+  id: string;
+  label: string;
+  layout: "single" | "spread" | "mixed";
+}
+
+export interface SplitQueueItem {
+  scan_id: string;
+  filename: string;
+  split_x: number | null;
+  score: number | null;
+  width: number | null;
+}
+
+export interface ReviewPage {
+  page_id: string;
+  image_path: string;
+  status: string;
+  text: string | null;
+  flags: { id: string; line: number; text: string; alts: string[]; reason: string; status: string }[];
+}
+
+export const api = {
+  listProjects: () => request<Project[]>("/projects"),
+  createProject: (body: Omit<Project, "id" | "archived">) =>
+    request<Project>("/projects", { method: "POST", body: JSON.stringify(body) }),
+  updateProject: (projectId: string, updates: Partial<Omit<Project, "id" | "archived">>) =>
+    request<Project>(`/projects/${projectId}`, { method: "PATCH", body: JSON.stringify(updates) }),
+  // confirmName must exactly match the project's current name -- enforced
+  // server-side too (not just this type-to-confirm UI), since this is a
+  // real, irreversible delete of the project and everything under it.
+  deleteProject: (projectId: string, confirmName: string) =>
+    request(`/projects/${projectId}?confirm_name=${encodeURIComponent(confirmName)}`, { method: "DELETE" }),
+  // Starts ingest in the background and returns right away -- poll
+  // ingestStatus() for its live phase/counts rather than waiting on this.
+  triggerIngest: (projectId: string) =>
+    request<{ ingest_run_id: string }>(`/projects/${projectId}/ingest`, { method: "POST" }),
+  ingestStatus: (projectId: string) => request<IngestStatus | null>(`/projects/${projectId}/ingest-status`),
+
+  listNotebooks: (projectId: string) => request<Notebook[]>(`/projects/${projectId}/notebooks`),
+  splitQueue: (projectId: string, notebookId: string) =>
+    request<SplitQueueItem[]>(`/projects/${projectId}/notebooks/${notebookId}/split-queue`),
+
+  approveSplit: (projectId: string, scanId: string) =>
+    request(`/projects/${projectId}/scans/${scanId}/approve-split`, { method: "POST" }),
+  approveRow: (projectId: string, scanIds: string[]) =>
+    request(`/projects/${projectId}/scans/approve-row`, { method: "POST", body: JSON.stringify(scanIds) }),
+  fixSplit: (projectId: string, scanId: string, splitX: number) =>
+    request(`/projects/${projectId}/scans/fix-split`, {
+      method: "POST",
+      body: JSON.stringify({ scan_id: scanId, split_x: splitX }),
+    }),
+  fixRotation: (projectId: string, scanId: string, rotation: number) =>
+    request(`/projects/${projectId}/scans/fix-rotation`, {
+      method: "POST",
+      body: JSON.stringify({ scan_id: scanId, rotation }),
+    }),
+  fixLayout: (projectId: string, scanId: string, isSpread: boolean) =>
+    request<{ ok: boolean; is_spread: boolean }>(`/projects/${projectId}/scans/fix-layout`, {
+      method: "POST",
+      body: JSON.stringify({ scan_id: scanId, is_spread: isSpread }),
+    }),
+
+  readyCount: (projectId: string, notebookId?: string) =>
+    request<{ ready: number; min_pages: number; transcription_enabled: boolean }>(
+      `/projects/${projectId}/batches/ready-count${notebookId ? `?notebook_id=${notebookId}` : ""}`
+    ),
+  submitBatch: (projectId: string, options: { notebookId?: string; force?: boolean } = {}) => {
+    const params = new URLSearchParams();
+    if (options.notebookId) params.set("notebook_id", options.notebookId);
+    if (options.force) params.set("force", "true");
+    const qs = params.toString();
+    return request<{ batches: string[]; pages: number; held?: boolean; min_pages?: number; auto_aged?: boolean }>(
+      `/projects/${projectId}/batches/submit${qs ? `?${qs}` : ""}`,
+      { method: "POST" }
+    );
+  },
+
+  reviewQueue: (projectId: string) => request<{ page_id: string; image_path: string; open_flags: number }[]>(
+    `/projects/${projectId}/pages/review-queue`
+  ),
+  getPage: (projectId: string, pageId: string) => request<ReviewPage>(`/projects/${projectId}/pages/${pageId}`),
+  updatePageText: (projectId: string, pageId: string, text: string) =>
+    request(`/projects/${projectId}/pages/${pageId}/text`, { method: "PUT", body: JSON.stringify({ text }) }),
+  resolveFlag: (projectId: string, pageId: string, spanId: string, acceptAlt?: number) =>
+    request(
+      `/projects/${projectId}/pages/${pageId}/flags/${spanId}/resolve${acceptAlt !== undefined ? `?accept_alt=${acceptAlt}` : ""}`,
+      { method: "POST" }
+    ),
+  bulkApprove: (projectId: string, pageIds: string[]) =>
+    request(`/projects/${projectId}/pages/bulk-approve`, { method: "POST", body: JSON.stringify(pageIds) }),
+
+  listEntries: (projectId: string, notebookId: string) =>
+    request<{ id: string; date: string | null; date_source: string; text: string }[]>(
+      `/projects/${projectId}/notebooks/${notebookId}/entries`
+    ),
+  stitch: (projectId: string, notebookId: string, dryRun = false) =>
+    request(`/projects/${projectId}/notebooks/${notebookId}/stitch?dry_run=${dryRun}`, { method: "POST" }),
+
+  // null = time spent on admin tasks (Admin panel / Settings), not inside a project.
+  heartbeat: (projectId: string | null) =>
+    request("/activity/heartbeat", { method: "POST", body: JSON.stringify({ project_id: projectId }) }),
+
+  // For the tab-hide/page-unload heartbeat only: a normal fetch can be
+  // killed mid-flight when the tab closes, so this uses
+  // navigator.sendBeacon (the standard fire-and-forget mechanism browsers
+  // guarantee gets attempted even as the page is torn down), falling back
+  // to a keepalive fetch where sendBeacon isn't available. Fire-and-forget
+  // by design -- there's no response to read, nothing to retry.
+  heartbeatBeacon: (projectId: string | null) => {
+    const body = JSON.stringify({ project_id: projectId });
+    const url = `${BASE}/activity/heartbeat`;
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon(url, new Blob([body], { type: "application/json" }));
+    } else {
+      fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body, keepalive: true }).catch(
+        () => undefined
+      );
+    }
+  },
+
+  me: () => request<{ id: string; auth_subject: string; display_name: string; is_admin: boolean }>("/me"),
+
+  setupStatus: () =>
+    request<
+      {
+        id: string;
+        severity: "error" | "warning";
+        title: string;
+        detail: string;
+        steps: string[];
+        action: { label: string; to: string } | null;
+      }[]
+    >("/admin/setup-status"),
+
+  listUsers: () => request<{ id: string; auth_subject: string; display_name: string; is_admin: boolean }[]>("/admin/users"),
+  preassignUser: (authSubject: string, displayName?: string) =>
+    request(`/admin/users/preassign?auth_subject=${encodeURIComponent(authSubject)}${displayName ? `&display_name=${encodeURIComponent(displayName)}` : ""}`, {
+      method: "POST",
+    }),
+  addMember: (projectId: string, authSubject: string, role: string) =>
+    request(`/admin/projects/${projectId}/members`, {
+      method: "POST",
+      body: JSON.stringify({ auth_subject: authSubject, role }),
+    }),
+  removeMember: (projectId: string, userId: string) =>
+    request(`/admin/projects/${projectId}/members/${userId}`, { method: "DELETE" }),
+  // Raw per-session rows with real start/end timestamps (not pre-bucketed
+  // into days) -- project_id is null for time spent on admin tasks
+  // (Admin/Settings), not inside a project. See UsageReport.tsx for the
+  // day/week/month/total rollups computed from these client-side.
+  usageReport: (projectId?: string) =>
+    request<{ user_id: string; project_id: string | null; started_at: string; last_seen_at: string; seconds_active: number }[]>(
+      `/admin/usage${projectId ? `?project_id=${projectId}` : ""}`
+    ),
+  // actor_auth_subject and target are already human-readable (Authelia
+  // username / project name), resolved server-side -- not raw ids.
+  auditLog: () =>
+    request<{ id: string; actor_auth_subject: string; action: string; target: string; created_at: string }[]>(
+      "/admin/audit-log"
+    ),
+
+  getSettings: () =>
+    request<{
+      authelia_user_header: string;
+      authelia_groups_header: string;
+      authelia_email_header: string;
+      journal_admin_group: string;
+      google_auth_mode: "service_account" | "oauth";
+      google_service_account_file: string;
+      google_service_account_present: boolean;
+      google_oauth_client_secret_file: string;
+      google_oauth_client_secret_present: boolean;
+      google_oauth_token_cache: string;
+      google_oauth_token_present: boolean;
+      anthropic_api_key_set: boolean;
+      anthropic_api_key_last4: string | null;
+      journal_default_engine: "batch" | "cli";
+      journal_default_model: string;
+      google_vision_enabled: boolean;
+      transcription_enabled: boolean;
+      batch_min_pages: number;
+    }>("/admin/settings"),
+
+  updateSettings: (updates: Record<string, unknown>) =>
+    request("/admin/settings", { method: "PUT", body: JSON.stringify(updates) }),
+
+  checkGoogleApiStatus: () =>
+    request<{
+      drive: { enabled: boolean; detail: string | null };
+      vision: { enabled: boolean; detail: string | null };
+    }>("/admin/settings/google-api-status"),
+
+  checkAnthropicApiStatus: () =>
+    request<{ valid: boolean; detail: string | null }>("/admin/settings/anthropic-api-status"),
+
+  // Returns `{ configured: false }` on a 503 (no credentials set up yet)
+  // instead of throwing, so the folder picker can show its own inline
+  // "not configured" state rather than a generic error.
+  listDriveFolders: async (
+    parentId?: string
+  ): Promise<{ configured: true; folders: { id: string; name: string }[] } | { configured: false }> => {
+    const res = await fetch(`${BASE}/admin/drive/folders${parentId ? `?parent_id=${parentId}` : ""}`);
+    if (res.status === 503) return { configured: false };
+    if (!res.ok) throw new Error(`GET /admin/drive/folders failed: ${res.status} ${await res.text()}`);
+    return { configured: true, folders: await res.json() };
+  },
+
+  // `acknowledgedSharedCredential` must be true -- the backend 400s
+  // otherwise (see app/routers/settings.py). This credential is used for
+  // every project this admin creates and everyone invited into them, not
+  // scoped per-project or per-person, so the caller must have confirmed
+  // that with the admin first (see CredentialShareAcknowledgment.tsx).
+  uploadGoogleCredential: async (
+    kind: "service_account" | "oauth_client_secret",
+    file: File,
+    acknowledgedSharedCredential: boolean
+  ) => {
+    const body = new FormData();
+    body.append("file", file);
+    const res = await fetch(
+      `${BASE}/admin/settings/google-credential?kind=${kind}&acknowledged_shared_credential=${acknowledgedSharedCredential}`,
+      { method: "POST", body }
+    );
+    if (!res.ok) throw new Error(`upload failed: ${res.status} ${await res.text()}`);
+    return res.json();
+  },
+};

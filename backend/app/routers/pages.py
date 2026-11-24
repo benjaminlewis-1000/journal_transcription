@@ -1,0 +1,110 @@
+from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import FileResponse
+from sqlalchemy.orm import Session
+
+from app.auth import CurrentUser, require_project_role
+from app.db import get_db
+from app.models import Page, PageText, Run, Span
+from app.schemas import PageTextUpdate
+
+router = APIRouter(prefix="/projects/{project_id}/pages", tags=["pages"])
+
+
+def _get_page_in_project(db: Session, project_id: str, page_id: str) -> Page:
+    """Every page lookup goes through this, not a bare `db.get(Page, ...)`:
+    a guessed page ID must not leak another project's page across the
+    membership boundary `require_project_role` enforces on `project_id`.
+    """
+    page = db.get(Page, page_id)
+    if page is None or page.notebook.project_id != project_id:
+        raise HTTPException(status_code=404)
+    return page
+
+
+@router.get("/review-queue")
+def review_queue(project_id: str, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    """Pages with open flags, for the transcription review screen."""
+    pages = (
+        db.query(Page)
+        .filter(Page.notebook.has(project_id=project_id), Page.status == "transcribed")
+        .all()
+    )
+    out = []
+    for page in pages:
+        open_spans = [
+            s for run in page.runs for s in run.spans if s.review_status == "open"
+        ]
+        if open_spans:
+            out.append({"page_id": page.id, "image_path": page.image_path, "open_flags": len(open_spans)})
+    return out
+
+
+@router.get("/{page_id}/image")
+def get_page_image(project_id: str, page_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
+    page = _get_page_in_project(db, project_id, page_id)
+    return FileResponse(page.image_path)
+
+
+@router.get("/{page_id}")
+def get_page(project_id: str, page_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
+    page = _get_page_in_project(db, project_id, page_id)
+    accepted_run = next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
+    spans = accepted_run.spans if accepted_run else []
+    return {
+        "page_id": page.id,
+        "image_path": page.image_path,
+        "status": page.status,
+        "text": page.text.text if page.text else None,
+        "flags": [
+            {"id": s.id, "line": s.line, "text": s.text, "alts": s.alts, "reason": s.reason, "status": s.review_status}
+            for s in spans
+        ],
+    }
+
+
+@router.put("/{page_id}/text")
+def update_text(project_id: str, page_id: str, body: PageTextUpdate, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    """A human edit. Never overwritten by a later re-run (page.status moving
+    back to `ready` for retry attaches a *new* run; the accepted `run_id`
+    only changes here).
+    """
+    page = _get_page_in_project(db, project_id, page_id)
+
+    if page.text is None:
+        raise HTTPException(status_code=400, detail="page has no transcription run yet")
+    page.text.text = body.text
+    page.text.edited_by_human = True
+    page.text.edited_by_user_id = current.user.id
+    page.status = "reviewed"
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/{page_id}/flags/{span_id}/resolve")
+def resolve_flag(project_id: str, page_id: str, span_id: str, accept_alt: int | None = None, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    _get_page_in_project(db, project_id, page_id)
+    span = db.get(Span, span_id)
+    if span is None or span.run.page_id != page_id:
+        raise HTTPException(status_code=404)
+    if accept_alt is not None:
+        span.text = span.alts[accept_alt]
+    span.review_status = "accepted" if accept_alt is None else "edited"
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/bulk-approve")
+def bulk_approve(project_id: str, page_ids: list[str], current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    """Pages with no flags can be approved in bulk."""
+    approved = 0
+    for page_id in page_ids:
+        page = db.get(Page, page_id)
+        if page is None or page.notebook.project_id != project_id:
+            continue
+        open_flags = [s for run in page.runs for s in run.spans if s.review_status == "open"]
+        if open_flags:
+            continue
+        page.status = "reviewed"
+        approved += 1
+    db.commit()
+    return {"approved": approved}

@@ -1,0 +1,239 @@
+"""`journal` CLI — manual commands matching the app's own buttons:
+ingest, split, submit, collect, stitch, export, plus `auth google` for the
+one-time OAuth consent flow. Every command takes --project; most take
+--notebook.
+
+Run via `docker compose exec api python -m cli <command>` or, inside the
+container's venv, `journal <command>` if installed as a console script.
+"""
+from __future__ import annotations
+
+import typer
+
+from app.db import SessionLocal
+from app.models import Batch, Notebook, Project
+
+app = typer.Typer(help="Journal transcription app CLI")
+
+
+def _get_project(db, project: str) -> Project:
+    row = db.query(Project).filter((Project.id == project) | (Project.name == project)).one_or_none()
+    if row is None:
+        typer.echo(f"No project matching '{project}'", err=True)
+        raise typer.Exit(1)
+    return row
+
+
+def _get_notebook(db, project_row: Project, notebook: str) -> Notebook:
+    row = (
+        db.query(Notebook)
+        .filter(Notebook.project_id == project_row.id)
+        .filter((Notebook.id == notebook) | (Notebook.label == notebook))
+        .one_or_none()
+    )
+    if row is None:
+        typer.echo(f"No notebook matching '{notebook}' in project '{project_row.name}'", err=True)
+        raise typer.Exit(1)
+    return row
+
+
+@app.command()
+def ingest(project: str, drive_folder: str = typer.Option(None, help="Override the project's configured source")):
+    from app.services.ingest import ingest_project
+
+    db = SessionLocal()
+    try:
+        project_row = _get_project(db, project)
+        if drive_folder:
+            project_row.source_path_or_folder_id = drive_folder
+            db.commit()
+        outcome = ingest_project(db, project_row)
+        typer.echo(f"Ingested {len(outcome.new_scans)} new scans")
+        if outcome.changed_files:
+            typer.echo(f"Warning: {len(outcome.changed_files)} file(s) changed since last ingest: {', '.join(outcome.changed_files)}")
+    finally:
+        db.close()
+
+
+@app.command()
+def split(project: str, notebook: str):
+    from app.routers.scans import score_pending_scans
+
+    db = SessionLocal()
+    try:
+        project_row = _get_project(db, project)
+        notebook_row = _get_notebook(db, project_row, notebook)
+        scored = score_pending_scans(db, notebook_row.id)
+        typer.echo(f"Scored {scored} scans; review low-scoring ones in the split review grid")
+    finally:
+        db.close()
+
+
+@app.command()
+def submit(project: str, notebook: str = None, engine: str = "batch", model: str = None, force: bool = False):
+    from app.config import get_settings
+    from app.models import Page, Run
+    from app.services.batch_submit import submit_ready_pages
+    from app.services.transcribe import (
+        CliEngine,
+        PageInput,
+        TranscriptionDisabledError,
+        UsageLimitError,
+        require_transcription_enabled,
+    )
+
+    db = SessionLocal()
+    try:
+        project_row = _get_project(db, project)
+        settings = get_settings(project_row.credential_owner_id)
+        try:
+            require_transcription_enabled(project_row.credential_owner_id)
+        except TranscriptionDisabledError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(1)
+        model = model or settings.journal_default_model
+
+        notebook_row = _get_notebook(db, project_row, notebook) if notebook else None
+
+        if engine == "batch":
+            # The gate/threshold/actual-submit logic lives in
+            # submit_ready_pages, shared with the HTTP route and the
+            # worker's auto-submit tick.
+            result = submit_ready_pages(db, project_row, notebook_id=notebook_row.id if notebook_row else None, model=model, force=force)
+            if result.get("held"):
+                typer.echo(f"Only {result['pages']} page(s) ready, below the {result['min_pages']}-page holding threshold -- pass --force to submit anyway")
+            elif result["pages"] == 0:
+                typer.echo("No pages ready to submit")
+            else:
+                typer.echo(f"Submitted {result['pages']} pages across {len(result['batches'])} batch(es)")
+            return
+
+        query = db.query(Page).filter(Page.notebook.has(project_id=project_row.id), Page.status == "ready")
+        if notebook_row:
+            query = query.filter(Page.notebook_id == notebook_row.id)
+        pages = query.all()
+        if not pages:
+            typer.echo("No pages ready to submit")
+            return
+        if len(pages) < settings.batch_min_pages and not force:
+            typer.echo(f"Only {len(pages)} page(s) ready, below the {settings.batch_min_pages}-page holding threshold -- pass --force to submit anyway")
+            return
+
+        if engine == "cli":
+            cli_engine = CliEngine()
+            done = 0
+            for page in pages:
+                try:
+                    result = cli_engine.transcribe_one(
+                        PageInput(page_id=page.id, image_path=page.image_path, languages=project_row.languages),
+                        model=model,
+                    )
+                except UsageLimitError:
+                    typer.echo(f"Hit Pro usage limit after {done} pages; resume later with the same command")
+                    break
+                run = Run(page_id=page.id, engine="cli", model=model or "default", raw_json=result)
+                db.add(run)
+                page.status = "transcribed"
+                done += 1
+                db.commit()
+            typer.echo(f"Transcribed {done}/{len(pages)} pages via claude -p")
+        else:
+            typer.echo(f"Unknown engine '{engine}'", err=True)
+            raise typer.Exit(1)
+    finally:
+        db.close()
+
+
+@app.command()
+def collect(project: str):
+    from app.services.transcribe import BatchEngine
+
+    db = SessionLocal()
+    try:
+        project_row = _get_project(db, project)
+        engine = BatchEngine(project_row.credential_owner_id)
+        pending = db.query(Batch).filter_by(project_id=project_row.id, status="submitted").all()
+        for batch in pending:
+            if engine.poll(batch.api_batch_id) == "ended":
+                batch.status = "ended"
+        db.commit()
+        ended = [b for b in pending if b.status == "ended"]
+        typer.echo(f"{len(ended)} batch(es) ready to collect (use the API's /collect endpoint, or extend this command)")
+    finally:
+        db.close()
+
+
+@app.command()
+def stitch(project: str, notebook: str, dry_run: bool = False):
+    from app.services.stitch import stitch_notebook
+
+    db = SessionLocal()
+    try:
+        project_row = _get_project(db, project)
+        notebook_row = _get_notebook(db, project_row, notebook)
+        entries = stitch_notebook(db, notebook_row, dry_run=dry_run)
+        typer.echo(f"{'Would create' if dry_run else 'Created'} {len(entries)} entries")
+    finally:
+        db.close()
+
+
+@app.command()
+def export(project: str, notebook: str = None, all: bool = False, format: str = "md", edition: str = "text"):
+    from pathlib import Path
+
+    from app.config import get_settings
+    from app.services import export as export_service
+
+    settings = get_settings()
+    db = SessionLocal()
+    try:
+        project_row = _get_project(db, project)
+        notebooks = (
+            db.query(Notebook).filter_by(project_id=project_row.id).all()
+            if all
+            else [_get_notebook(db, project_row, notebook)]
+        )
+        out_dir = Path(settings.journal_data_dir) / "exports" / project_row.id
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+        for nb in notebooks:
+            if format == "md":
+                path = export_service.export_markdown(db, nb, out_dir / f"{nb.label}.md")
+            elif format == "epub":
+                path = export_service.export_epub(db, nb, out_dir / f"{nb.label}.epub", edition=edition)
+            else:
+                typer.echo(f"Unsupported format for CLI export: {format}", err=True)
+                raise typer.Exit(1)
+            typer.echo(f"Wrote {path}")
+    finally:
+        db.close()
+
+
+auth_app = typer.Typer(help="One-time auth flows")
+app.add_typer(auth_app, name="auth")
+
+
+@auth_app.command("google")
+def auth_google(user: str):
+    """Runs the interactive OAuth consent flow (GOOGLE_AUTH_MODE=oauth
+    only) for one admin's own credential -- `user` is their Authelia
+    username (`auth_subject`) or user id, since credentials are per-admin
+    now and there's no logged-in web session to infer it from here.
+    """
+    from app.models import User
+    from app.services.drive_client import run_oauth_flow
+
+    db = SessionLocal()
+    try:
+        user_row = db.query(User).filter((User.id == user) | (User.auth_subject == user)).one_or_none()
+        if user_row is None:
+            typer.echo(f"No user matching '{user}'", err=True)
+            raise typer.Exit(1)
+        run_oauth_flow(user_row.id)
+        typer.echo(f"Google OAuth token cached for {user_row.auth_subject}.")
+    finally:
+        db.close()
+
+
+if __name__ == "__main__":
+    app()

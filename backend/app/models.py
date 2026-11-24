@@ -1,0 +1,382 @@
+import uuid
+from datetime import date, datetime
+
+from sqlalchemy import (
+    Boolean,
+    Date,
+    DateTime,
+    Float,
+    ForeignKey,
+    Integer,
+    JSON,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from app.db import Base
+
+
+def _uuid() -> str:
+    return str(uuid.uuid4())
+
+
+class Project(Base):
+    __tablename__ = "projects"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    name: Mapped[str] = mapped_column(String, nullable=False)
+    source_type: Mapped[str] = mapped_column(String, nullable=False)  # drive | local
+    source_path_or_folder_id: Mapped[str] = mapped_column(String, nullable=False)
+    # Captured once, when a Drive folder is actually picked (the folder
+    # picker already knows the name at that moment) -- Drive's own API
+    # has no cheap way to turn an id back into a name on every project
+    # list render, so this is denormalized rather than resolved live.
+    # Meaningless for source_type == "local" (the path itself is already
+    # human-readable there). A project created before this field existed
+    # shows the raw id until it's next edited through the folder picker.
+    source_display_name: Mapped[str | None] = mapped_column(String, nullable=True)
+    grouping_rule: Mapped[str] = mapped_column(String, default="subfolder")  # prefix | subfolder
+    languages: Mapped[list] = mapped_column(JSON, default=list)  # e.g. ["en", "pt"]
+    archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    # The admin whose Drive/Vision/Anthropic credentials this project uses
+    # (see app/config.py's per-admin settings) -- deliberately a separate
+    # concept from project_members.role == "owner" above, which is about
+    # per-project access rank, not whose credentials/billing apply.
+    # Nullable for rows that predate this column; get_settings(None) falls
+    # back to the legacy global/bootstrap credential, so an un-backfilled
+    # project doesn't break, it just isn't scoped to anyone yet.
+    credential_owner_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    credential_owner: Mapped["User"] = relationship(foreign_keys=[credential_owner_id])
+
+    notebooks: Mapped[list["Notebook"]] = relationship(back_populates="project")
+    members: Mapped[list["ProjectMember"]] = relationship(back_populates="project")
+    people: Mapped[list["Person"]] = relationship(back_populates="project")
+
+
+class User(Base):
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    auth_subject: Mapped[str] = mapped_column(String, unique=True, nullable=False)  # Authelia username
+    display_name: Mapped[str] = mapped_column(String, nullable=False)
+    email: Mapped[str | None] = mapped_column(String, nullable=True)
+    is_admin: Mapped[bool] = mapped_column(Boolean, default=False)  # cached from Authelia group
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    memberships: Mapped[list["ProjectMember"]] = relationship(back_populates="user")
+
+
+class ProjectMember(Base):
+    __tablename__ = "project_members"
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    role: Mapped[str] = mapped_column(String, nullable=False)  # owner | editor | viewer
+
+    project: Mapped["Project"] = relationship(back_populates="members")
+    user: Mapped["User"] = relationship(back_populates="memberships")
+
+
+class Notebook(Base):
+    __tablename__ = "notebooks"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    label: Mapped[str] = mapped_column(String, nullable=False)
+    sort_key: Mapped[str] = mapped_column(String, nullable=False)
+    layout: Mapped[str] = mapped_column(String, default="single")  # single | spread | mixed
+
+    project: Mapped["Project"] = relationship(back_populates="notebooks")
+    scans: Mapped[list["Scan"]] = relationship(back_populates="notebook")
+    pages: Mapped[list["Page"]] = relationship(back_populates="notebook")
+    entries: Mapped[list["Entry"]] = relationship(back_populates="notebook")
+
+
+class Scan(Base):
+    __tablename__ = "scans"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    notebook_id: Mapped[str] = mapped_column(ForeignKey("notebooks.id"), nullable=False)
+    filename: Mapped[str] = mapped_column(String, nullable=False)
+    source_ref: Mapped[str] = mapped_column(String, nullable=False)  # local cache path (both source types -- see drive_file_id for Drive's own id)
+    file_hash: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    discovered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    is_spread: Mapped[bool] = mapped_column(Boolean, default=False)
+    # None: trust the auto-detected width>height heuristic. True/False:
+    # a human explicitly said so (see fix_layout in routers/scans.py) --
+    # every later re-score (score_pending_scans, fix_rotation) must
+    # respect this instead of silently overwriting it with a fresh
+    # auto-guess, or a human correction would just get clobbered the
+    # next time the scan happens to get re-scored.
+    is_spread_override: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
+    split_x: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    split_score: Mapped[float | None] = mapped_column(Float, nullable=True)
+    split_status: Mapped[str] = mapped_column(String, default="pending")  # pending|auto|reviewed
+    # A hash of split.py's source at the time this scan was last
+    # scored (see SPLIT_ALGORITHM_VERSION) -- lets score_pending_scans
+    # notice the algorithm itself changed and re-score automatically,
+    # without touching anything a human already reviewed or submitted.
+    split_algorithm_version: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The ROTATED image's pixel width (i.e. after applying `rotation`
+    # below) -- set at scoring time, alongside split_x, since that's
+    # already the frame split_x is expressed in. Lets the split-review
+    # UI place the split-line overlay at the correct percentage instead
+    # of assuming every scan is some fixed width.
+    width: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # Degrees clockwise to apply before any split detection, cropping, or
+    # display -- a phone/camera photo (unlike a flatbed scan) can come in
+    # at any orientation. Never mutates the cached file itself; every
+    # reader (scoring, splitting, thumbnail serving) applies this at
+    # read time. See fix_rotation in routers/scans.py for why changing
+    # it always invalidates and re-runs the split score.
+    rotation: Mapped[int] = mapped_column(Integer, default=0)  # 0 | 90 | 180 | 270
+
+    # Drive-sourced scans only: the file's own Drive id and the
+    # modifiedTime Drive reported at last ingest, so a rescan can tell
+    # "this is the same file, unedited" from "this file was replaced in
+    # Drive since we ingested it" -- source_ref alone (the local cache
+    # path) can't distinguish those. content_changed_at is set the
+    # moment a change is detected (Drive modifiedTime mismatch, or a
+    # local file's hash changing under an already-known filename) and
+    # left alone after that -- ingest only ever flags a change, it never
+    # re-triggers transcription or touches review state on its own
+    # (API re-runs cost money, redoing human review costs time).
+    drive_file_id: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    drive_modified_time: Mapped[str | None] = mapped_column(String, nullable=True)
+    content_changed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
+    __table_args__ = (UniqueConstraint("notebook_id", "file_hash", name="uq_scan_hash_per_notebook"),)
+
+    notebook: Mapped["Notebook"] = relationship(back_populates="scans")
+    pages: Mapped[list["Page"]] = relationship(back_populates="scan")
+
+
+class Page(Base):
+    __tablename__ = "pages"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    scan_id: Mapped[str] = mapped_column(ForeignKey("scans.id"), nullable=False)
+    notebook_id: Mapped[str] = mapped_column(ForeignKey("notebooks.id"), nullable=False)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)  # set at ingest / manual reorder only
+    side: Mapped[str] = mapped_column(String, default="single")  # L | R | single
+    image_path: Mapped[str] = mapped_column(String, nullable=False)
+    status: Mapped[str] = mapped_column(
+        String, default="scanned"
+    )  # scanned|split_pending|ready|submitted|transcribed|reviewed|errored
+    # Doubles as "became ready at" -- a Page row is only ever created
+    # already in "ready" status (both _create_single_page and
+    # _split_and_create_pages set it at creation time), so this needs no
+    # separate "ready_at" field to let the batch-submit holding logic
+    # measure how long a page has been waiting.
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    __table_args__ = (UniqueConstraint("notebook_id", "seq", name="uq_page_seq_per_notebook"),)
+
+    scan: Mapped["Scan"] = relationship(back_populates="pages")
+    notebook: Mapped["Notebook"] = relationship(back_populates="pages")
+    runs: Mapped[list["Run"]] = relationship(back_populates="page")
+    text: Mapped["PageText"] = relationship(back_populates="page", uselist=False)
+    ocr_runs: Mapped[list["OcrRun"]] = relationship(back_populates="page")
+
+
+class Batch(Base):
+    __tablename__ = "batches"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    api_batch_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    model: Mapped[str] = mapped_column(String, nullable=False)
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    status: Mapped[str] = mapped_column(String, default="submitted")
+
+    runs: Mapped[list["Run"]] = relationship(back_populates="batch")
+
+
+class Run(Base):
+    __tablename__ = "runs"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), nullable=False)
+    batch_id: Mapped[str | None] = mapped_column(ForeignKey("batches.id"), nullable=True)
+    engine: Mapped[str] = mapped_column(String, nullable=False)  # batch | cli | realtime
+    model: Mapped[str] = mapped_column(String, nullable=False)
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)
+    raw_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    tokens_in: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    tokens_out: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    page: Mapped["Page"] = relationship(back_populates="runs")
+    batch: Mapped["Batch"] = relationship(back_populates="runs")
+    spans: Mapped[list["Span"]] = relationship(back_populates="run")
+
+
+class Span(Base):
+    __tablename__ = "spans"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), nullable=False)
+    line: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    alts: Mapped[list] = mapped_column(JSON, default=list)
+    reason: Mapped[str | None] = mapped_column(String, nullable=True)
+    bbox: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # phase 2: word box from Vision
+    source: Mapped[str] = mapped_column(String, default="claude")  # claude|vision|disagreement
+    review_status: Mapped[str] = mapped_column(String, default="open")  # open|accepted|edited
+
+    run: Mapped["Run"] = relationship(back_populates="spans")
+
+
+# --- Phase 2: Vision OCR (stub tables, unused until phase 2 work starts) ---
+
+
+class OcrRun(Base):
+    __tablename__ = "ocr_runs"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), nullable=False)
+    engine: Mapped[str] = mapped_column(String, default="google_vision")
+    raw_json: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    page: Mapped["Page"] = relationship(back_populates="ocr_runs")
+    words: Mapped[list["OcrWord"]] = relationship(back_populates="ocr_run")
+
+
+class OcrWord(Base):
+    __tablename__ = "ocr_words"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    ocr_run_id: Mapped[str] = mapped_column(ForeignKey("ocr_runs.id"), nullable=False)
+    line: Mapped[int] = mapped_column(Integer, nullable=False)
+    text: Mapped[str] = mapped_column(String, nullable=False)
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    bbox: Mapped[dict] = mapped_column(JSON, default=dict)
+
+    ocr_run: Mapped["OcrRun"] = relationship(back_populates="words")
+
+
+class PageText(Base):
+    __tablename__ = "page_text"
+
+    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), primary_key=True)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), nullable=False)  # the accepted run
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+    edited_by_human: Mapped[bool] = mapped_column(Boolean, default=False)
+    edited_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    page: Mapped["Page"] = relationship(back_populates="text")
+
+
+class Entry(Base):
+    __tablename__ = "entries"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    notebook_id: Mapped[str] = mapped_column(ForeignKey("notebooks.id"), nullable=False)
+    date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    date_source: Mapped[str] = mapped_column(String, default="inferred")  # header|inferred|manual
+    text: Mapped[str] = mapped_column(Text, nullable=False)
+
+    notebook: Mapped["Notebook"] = relationship(back_populates="entries")
+    entry_pages: Mapped[list["EntryPage"]] = relationship(back_populates="entry")
+    mentions: Mapped[list["Mention"]] = relationship(back_populates="entry")
+
+
+class EntryPage(Base):
+    __tablename__ = "entry_pages"
+
+    entry_id: Mapped[str] = mapped_column(ForeignKey("entries.id"), primary_key=True)
+    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), primary_key=True)
+    order: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    entry: Mapped["Entry"] = relationship(back_populates="entry_pages")
+
+
+class Person(Base):
+    __tablename__ = "people"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    canonical_name: Mapped[str] = mapped_column(String, nullable=False)
+    role: Mapped[str | None] = mapped_column(String, nullable=True)  # companion|member|investigator|...
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+
+    project: Mapped["Project"] = relationship(back_populates="people")
+    mentions: Mapped[list["Mention"]] = relationship(back_populates="person")
+
+
+class Mention(Base):
+    __tablename__ = "mentions"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    person_id: Mapped[str] = mapped_column(ForeignKey("people.id"), nullable=False)
+    entry_id: Mapped[str] = mapped_column(ForeignKey("entries.id"), nullable=False)
+    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), nullable=False)
+    surface_form: Mapped[str] = mapped_column(String, nullable=False)  # name variant as written
+
+    person: Mapped["Person"] = relationship(back_populates="mentions")
+    entry: Mapped["Entry"] = relationship(back_populates="mentions")
+
+
+# --- Admin / activity tracking ---
+
+
+class ActivitySession(Base):
+    __tablename__ = "activity_sessions"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=False)
+    # Null means time spent on admin tasks (Admin panel / Settings), not
+    # inside any specific project -- otherwise that time was invisible to
+    # the usage report entirely.
+    project_id: Mapped[str | None] = mapped_column(ForeignKey("projects.id"), nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class AuditLog(Base):
+    __tablename__ = "audit_log"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    actor_user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), nullable=False)
+    action: Mapped[str] = mapped_column(String, nullable=False)
+    target: Mapped[str] = mapped_column(String, nullable=False)
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+
+class IngestRun(Base):
+    """One row per ingest attempt (manually triggered from the UI, or the
+    worker's auto-discovery tick), updated incrementally as it runs so
+    the frontend can poll it for a progress display -- "walking through
+    folders" (phase=listing, total_files not set yet), "found N files"
+    (total_files set), "adding to database" (phase=adding,
+    processed_files ticking up), then done/failed.
+    """
+
+    __tablename__ = "ingest_runs"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), nullable=False)
+    status: Mapped[str] = mapped_column(String, default="running")  # running | done | failed
+    phase: Mapped[str] = mapped_column(String, default="listing")  # listing | adding | done
+    total_files: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    processed_files: Mapped[int] = mapped_column(Integer, default=0)
+    added_count: Mapped[int] = mapped_column(Integer, default=0)
+    # Filenames whose underlying source file changed since a previous
+    # ingest (Drive modifiedTime mismatch, or a local file's hash
+    # changing under an already-known name) -- surfaced as a warning
+    # only. Ingest never re-triggers transcription or touches review
+    # state on its own; a human decides what, if anything, to do about it.
+    changed_files: Mapped[list] = mapped_column(JSON, default=list)
+    error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
