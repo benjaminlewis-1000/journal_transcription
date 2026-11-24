@@ -12,6 +12,7 @@ function mockEmptyLists() {
   vi.mocked(api.listProjects).mockResolvedValue([]);
   vi.mocked(api.usageReport).mockResolvedValue([]);
   vi.mocked(api.auditLog).mockResolvedValue([]);
+  vi.mocked(api.me).mockResolvedValue({ id: "u1", auth_subject: "root", display_name: "root", is_admin: true, timezone: "UTC" });
 }
 
 describe("AdminPanel", () => {

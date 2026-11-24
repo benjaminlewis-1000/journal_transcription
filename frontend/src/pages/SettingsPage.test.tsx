@@ -10,7 +10,7 @@ vi.mock("../api/client");
 vi.mock("@mantine/notifications", () => ({ notifications: { show: vi.fn() } }));
 
 beforeEach(() => {
-  vi.mocked(api.me).mockResolvedValue({ id: "u1", auth_subject: "root", display_name: "root", is_admin: true });
+  vi.mocked(api.me).mockResolvedValue({ id: "u1", auth_subject: "root", display_name: "root", is_admin: true, timezone: "UTC" });
 });
 
 const BASE_SETTINGS = {

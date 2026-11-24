@@ -20,7 +20,7 @@ describe("app entry point (main.tsx)", () => {
   });
 
   it("mounts without crashing and renders the shell", async () => {
-    vi.mocked(api.me).mockResolvedValue({ id: "1", auth_subject: "ben", display_name: "Ben", is_admin: false });
+    vi.mocked(api.me).mockResolvedValue({ id: "1", auth_subject: "ben", display_name: "Ben", is_admin: false, timezone: "UTC" });
     vi.mocked(api.listProjects).mockResolvedValue([]);
 
     const root = document.createElement("div");

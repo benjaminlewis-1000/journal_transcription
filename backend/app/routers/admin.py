@@ -116,8 +116,14 @@ def usage_report(project_id: str | None = None, current: CurrentUser = Depends(r
         {
             "user_id": row.user_id,
             "project_id": row.project_id,
-            "started_at": row.started_at.isoformat(),
-            "last_seen_at": row.last_seen_at.isoformat(),
+            # "Z" suffix is load-bearing: every timestamp in this app is
+            # stored via datetime.utcnow() (naive, no tzinfo), and a
+            # naive isoformat() string with no timezone marker is parsed
+            # by JS Date() as *local* time, not UTC -- silently shifting
+            # every timestamp by the viewer's own UTC offset before any
+            # day/week/month bucketing even happens.
+            "started_at": row.started_at.isoformat() + "Z",
+            "last_seen_at": row.last_seen_at.isoformat() + "Z",
             "seconds_active": round((row.last_seen_at - row.started_at).total_seconds(), 1),
         }
         for row in query.all()
@@ -142,7 +148,12 @@ def audit_log(current: CurrentUser = Depends(require_admin), db: Session = Depen
             "action": r.action,
             "target": r.target,
             "details": r.details,
-            "created_at": r.created_at,
+            # "Z" suffix is load-bearing -- see the same note on
+            # usage_report's started_at/last_seen_at above. Returning
+            # the raw datetime here let FastAPI's default encoder emit
+            # a naive (no-timezone) ISO string, which JS parses as
+            # local time instead of UTC.
+            "created_at": r.created_at.isoformat() + "Z",
         }
         for r in rows
     ]

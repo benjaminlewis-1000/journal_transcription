@@ -171,7 +171,12 @@ export const api = {
     }
   },
 
-  me: () => request<{ id: string; auth_subject: string; display_name: string; is_admin: boolean }>("/me"),
+  me: () => request<{ id: string; auth_subject: string; display_name: string; is_admin: boolean; timezone: string }>("/me"),
+  updateMyPreferences: (updates: { timezone?: string }) =>
+    request<{ id: string; auth_subject: string; display_name: string; is_admin: boolean; timezone: string }>("/me", {
+      method: "PATCH",
+      body: JSON.stringify(updates),
+    }),
 
   setupStatus: () =>
     request<

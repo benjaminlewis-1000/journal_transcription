@@ -4,12 +4,14 @@ import {
   IconNotebook,
   IconSettings,
   IconShieldLock,
+  IconUserCircle,
 } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { api } from "./api/client";
 import SetupStatusBanner from "./components/SetupStatusBanner";
 import { SetupStatusProvider } from "./context/SetupStatusContext";
+import AccountPage from "./pages/AccountPage";
 import AdminPanel from "./pages/AdminPanel";
 import EntryReader from "./pages/EntryReader";
 import ProjectList from "./pages/ProjectList";
@@ -64,6 +66,14 @@ export default function App() {
               leftSection={<IconNotebook size={18} />}
               active={location.pathname === "/"}
             />
+            <MantineNavLink
+              component={NavLink}
+              to="/account"
+              label="My Account"
+              description="Timezone & personal preferences"
+              leftSection={<IconUserCircle size={18} />}
+              active={location.pathname === "/account"}
+            />
             {isAdmin && (
               <>
                 <Text size="xs" c="dimmed" fw={600} mt="md" px="xs">
@@ -81,7 +91,7 @@ export default function App() {
                 <MantineNavLink
                   component={NavLink}
                   to="/admin/settings"
-                  label="My Settings"
+                  label="App API Settings"
                   description="Your credentials & defaults"
                   leftSection={<IconSettings size={18} />}
                   active={location.pathname === "/admin/settings"}
@@ -103,6 +113,7 @@ export default function App() {
           <SetupStatusBanner />
           <Routes>
             <Route path="/" element={<ProjectList />} />
+            <Route path="/account" element={<AccountPage />} />
             <Route path="/projects/:projectId/notebooks/:notebookId/split" element={<SplitReview />} />
             <Route path="/projects/:projectId/review" element={<TranscriptionReview />} />
             <Route path="/projects/:projectId/notebooks/:notebookId/entries" element={<EntryReader />} />

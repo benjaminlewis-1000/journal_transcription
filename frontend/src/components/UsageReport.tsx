@@ -13,6 +13,12 @@ interface UsageReportProps {
   rows: UsageRow[];
   userName: (userId: string) => string;
   projectName: (projectId: string) => string;
+  /** IANA timezone name (e.g. "America/New_York") the viewing admin has
+   * chosen in Settings -- day/week/month boundaries are computed in
+   * this zone, not whatever the browser happens to be in, so the
+   * report is stable across whichever device someone opens it from.
+   */
+  timezone: string;
 }
 
 type Period = "day" | "week" | "month" | "total";
@@ -25,24 +31,39 @@ export function formatDuration(totalSeconds: number): string {
   return `${hours}h ${minutes}m`;
 }
 
-function mondayOf(date: Date): Date {
-  const d = new Date(date);
-  const day = d.getDay(); // 0 = Sunday
-  const diff = (day === 0 ? -6 : 1) - day; // shift to Monday
-  d.setDate(d.getDate() + diff);
-  d.setHours(0, 0, 0, 0);
-  return d;
+/** YYYY-MM-DD for `date` as a calendar day in `timezone` -- deliberately
+ * not `.toISOString()`, which is always UTC regardless of timezone and
+ * is exactly the bug this replaced (see started_at's "Z" suffix note
+ * in app/routers/admin.py for the other half of that fix).
+ */
+function localDateString(date: Date, timezone: string): string {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
 }
 
-function bucketKey(startedAt: string, period: Period): string {
+function mondayOf(date: Date, timezone: string): string {
+  // Parse the already-timezone-correct Y/M/D back into a date-only
+  // value so "shift to Monday" arithmetic isn't re-skewed by the
+  // browser's own local timezone (a plain `new Date(dateString)` at
+  // midnight is UTC midnight, not this timezone's midnight, but since
+  // we only need the weekday and a calendar-day shift here, not a real
+  // instant, treating it as a date-only value is safe).
+  const [y, m, d] = localDateString(date, timezone).split("-").map(Number);
+  const dateOnly = new Date(Date.UTC(y, m - 1, d));
+  const day = dateOnly.getUTCDay(); // 0 = Sunday
+  const diff = (day === 0 ? -6 : 1) - day; // shift to Monday
+  dateOnly.setUTCDate(dateOnly.getUTCDate() + diff);
+  return dateOnly.toISOString().slice(0, 10);
+}
+
+function bucketKey(startedAt: string, period: Period, timezone: string): string {
   const date = new Date(startedAt);
   switch (period) {
     case "day":
-      return date.toISOString().slice(0, 10);
+      return localDateString(date, timezone);
     case "week":
-      return mondayOf(date).toISOString().slice(0, 10);
+      return mondayOf(date, timezone);
     case "month":
-      return date.toISOString().slice(0, 7);
+      return new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit" }).format(date);
     case "total":
       return "all";
   }
@@ -55,10 +76,10 @@ interface GroupedRow {
   seconds: number;
 }
 
-function groupRows(rows: UsageRow[], period: Period): GroupedRow[] {
+function groupRows(rows: UsageRow[], period: Period, timezone: string): GroupedRow[] {
   const groups = new Map<string, GroupedRow>();
   for (const row of rows) {
-    const periodKey = bucketKey(row.started_at, period);
+    const periodKey = bucketKey(row.started_at, period, timezone);
     const key = `${periodKey}|${row.user_id}|${row.project_id ?? ""}`;
     const existing = groups.get(key);
     if (existing) {
@@ -75,12 +96,12 @@ function groupRows(rows: UsageRow[], period: Period): GroupedRow[] {
  * and by user/project, kept behind an explicit toggle rather than always
  * rendered, since the raw session list can get long.
  */
-export default function UsageReport({ rows, userName, projectName }: UsageReportProps) {
+export default function UsageReport({ rows, userName, projectName, timezone }: UsageReportProps) {
   const [period, setPeriod] = useState<Period>("day");
   const [expanded, setExpanded] = useState(false);
 
   const totalSeconds = useMemo(() => rows.reduce((sum, r) => sum + r.seconds_active, 0), [rows]);
-  const grouped = useMemo(() => groupRows(rows, period), [rows, period]);
+  const grouped = useMemo(() => groupRows(rows, period, timezone), [rows, period, timezone]);
 
   return (
     <Stack gap="md">
@@ -98,6 +119,9 @@ export default function UsageReport({ rows, userName, projectName }: UsageReport
 
       {expanded && (
         <Stack gap="sm">
+          <Text size="xs" c="dimmed">
+            Day/week/month boundaries shown in {timezone} — change this with the timezone picker in the header.
+          </Text>
           <Select
             label="Group by"
             value={period}

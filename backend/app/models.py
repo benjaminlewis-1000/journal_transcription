@@ -66,6 +66,13 @@ class User(Base):
     email: Mapped[str | None] = mapped_column(String, nullable=True)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)  # cached from Authelia group
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # IANA timezone name (e.g. "America/New_York") -- a personal display
+    # preference every user sets for themselves (not admin-gated the
+    # way credential/project settings are), used wherever a UTC
+    # timestamp is bucketed/displayed for them, e.g. the usage report's
+    # day/week/month grouping. Every timestamp is still stored and sent
+    # as UTC regardless; this only affects how it's grouped/shown.
+    timezone: Mapped[str] = mapped_column(String, default="UTC")
 
     memberships: Mapped[list["ProjectMember"]] = relationship(back_populates="user")
 

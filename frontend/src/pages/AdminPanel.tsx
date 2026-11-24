@@ -21,6 +21,7 @@ import UsageReport, { UsageRow } from "../components/UsageReport";
 import { useSetupStatus } from "../context/SetupStatusContext";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
 import { DEFAULT_LANGUAGE } from "../constants/languages";
+import { formatInTimezone } from "../utils/time";
 
 export default function AdminPanel() {
   useActivityHeartbeat(null);
@@ -29,6 +30,7 @@ export default function AdminPanel() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [usage, setUsage] = useState<UsageRow[]>([]);
   const [auditLog, setAuditLog] = useState<{ id: string; actor_auth_subject: string; action: string; target: string; created_at: string }[]>([]);
+  const [usageTimezone, setUsageTimezone] = useState("UTC");
 
   const [preassignSubject, setPreassignSubject] = useState("");
   const [memberProjectId, setMemberProjectId] = useState<string | null>(null);
@@ -53,6 +55,7 @@ export default function AdminPanel() {
     api.listProjects().then(setProjects);
     api.usageReport().then(setUsage);
     api.auditLog().then(setAuditLog);
+    api.me().then((me) => setUsageTimezone(me.timezone));
   };
 
   useEffect(reload, []);
@@ -326,15 +329,19 @@ export default function AdminPanel() {
             rows={usage}
             userName={(id) => users.find((u) => u.id === id)?.display_name ?? id.slice(0, 8)}
             projectName={(id) => projects.find((p) => p.id === id)?.name ?? id.slice(0, 8)}
+            timezone={usageTimezone}
           />
         </Tabs.Panel>
 
         <Tabs.Panel value="audit" pt="md">
           <Stack gap={4}>
+            <Text size="xs" c="dimmed">
+              Times shown in {usageTimezone} — change this with the timezone picker in the header.
+            </Text>
             {auditLog.map((entry) => (
               <Text size="sm" key={entry.id}>
                 <Text span c="dimmed">
-                  {entry.created_at}
+                  {formatInTimezone(entry.created_at, usageTimezone)}
                 </Text>{" "}
                 — <Text span fw={500}>{entry.actor_auth_subject}</Text> {entry.action} · {entry.target}
               </Text>

@@ -233,8 +233,8 @@ def test_usage_report_returns_real_timestamps_and_computed_seconds(client, db_se
     assert resp.status_code == 200
     rows = [r for r in resp.json() if r["user_id"] == user.id]
     assert len(rows) == 1
-    assert rows[0]["started_at"] == "2026-01-01T10:00:00"
-    assert rows[0]["last_seen_at"] == "2026-01-01T10:02:00"
+    assert rows[0]["started_at"] == "2026-01-01T10:00:00Z"
+    assert rows[0]["last_seen_at"] == "2026-01-01T10:02:00Z"
     assert rows[0]["seconds_active"] == 120
 
 

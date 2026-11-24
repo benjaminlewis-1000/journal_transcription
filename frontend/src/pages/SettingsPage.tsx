@@ -119,7 +119,7 @@ export default function SettingsPage() {
 
   return (
     <Stack gap={40} maw={640}>
-      <Title order={2}>Settings</Title>
+      <Title order={2}>App API Settings</Title>
 
       <Stack gap="sm">
         <Title order={4}>Anthropic API</Title>
