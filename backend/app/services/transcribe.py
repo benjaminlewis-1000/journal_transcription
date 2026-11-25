@@ -69,6 +69,21 @@ def _parse_transcription_json(text: str) -> dict:
     return json.loads(_FENCE_RE.sub("", text).strip())
 
 
+def _log_parse_failure(page_id: str, raw_text: str) -> None:
+    """One file per failure under the data volume, not just a log line --
+    a log line gets lost in the normal flow of other output (confirmed
+    live: exactly this happened once already, see CliEngine.transcribe_one),
+    while a dedicated file sticks around for whoever wants to actually
+    look at what the model returned.
+    """
+    import datetime
+
+    out_dir = Path(get_settings().journal_data_dir) / "cli_parse_failures"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    stamp = datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%S")
+    (out_dir / f"{stamp}_{page_id}.txt").write_text(raw_text)
+
+
 @dataclass
 class PageInput:
     page_id: str
@@ -265,7 +280,18 @@ class CliEngine:
         # would have silently broken flagging/stitch for every CLI-
         # engine run.
         envelope = json.loads(result["stdout"])
-        return _parse_transcription_json(envelope["result"])
+        try:
+            return _parse_transcription_json(envelope["result"])
+        except (json.JSONDecodeError, KeyError):
+            # Confirmed live: an occasional malformed response (an
+            # unescaped quote in transcribed text broke JSON parsing)
+            # used to just vanish once the caller caught and skipped the
+            # page -- there was no way to actually look at what went
+            # wrong afterward. The caller still skips/retries the page;
+            # this just makes sure the raw text survives somewhere for
+            # whoever wants to look at it.
+            _log_parse_failure(page.page_id, envelope.get("result", ""))
+            raise
 
 
 class UsageLimitError(RuntimeError):

@@ -61,3 +61,29 @@ def test_transcribe_one_raises_usage_limit_error_on_limit_message(monkeypatch, t
 
     with pytest.raises(UsageLimitError):
         engine.transcribe_one(PageInput(page_id="p1", image_path="/x.jpg", languages=[]))
+
+
+def test_transcribe_one_saves_the_raw_response_when_it_fails_to_parse(monkeypatch, tmp_path):
+    """Confirmed live: a malformed response (an unescaped quote broke JSON
+    parsing) used to just vanish once the caller skipped the page -- there
+    was no way to actually look at what the model returned afterward.
+    """
+    data_dir = tmp_path / "data"
+    cred_file = tmp_path / "claude_credentials.json"
+    cred_file.write_text('{"claudeAiOauth": {}}')
+    fake_settings = lambda user_id=None: Settings(  # noqa: E731
+        claude_credentials_file=str(cred_file), journal_data_dir=str(data_dir)
+    )
+    monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
+    engine = CliEngine()
+
+    broken_text = '{"lines": [{"n": 1, "text": "she said "hi" to me"}]}'  # unescaped quotes
+    envelope = json.dumps({"result": broken_text})
+    monkeypatch.setattr("app.services.transcribe.httpx.post", lambda *a, **k: _fake_resp(stdout=envelope))
+
+    with pytest.raises(json.JSONDecodeError):
+        engine.transcribe_one(PageInput(page_id="p-broken", image_path="/x.jpg", languages=[]))
+
+    saved = list((data_dir / "cli_parse_failures").glob("*p-broken.txt"))
+    assert len(saved) == 1
+    assert saved[0].read_text() == broken_text
