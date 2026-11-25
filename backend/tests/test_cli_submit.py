@@ -12,6 +12,8 @@ ready+human_reviewed page in the notebook, and without opening the
 transcription_enabled gate that the worker's auto-submit tick also
 watches (see run_batch_auto_submit in app/worker/worker.py).
 """
+import json
+
 import pytest
 import typer
 
@@ -177,6 +179,55 @@ def test_submit_ignore_enabled_gate_rejected_for_batch_engine(db_session, tmp_pa
             scan=None,
             ignore_enabled_gate=True,
         )
+
+
+def test_submit_cli_engine_skips_a_page_with_unparseable_response_and_continues(db_session, tmp_path, monkeypatch):
+    """Confirmed live: an occasional malformed response from the model
+    itself (an unescaped quote broke JSON parsing) used to crash the
+    whole `submit` call and lose track of every page already committed
+    before it -- it should instead skip just that one page (left `ready`
+    for a later retry) and keep going.
+    """
+    import cli
+
+    project, page1 = _make_project_with_ready_page(db_session, tmp_path)
+    notebook_id = page1.notebook_id
+    img_path2 = tmp_path / "p1.jpg"
+    img_path2.write_bytes(b"fake-jpeg-bytes-2")
+    scan2 = Scan(notebook_id=notebook_id, filename="p1.jpg", source_ref=str(img_path2), file_hash="h1", human_reviewed=True)
+    db_session.add(scan2)
+    db_session.flush()
+    page2 = Page(scan_id=scan2.id, notebook_id=notebook_id, seq=1, side="single", image_path=str(img_path2), status="ready")
+    db_session.add(page2)
+    db_session.commit()
+
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+    (tmp_path / "claude_creds.json").write_text("{}")
+    fake_settings = lambda user_id=None: Settings(transcription_enabled=True, batch_min_pages=1, claude_credentials_file=str(tmp_path / "claude_creds.json"))  # noqa: E731
+    monkeypatch.setattr("app.config.get_settings", fake_settings)
+    monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
+
+    def fake_transcribe_one(self, page_input, model=None):
+        if page_input.page_id == page1.id:
+            raise json.JSONDecodeError("bad json", "doc", 0)
+        return {"lines": [{"n": 1, "text": "ok", "new_paragraph": True}], "uncertain": []}
+
+    monkeypatch.setattr("app.services.transcribe.CliEngine.transcribe_one", fake_transcribe_one)
+
+    cli.submit(
+        project=project.id,
+        notebook=None,
+        engine="cli",
+        model="claude-sonnet-5-5",
+        force=False,
+        scan=None,
+        ignore_enabled_gate=False,
+    )
+
+    db_session.refresh(page1)
+    db_session.refresh(page2)
+    assert page1.status == "ready"  # skipped, not crashed -- retryable later
+    assert page2.status == "transcribed"  # still processed despite page1's failure
 
 
 def test_submit_scan_option_rejected_for_batch_engine(db_session, tmp_path, monkeypatch):

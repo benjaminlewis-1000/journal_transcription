@@ -8,6 +8,8 @@ container's venv, `journal <command>` if installed as a console script.
 """
 from __future__ import annotations
 
+import json
+
 import typer
 
 from app.db import SessionLocal
@@ -179,6 +181,7 @@ def submit(
                 typer.echo(str(exc), err=True)
                 raise typer.Exit(1)
             done = 0
+            skipped = 0
             for page in pages:
                 try:
                     result = cli_engine.transcribe_one(
@@ -188,13 +191,25 @@ def submit(
                 except UsageLimitError:
                     typer.echo(f"Hit Pro usage limit after {done} pages; resume later with the same command")
                     break
+                except (json.JSONDecodeError, KeyError) as exc:
+                    # An occasional malformed/unparseable response from the
+                    # model itself (confirmed live: an unescaped quote in
+                    # transcribed text broke JSON parsing) -- one bad page
+                    # shouldn't crash the whole batch and lose track of
+                    # every page already committed before it. Left `ready`
+                    # (nothing was written for it), so a later run just
+                    # retries it like any other not-yet-done page.
+                    typer.echo(f"Skipping page {page.id}: couldn't parse claude's response ({exc})", err=True)
+                    skipped += 1
+                    continue
                 run = Run(page_id=page.id, engine="cli", model=model or "default", raw_json=result)
                 db.add(run)
                 db.flush()
                 attach_transcription(db, page, run, result)
                 done += 1
                 db.commit()
-            typer.echo(f"Transcribed {done}/{len(pages)} pages via claude -p")
+            suffix = f", {skipped} skipped (malformed response -- retry later)" if skipped else ""
+            typer.echo(f"Transcribed {done}/{len(pages)} pages via claude -p{suffix}")
         else:
             typer.echo(f"Unknown engine '{engine}'", err=True)
             raise typer.Exit(1)
