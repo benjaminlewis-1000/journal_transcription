@@ -132,4 +132,6 @@ def build_review_detail(db: Session, page: Page) -> dict:
         "status": page.status,
         "lines": lines,
         "flags": flags,
+        "model": accepted_run.model if accepted_run else None,
+        "engine": accepted_run.engine if accepted_run else None,
     }

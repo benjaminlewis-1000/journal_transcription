@@ -35,7 +35,7 @@ def _make_project_with_ready_page(db, tmp_path):
     db.flush()
     img_path = tmp_path / "p0.jpg"
     img_path.write_bytes(b"fake-jpeg-bytes")
-    scan = Scan(notebook_id=notebook.id, filename="p0.jpg", source_ref=str(img_path), file_hash="h0")
+    scan = Scan(notebook_id=notebook.id, filename="p0.jpg", source_ref=str(img_path), file_hash="h0", human_reviewed=True)
     db.add(scan)
     db.flush()
     page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", image_path=str(img_path), status="ready")

@@ -51,9 +51,12 @@ def test_a_non_spread_scan_becomes_a_single_page_automatically(client, db_sessio
     assert pages[0].side == "single"
     assert pages[0].status == "ready"
 
-    # Never enters the manual split queue -- nothing to review.
+    # A Page exists already (no split line to draw), but it's still
+    # unreviewed by a human -- shows up in the queue as a "single" kind
+    # entry rather than being skipped entirely.
     resp = client.get(f"/projects/{project_id}/notebooks/{notebook.id}/split-queue", headers=headers)
-    assert resp.json() == []
+    assert [item["scan_id"] for item in resp.json()] == [scan.id]
+    assert resp.json()[0]["kind"] == "single"
 
 
 def test_a_spread_scan_is_left_pending_for_manual_split_review(client, db_session, tmp_path, monkeypatch):
@@ -80,6 +83,51 @@ def test_a_spread_scan_is_left_pending_for_manual_split_review(client, db_sessio
     assert [item["scan_id"] for item in resp.json()] == [scan.id]
 
 
+def test_approve_single_marks_a_non_spread_scan_human_reviewed(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "single_needs_review.jpg"
+    _single_page_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="single_needs_review.jpg", source_ref=str(img_path), file_hash="hsingle")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    db_session.refresh(scan)
+    assert scan.human_reviewed is False
+
+    resp = client.post(f"/projects/{project_id}/scans/{scan.id}/approve-single", headers=headers)
+    assert resp.status_code == 200
+
+    db_session.refresh(scan)
+    assert scan.human_reviewed is True
+    # Leaves the queue once reviewed.
+    resp = client.get(f"/projects/{project_id}/notebooks/{notebook.id}/split-queue", headers=headers)
+    assert resp.json() == []
+
+
+def test_approve_single_rejects_a_spread_scan(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "actually_spread.jpg"
+    _spread_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="actually_spread.jpg", source_ref=str(img_path), file_hash="hspread")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    resp = client.post(f"/projects/{project_id}/scans/{scan.id}/approve-single", headers=headers)
+    assert resp.status_code == 400
+
+
 def test_approve_split_creates_left_and_right_pages(client, db_session, tmp_path, monkeypatch):
     headers = auth_headers("root", "journal-admins")
     project_id = _make_project(client, headers, tmp_path, monkeypatch)
@@ -100,6 +148,7 @@ def test_approve_split_creates_left_and_right_pages(client, db_session, tmp_path
     assert [p.side for p in pages] == ["L", "R"]
     db_session.refresh(scan)
     assert scan.split_status == "reviewed"
+    assert scan.human_reviewed is True
 
 
 def test_fix_rotation_resets_an_already_reviewed_scan_back_to_pending(client, db_session, tmp_path, monkeypatch):

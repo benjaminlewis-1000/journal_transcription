@@ -30,7 +30,7 @@ def _next_seq(db: Session, notebook_id: str) -> int:
 
 def _split_and_create_pages(db: Session, scan: Scan, split_x: int) -> list[Page]:
     image = Image.open(scan.source_ref)
-    left, right = split_image(image, split_x, rotation=scan.rotation)
+    left, right = split_image(image, split_x, split_x_bottom=scan.split_x_bottom, rotation=scan.rotation)
 
     settings = get_settings()
     out_dir = Path(settings.journal_data_dir) / "pages" / scan.notebook_id
@@ -107,8 +107,26 @@ def approve_split(project_id: str, scan_id: str, current: CurrentUser = Depends(
         raise HTTPException(status_code=400, detail="scan has no proposed split yet")
     pages = _split_and_create_pages(db, scan, scan.split_x)
     scan.split_status = "reviewed"
+    scan.human_reviewed = True
     db.commit()
     return {"pages": [p.id for p in pages]}
+
+
+@router.post("/{scan_id}/approve-single")
+def approve_single(project_id: str, scan_id: str, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    """A non-spread scan's Page already exists (_create_single_page ran
+    automatically at scoring time) -- reviewing it is just confirming
+    rotation/orientation and that it really is a single page, so there's
+    nothing to (re)create here, just the human_reviewed flag itself.
+    """
+    scan = db.get(Scan, scan_id)
+    if scan is None or scan.notebook.project_id != project_id:
+        raise HTTPException(status_code=404)
+    if scan.is_spread:
+        raise HTTPException(status_code=400, detail="scan is a spread -- use approve-split instead")
+    scan.human_reviewed = True
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("/approve-row")
@@ -120,6 +138,7 @@ def approve_row(project_id: str, scan_ids: list[str], current: CurrentUser = Dep
             continue
         _split_and_create_pages(db, scan, scan.split_x)
         scan.split_status = "reviewed"
+        scan.human_reviewed = True
         created += 1
     db.commit()
     return {"approved": created}
@@ -131,6 +150,7 @@ def fix_split(project_id: str, body: SplitFix, current: CurrentUser = Depends(re
     if scan is None:
         raise HTTPException(status_code=404)
     scan.split_x = body.split_x
+    scan.split_x_bottom = body.split_x_bottom
     db.commit()
     return {"ok": True}
 
@@ -151,6 +171,7 @@ def fix_rotation(project_id: str, body: RotationFix, current: CurrentUser = Depe
 
     result = score_split(Image.open(scan.source_ref), rotation=scan.rotation)
     scan.split_x = result.split_x
+    scan.split_x_bottom = None
     scan.split_score = result.score
     scan.is_spread = scan.is_spread_override if scan.is_spread_override is not None else result.is_spread_candidate
     scan.width = result.width
@@ -197,6 +218,7 @@ def fix_layout(project_id: str, body: LayoutFix, current: CurrentUser = Depends(
         # pass last left behind.
         result = score_split(Image.open(scan.source_ref), rotation=scan.rotation)
         scan.split_x = result.split_x
+        scan.split_x_bottom = None
         scan.split_score = result.score
         scan.width = result.width
         scan.split_algorithm_version = SPLIT_ALGORITHM_VERSION
@@ -249,6 +271,7 @@ def score_pending_scans(db: Session, notebook_id: str, on_progress=None) -> int:
         image = Image.open(scan.source_ref)
         result = score_split(image, rotation=scan.rotation)
         scan.split_x = result.split_x
+        scan.split_x_bottom = None
         scan.split_score = result.score
         scan.is_spread = scan.is_spread_override if scan.is_spread_override is not None else result.is_spread_candidate
         scan.width = result.width

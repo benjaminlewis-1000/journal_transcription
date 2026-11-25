@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, require_project_role
 from app.config import get_settings
 from app.db import get_db
-from app.models import Batch, Page, Project
+from app.models import Batch, Page, Project, Scan
 from app.services.batch_collect import collect_batch_results
 from app.services.batch_submit import submit_ready_pages
 from app.services.transcribe import TranscriptionDisabledError
@@ -23,8 +23,17 @@ def ready_count(project_id: str, notebook_id: str | None = None, current: Curren
     if notebook_id:
         query = query.filter(Page.notebook_id == notebook_id)
     count = query.count()
+
+    # The actually-submittable subset -- same human_reviewed gate as
+    # submit_ready_pages. Reported separately from `ready` (not just
+    # filtered into it) so the UI can tell "nothing ready at all" apart
+    # from "pages exist but none have been reviewed yet."
+    reviewed_query = query.join(Scan, Page.scan_id == Scan.id).filter(Scan.human_reviewed.is_(True))
+    reviewed_count = reviewed_query.count()
+
     return {
         "ready": count,
+        "reviewed_ready": reviewed_count,
         "min_pages": settings.batch_min_pages,
         "transcription_enabled": settings.transcription_enabled,
     }

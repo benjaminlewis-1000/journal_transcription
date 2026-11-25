@@ -59,9 +59,12 @@ export interface Notebook {
 export interface SplitQueueItem {
   scan_id: string;
   filename: string;
+  kind: "spread" | "single";
   split_x: number | null;
+  split_x_bottom: number | null;
   score: number | null;
   width: number | null;
+  rotation: number;
 }
 
 export interface ReviewLine {
@@ -88,6 +91,8 @@ export interface ReviewPage {
   status: string;
   lines: ReviewLine[];
   flags: ReviewFlag[];
+  model: string | null;
+  engine: string | null;
 }
 
 export const api = {
@@ -113,12 +118,14 @@ export const api = {
 
   approveSplit: (projectId: string, scanId: string) =>
     request(`/projects/${projectId}/scans/${scanId}/approve-split`, { method: "POST" }),
+  approveSingle: (projectId: string, scanId: string) =>
+    request(`/projects/${projectId}/scans/${scanId}/approve-single`, { method: "POST" }),
   approveRow: (projectId: string, scanIds: string[]) =>
     request(`/projects/${projectId}/scans/approve-row`, { method: "POST", body: JSON.stringify(scanIds) }),
-  fixSplit: (projectId: string, scanId: string, splitX: number) =>
+  fixSplit: (projectId: string, scanId: string, splitX: number, splitXBottom?: number | null) =>
     request(`/projects/${projectId}/scans/fix-split`, {
       method: "POST",
-      body: JSON.stringify({ scan_id: scanId, split_x: splitX }),
+      body: JSON.stringify({ scan_id: scanId, split_x: splitX, split_x_bottom: splitXBottom ?? null }),
     }),
   fixRotation: (projectId: string, scanId: string, rotation: number) =>
     request(`/projects/${projectId}/scans/fix-rotation`, {
@@ -132,7 +139,7 @@ export const api = {
     }),
 
   readyCount: (projectId: string, notebookId?: string) =>
-    request<{ ready: number; min_pages: number; transcription_enabled: boolean }>(
+    request<{ ready: number; reviewed_ready: number; min_pages: number; transcription_enabled: boolean }>(
       `/projects/${projectId}/batches/ready-count${notebookId ? `?notebook_id=${notebookId}` : ""}`
     ),
   submitBatch: (projectId: string, options: { notebookId?: string; force?: boolean } = {}) => {
@@ -146,7 +153,7 @@ export const api = {
     );
   },
 
-  reviewQueue: (projectId: string) => request<{ page_id: string; image_path: string; open_flags: number }[]>(
+  reviewQueue: (projectId: string) => request<{ page_id: string; image_path: string; open_flags: number; model: string | null }[]>(
     `/projects/${projectId}/pages/review-queue`
   ),
   getPage: (projectId: string, pageId: string) => request<ReviewPage>(`/projects/${projectId}/pages/${pageId}`),

@@ -36,7 +36,13 @@ def review_queue(project_id: str, current: CurrentUser = Depends(require_project
             s for run in page.runs for s in run.spans if s.review_status == "open"
         ]
         if open_spans:
-            out.append({"page_id": page.id, "image_path": page.image_path, "open_flags": len(open_spans)})
+            accepted_run = next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
+            out.append({
+                "page_id": page.id,
+                "image_path": page.image_path,
+                "open_flags": len(open_spans),
+                "model": accepted_run.model if accepted_run else None,
+            })
     return out
 
 

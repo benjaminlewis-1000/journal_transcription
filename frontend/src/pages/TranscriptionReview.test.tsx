@@ -14,6 +14,8 @@ const PAGE: ReviewPage = {
   page_id: "pg1",
   image_path: "/img.jpg",
   status: "transcribed",
+  model: "claude-sonnet-5-5",
+  engine: "cli",
   lines: [
     { n: 1, text: "Hello wrld", new_paragraph: true, y: null },
     { n: 2, text: "second line", new_paragraph: false, y: null },
@@ -35,7 +37,7 @@ function renderReview() {
 
 describe("TranscriptionReview", () => {
   it("opens a queued page and shows its lines with the flagged word highlighted", async () => {
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1 }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
 
     const user = userEvent.setup();
@@ -49,7 +51,7 @@ describe("TranscriptionReview", () => {
   });
 
   it("clicking a flagged word offers alternatives and resolves it", async () => {
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1 }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
     vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
 
@@ -67,7 +69,7 @@ describe("TranscriptionReview", () => {
   });
 
   it("clicking elsewhere on a line makes the whole line editable, and saves per-line", async () => {
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1 }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
 

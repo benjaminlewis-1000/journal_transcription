@@ -24,7 +24,7 @@ function mockListed(status: IngestStatus | null = null) {
   vi.mocked(api.ingestStatus).mockResolvedValue(status);
   // SubmitBatchButton renders nothing when transcription is off --
   // the common default, so most ProjectList tests don't need to care.
-  vi.mocked(api.readyCount).mockResolvedValue({ ready: 0, min_pages: 20, transcription_enabled: false });
+  vi.mocked(api.readyCount).mockResolvedValue({ ready: 0, reviewed_ready: 0, min_pages: 20, transcription_enabled: false });
 }
 
 describe("ProjectList", () => {

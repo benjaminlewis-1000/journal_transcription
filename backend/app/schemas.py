@@ -64,6 +64,7 @@ class NotebookLayoutUpdate(BaseModel):
 class SplitFix(BaseModel):
     scan_id: str
     split_x: int
+    split_x_bottom: int | None = None
 
 
 class RotationFix(BaseModel):

@@ -85,7 +85,7 @@ function FlagPopover({
 
 export default function TranscriptionReview() {
   const { projectId } = useParams();
-  const [queue, setQueue] = useState<{ page_id: string; open_flags: number }[]>([]);
+  const [queue, setQueue] = useState<{ page_id: string; open_flags: number; model: string | null }[]>([]);
   const [current, setCurrent] = useState<ReviewPage | null>(null);
   const [lines, setLines] = useState<ReviewLine[]>([]);
   const [flags, setFlags] = useState<ReviewFlag[]>([]);
@@ -166,6 +166,7 @@ export default function TranscriptionReview() {
               <NavLink
                 key={item.page_id}
                 label={item.page_id.slice(0, 8)}
+                description={item.model ?? undefined}
                 rightSection={
                   <Badge size="sm" color="yellow" variant="light">
                     {item.open_flags}
@@ -180,7 +181,14 @@ export default function TranscriptionReview() {
       </Stack>
 
       {current && (
-        <Group align="flex-start" gap="xl" flex={1} wrap="nowrap">
+        <Stack flex={1} gap="xs">
+          {current.model && (
+            <Badge size="sm" variant="light" color="gray" style={{ alignSelf: "flex-start" }}>
+              Transcribed with {current.model}
+              {current.engine ? ` (${current.engine})` : ""}
+            </Badge>
+          )}
+          <Group align="flex-start" gap="xl" wrap="nowrap">
           <Box pos="relative" style={{ flex: "0 0 45%" }}>
             <img
               ref={imgRef}
@@ -275,7 +283,8 @@ export default function TranscriptionReview() {
               );
             })}
           </Box>
-        </Group>
+          </Group>
+        </Stack>
       )}
 
       {current && (

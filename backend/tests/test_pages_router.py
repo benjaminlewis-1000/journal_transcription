@@ -53,6 +53,8 @@ def test_get_page_returns_lines_and_flags(client, db_session, tmp_path):
     assert body["lines"] == [{"n": 1, "text": "Hello world", "new_paragraph": True, "y": None}]
     assert body["flags"][0]["text"] == "Hello"
     assert body["flags"][0]["kind"] == "uncertain"
+    assert body["model"] == "claude-sonnet-5-5"
+    assert body["engine"] == "cli"
 
 
 def test_update_text_assembles_lines_into_paragraphs_and_marks_reviewed(client, db_session, tmp_path):

@@ -16,7 +16,7 @@ def _patch_engine(monkeypatch, tmp_path):
     monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
 
 
-def _make_project_with_ready_pages(client, headers, tmp_path, db_session, count, notebook_label="nb"):
+def _make_project_with_ready_pages(client, headers, tmp_path, db_session, count, notebook_label="nb", human_reviewed=True):
     project_id = client.post(
         "/projects",
         json={"name": "Mission", "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
@@ -28,7 +28,7 @@ def _make_project_with_ready_pages(client, headers, tmp_path, db_session, count,
     for i in range(count):
         img_path = tmp_path / f"p{i}.jpg"
         img_path.write_bytes(b"fake-jpeg-bytes")
-        scan = Scan(notebook_id=notebook.id, filename=f"p{i}.jpg", source_ref=str(img_path), file_hash=f"h{i}")
+        scan = Scan(notebook_id=notebook.id, filename=f"p{i}.jpg", source_ref=str(img_path), file_hash=f"h{i}", human_reviewed=human_reviewed)
         db_session.add(scan)
         db_session.flush()
         db_session.add(Page(scan_id=scan.id, notebook_id=notebook.id, seq=i, side="single", image_path=str(img_path), status="ready"))
@@ -103,7 +103,29 @@ def test_ready_count_reports_before_a_submit_is_attempted(client, db_session, tm
     resp = client.get(f"/projects/{project_id}/batches/ready-count", headers=headers)
     assert resp.status_code == 200
     body = resp.json()
-    assert body == {"ready": 5, "min_pages": 20, "transcription_enabled": False}
+    assert body == {"ready": 5, "reviewed_ready": 5, "min_pages": 20, "transcription_enabled": False}
+
+
+def test_ready_count_distinguishes_ready_from_reviewed(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=5, human_reviewed=False)
+
+    resp = client.get(f"/projects/{project_id}/batches/ready-count", headers=headers)
+    body = resp.json()
+    assert body["ready"] == 5
+    assert body["reviewed_ready"] == 0
+
+
+def test_submit_does_not_touch_pages_whose_scan_is_unreviewed_even_when_forced(client, db_session, tmp_path, monkeypatch):
+    _patch_engine(monkeypatch, tmp_path)
+    headers = auth_headers("root", "journal-admins")
+    _enable_transcription(client, headers)
+    project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=3, human_reviewed=False)
+
+    resp = client.post(f"/projects/{project_id}/batches/submit?force=true", headers=headers)
+    assert resp.status_code == 200
+    assert db_session.query(Page).filter_by(status="submitted").count() == 0
+    assert db_session.query(Page).filter_by(status="ready").count() == 3
 
 
 def test_a_page_waiting_past_24h_submits_even_below_the_threshold(client, db_session, tmp_path, monkeypatch):

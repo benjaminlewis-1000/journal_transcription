@@ -121,8 +121,31 @@ class Scan(Base):
     # next time the scan happens to get re-scored.
     is_spread_override: Mapped[bool | None] = mapped_column(Boolean, nullable=True)
     split_x: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # The spine's x at the bottom of the (rotated) image -- split_x is its
+    # x at the top. None means "same as split_x," i.e. a straight vertical
+    # line: the common case, and what every auto-detected score produces
+    # (detect_split has no notion of tilt). Only diverges from split_x
+    # after a human drags the bottom handle in the split-review UI to
+    # correct a photo that wasn't trued up. Every fresh auto-rescore
+    # (fix_rotation, fix_layout's spread branch, score_pending_scans)
+    # resets this back to None along with split_x -- a stale diagonal
+    # correction from before a rotation fix would otherwise silently
+    # apply to the new, differently-oriented image.
+    split_x_bottom: Mapped[int | None] = mapped_column(Integer, nullable=True)
     split_score: Mapped[float | None] = mapped_column(Float, nullable=True)
     split_status: Mapped[str] = mapped_column(String, default="pending")  # pending|auto|reviewed
+    # A human has explicitly looked at this scan (rotation, spread/single
+    # classification, split line if applicable) and approved it -- the
+    # hard, non-bypassable gate for real-money transcription submission
+    # (see submit_ready_pages). Distinct from split_status: that's about
+    # the spine-detection algorithm specifically and can legitimately be
+    # "auto" forever for a non-spread scan; this is "did a person ever
+    # actually look at this one," which single-page scans never got
+    # before (_create_single_page ran with zero human involvement) and
+    # which transcription_enabled alone cannot substitute for -- that
+    # flag gates whether the API is used *at all*, not which specific
+    # pages within a project are trustworthy enough to spend it on.
+    human_reviewed: Mapped[bool] = mapped_column(Boolean, default=False)
     # A hash of split.py's source at the time this scan was last
     # scored (see SPLIT_ALGORITHM_VERSION) -- lets score_pending_scans
     # notice the algorithm itself changed and re-score automatically,

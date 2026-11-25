@@ -109,7 +109,16 @@ def submit(project: str, notebook: str = None, engine: str = "batch", model: str
                 typer.echo(f"Submitted {result['pages']} pages across {len(result['batches'])} batch(es)")
             return
 
-        query = db.query(Page).filter(Page.notebook.has(project_id=project_row.id), Page.status == "ready")
+        # Same human_reviewed gate as submit_ready_pages's batch path --
+        # the CLI engine still spends real (Pro-plan) compute on
+        # whatever it's given, so an unreviewed scan is no safer here.
+        from app.models import Scan
+
+        query = (
+            db.query(Page)
+            .join(Scan, Page.scan_id == Scan.id)
+            .filter(Page.notebook.has(project_id=project_row.id), Page.status == "ready", Scan.human_reviewed.is_(True))
+        )
         if notebook_row:
             query = query.filter(Page.notebook_id == notebook_row.id)
         pages = query.all()

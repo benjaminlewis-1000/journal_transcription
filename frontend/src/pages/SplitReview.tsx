@@ -1,5 +1,6 @@
-import { Button, Card, Kbd, Modal, SimpleGrid, Stack, Text, Title } from "@mantine/core";
-import { useCallback, useEffect, useState } from "react";
+import { Button, Card, Group, Kbd, Modal, SimpleGrid, Stack, Text, Title } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, SplitQueueItem } from "../api/client";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
@@ -11,6 +12,11 @@ function scoreColor(score: number | null): string {
   return "red";
 }
 
+/** Plain, non-interactive preview used by the grid cards -- always a
+ * straight line at split_x, ignoring any diagonal tilt. A 160px thumbnail
+ * is too small to usefully show or edit a tilt; that only happens in the
+ * expanded SpineEditor below.
+ */
 function ScanImage({ projectId, item, height }: { projectId: string; item: SplitQueueItem; height: number | string }) {
   return (
     <div style={{ position: "relative", background: "#eee", height }}>
@@ -35,6 +41,127 @@ function ScanImage({ projectId, item, height }: { projectId: string; item: Split
   );
 }
 
+const HANDLE_SIZE = 28; // touch-friendly; a mouse-sized 12px handle is hard to grab with a finger
+
+/** The expanded, editable spine line: a straight line from (topX, 0) to
+ * (bottomX, 1), with a drag handle at each end so a diagonal spine (an
+ * un-trued-up photo) can be corrected without touching the detection
+ * algorithm itself. A plain click anywhere else on the image snaps the
+ * whole line straight to that x -- the common "just tell it where the
+ * spine is" case.
+ */
+function SpineEditor({
+  projectId,
+  item,
+  onChange,
+}: {
+  projectId: string;
+  item: SplitQueueItem;
+  onChange: (splitX: number, splitXBottom: number) => void;
+}) {
+  const containerRef = useRef<HTMLDivElement>(null);
+  const [dragging, setDragging] = useState<"top" | "bottom" | null>(null);
+  const [liveTopX, setLiveTopX] = useState(item.split_x);
+  const [liveBottomX, setLiveBottomX] = useState(item.split_x_bottom ?? item.split_x);
+
+  useEffect(() => {
+    setLiveTopX(item.split_x);
+    setLiveBottomX(item.split_x_bottom ?? item.split_x);
+  }, [item.scan_id, item.split_x, item.split_x_bottom]);
+
+  const fractionFromClientX = (clientX: number): number => {
+    const rect = containerRef.current?.getBoundingClientRect();
+    if (!rect || rect.width === 0) return 0;
+    return Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
+  };
+
+  useEffect(() => {
+    if (!dragging || item.width === null) return;
+    const move = (e: PointerEvent) => {
+      const x = Math.round(fractionFromClientX(e.clientX) * item.width!);
+      if (dragging === "top") setLiveTopX(x);
+      else setLiveBottomX(x);
+    };
+    const up = (e: PointerEvent) => {
+      const x = Math.round(fractionFromClientX(e.clientX) * item.width!);
+      setDragging(null);
+      if (dragging === "top") onChange(x, liveBottomX ?? x);
+      else onChange(liveTopX ?? x, x);
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    return () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dragging]);
+
+  const handleContainerClick = (e: React.MouseEvent) => {
+    if (dragging || item.width === null) return;
+    const x = Math.round(fractionFromClientX(e.clientX) * item.width);
+    setLiveTopX(x);
+    setLiveBottomX(x);
+    onChange(x, x);
+  };
+
+  if (item.width === null || liveTopX === null) return null;
+  const topPct = (liveTopX / item.width) * 100;
+  const bottomPct = ((liveBottomX ?? liveTopX) / item.width) * 100;
+  const color = scoreColor(item.score);
+
+  return (
+    <div
+      ref={containerRef}
+      onClick={handleContainerClick}
+      style={{ position: "relative", background: "#eee", cursor: "crosshair", touchAction: dragging ? "none" : undefined }}
+    >
+      <img
+        src={`/api/projects/${projectId}/scans/${item.scan_id}/thumbnail`}
+        alt={item.filename}
+        draggable={false}
+        style={{ width: "100%", height: "auto", display: "block" }}
+      />
+      <svg style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }} preserveAspectRatio="none">
+        <line
+          x1={`${topPct}%`}
+          y1="0%"
+          x2={`${bottomPct}%`}
+          y2="100%"
+          stroke={`var(--mantine-color-${color}-6)`}
+          strokeWidth={3}
+          vectorEffect="non-scaling-stroke"
+        />
+      </svg>
+      {(["top", "bottom"] as const).map((end) => (
+        <div
+          key={end}
+          onPointerDown={(e) => {
+            e.stopPropagation();
+            e.currentTarget.setPointerCapture(e.pointerId);
+            setDragging(end);
+          }}
+          style={{
+            position: "absolute",
+            left: `${end === "top" ? topPct : bottomPct}%`,
+            top: end === "top" ? 0 : "100%",
+            width: HANDLE_SIZE,
+            height: HANDLE_SIZE,
+            marginLeft: -HANDLE_SIZE / 2,
+            marginTop: -HANDLE_SIZE / 2,
+            borderRadius: "50%",
+            background: `var(--mantine-color-${color}-6)`,
+            border: "2px solid white",
+            boxShadow: "0 1px 3px rgba(0,0,0,0.4)",
+            cursor: "grab",
+            touchAction: "none",
+          }}
+        />
+      ))}
+    </div>
+  );
+}
+
 const HOTKEY_HINT = (
   <Text size="sm" c="dimmed">
     Shortcuts: <Kbd>A</Kbd> approve selected, <Kbd>↑</Kbd>/<Kbd>↓</Kbd> move, <Kbd>←</Kbd>/<Kbd>→</Kbd> nudge the split
@@ -47,6 +174,7 @@ export default function SplitReview() {
   const [items, setItems] = useState<SplitQueueItem[]>([]);
   const [selected, setSelected] = useState(0);
   const [expanded, setExpanded] = useState(false);
+  const isMobile = useMediaQuery("(max-width: 48em)");
   useActivityHeartbeat(projectId ?? null);
 
   const reload = useCallback(() => {
@@ -54,27 +182,67 @@ export default function SplitReview() {
     api.splitQueue(projectId, notebookId).then(setItems);
   }, [projectId, notebookId]);
 
+  // Keeps the modal pinned to the same scan across a reload (rotation
+  // changes the scan's score/position in the sorted queue) instead of
+  // silently showing whatever ends up at the old numeric index.
+  const reloadKeepingSelection = useCallback((scanId: string) => {
+    if (!projectId || !notebookId) return;
+    api.splitQueue(projectId, notebookId).then((fresh) => {
+      setItems(fresh);
+      const idx = fresh.findIndex((it) => it.scan_id === scanId);
+      if (idx === -1) setExpanded(false);
+      else setSelected(idx);
+    });
+  }, [projectId, notebookId]);
+
   useEffect(reload, [reload]);
 
   const nudge = (delta: number) => {
     const item = items[selected];
     if (!item || item.split_x === null || !projectId) return;
-    const newX = item.split_x + delta;
-    api.fixSplit(projectId, item.scan_id, newX).then(() => {
-      setItems((prev) => prev.map((it, i) => (i === selected ? { ...it, split_x: newX } : it)));
+    const newTop = item.split_x + delta;
+    const newBottom = (item.split_x_bottom ?? item.split_x) + delta;
+    api.fixSplit(projectId, item.scan_id, newTop, newBottom).then(() => {
+      setItems((prev) => prev.map((it, i) => (i === selected ? { ...it, split_x: newTop, split_x_bottom: newBottom } : it)));
     });
+  };
+
+  const setSpine = (splitX: number, splitXBottom: number) => {
+    const item = items[selected];
+    if (!item || !projectId) return;
+    const normalizedBottom = splitXBottom === splitX ? null : splitXBottom;
+    api.fixSplit(projectId, item.scan_id, splitX, normalizedBottom).then(() => {
+      setItems((prev) => prev.map((it, i) => (i === selected ? { ...it, split_x: splitX, split_x_bottom: normalizedBottom } : it)));
+    });
+  };
+
+  const rotate = (delta: number) => {
+    const item = items[selected];
+    if (!item || !projectId) return;
+    const newRotation = (item.rotation + delta + 360) % 360;
+    api.fixRotation(projectId, item.scan_id, newRotation).then(() => reloadKeepingSelection(item.scan_id));
   };
 
   const approveSelectedRow = () => {
     const item = items[selected];
     if (!item || !projectId) return;
-    api.approveSplit(projectId, item.scan_id).then(reload);
+    const approve = item.kind === "single" ? api.approveSingle(projectId, item.scan_id) : api.approveSplit(projectId, item.scan_id);
+    approve.then(reload);
   };
 
   const markNotASpread = () => {
     const item = items[selected];
     if (!item || !projectId) return;
     api.fixLayout(projectId, item.scan_id, false).then(() => {
+      setExpanded(false);
+      reload();
+    });
+  };
+
+  const markIsASpread = () => {
+    const item = items[selected];
+    if (!item || !projectId) return;
+    api.fixLayout(projectId, item.scan_id, true).then(() => {
       setExpanded(false);
       reload();
     });
@@ -107,16 +275,19 @@ export default function SplitReview() {
     <Stack gap="md">
       <Title order={2}>Split review</Title>
       <Text size="sm" c="dimmed">
-        Sorted worst score first. Double-click a page to inspect it larger.
+        Sorted worst score first. {isMobile ? "Tap" : "Double-click"} a page to inspect it larger.
       </Text>
-      {HOTKEY_HINT}
+      {!isMobile && HOTKEY_HINT}
       <SimpleGrid cols={{ base: 2, sm: 3, md: 4, lg: 5 }} spacing="md">
         {items.map((item, i) => (
           <Card
             key={item.scan_id}
             withBorder
             padding="xs"
-            onClick={() => setSelected(i)}
+            onClick={() => {
+              setSelected(i);
+              if (isMobile) setExpanded(true);
+            }}
             onDoubleClick={() => {
               setSelected(i);
               setExpanded(true);
@@ -131,22 +302,50 @@ export default function SplitReview() {
               <ScanImage projectId={projectId} item={item} height={160} />
             </Card.Section>
             <Text size="xs" c="dimmed" mt={4} truncate>
-              {item.filename} · score {item.score?.toFixed(2) ?? "–"}
+              {item.filename} · {item.kind} · score {item.score?.toFixed(2) ?? "–"}
             </Text>
           </Card>
         ))}
       </SimpleGrid>
 
-      <Modal opened={expanded} onClose={() => setExpanded(false)} size="xl" title={selectedItem?.filename}>
+      <Modal
+        opened={expanded}
+        onClose={() => setExpanded(false)}
+        size="xl"
+        fullScreen={isMobile}
+        title={selectedItem?.filename}
+      >
         <Stack gap="sm">
-          {HOTKEY_HINT}
-          {selectedItem && <ScanImage projectId={projectId} item={selectedItem} height={700} />}
+          {!isMobile && HOTKEY_HINT}
+          {selectedItem?.kind === "spread" && selectedItem.split_x !== null ? (
+            <SpineEditor projectId={projectId} item={selectedItem} onChange={setSpine} />
+          ) : (
+            selectedItem && <ScanImage projectId={projectId} item={selectedItem} height={isMobile ? 420 : 700} />
+          )}
           <Text size="xs" c="dimmed">
-            Score {selectedItem?.score?.toFixed(2) ?? "–"}
+            {selectedItem?.kind} · score {selectedItem?.score?.toFixed(2) ?? "–"}
+            {selectedItem?.kind === "spread" ? " · drag the top/bottom handles for a tilted spine, or tap elsewhere to snap it straight" : ""}
           </Text>
-          <Button variant="default" size="xs" onClick={markNotASpread} style={{ alignSelf: "flex-start" }}>
-            This isn't actually a spread
-          </Button>
+          <Group gap="xs" wrap="wrap">
+            <Button size="xs" onClick={approveSelectedRow}>
+              Approve (A)
+            </Button>
+            <Button variant="default" size="xs" onClick={() => rotate(-90)}>
+              ⟲ Rotate
+            </Button>
+            <Button variant="default" size="xs" onClick={() => rotate(90)}>
+              ⟳ Rotate
+            </Button>
+            {selectedItem?.kind === "spread" ? (
+              <Button variant="default" size="xs" onClick={markNotASpread}>
+                This isn't actually a spread
+              </Button>
+            ) : (
+              <Button variant="default" size="xs" onClick={markIsASpread}>
+                Actually this is a spread
+              </Button>
+            )}
+          </Group>
         </Stack>
       </Modal>
     </Stack>

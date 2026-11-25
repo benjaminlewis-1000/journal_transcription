@@ -48,6 +48,45 @@ def test_split_image_trims_the_gutter_off_each_half():
     assert left.size[1] == right.size[1] == 700
 
 
+def test_split_image_with_straight_split_x_bottom_matches_vertical_cut():
+    image = _spread_with_dark_spine(width=1000, height=700, spine_x=500)
+    left_a, right_a = split_image(image, split_x=500, trim=20)
+    left_b, right_b = split_image(image, split_x=500, split_x_bottom=500, trim=20)
+    assert np.array_equal(np.asarray(left_a), np.asarray(left_b))
+    assert np.array_equal(np.asarray(right_a), np.asarray(right_b))
+
+
+def test_split_image_diagonal_keeps_outer_edges_aligned_and_pads_gutter_side():
+    image = _spread_with_dark_spine(width=1000, height=700, spine_x=500)
+    left, right = split_image(image, split_x=400, split_x_bottom=600, trim=20)
+
+    # Outer edges: left half is as wide as the furthest (bottom) spine
+    # position allows, right half as wide as the furthest (top) position.
+    assert left.size == (580, 700)  # max(400, 600) - 20
+    assert right.size == (580, 700)  # 1000 - (min(400, 600) + 20)
+    assert left.size[1] == right.size[1] == 700
+
+    left_arr = np.asarray(left)
+    right_arr = np.asarray(right)
+    from app.services.split import SPINE_FILL_COLOR
+
+    # Top row: real spine is at x=400, well left of this half's max width
+    # (580) -- the gutter-side margin beyond the real top-row edge must be
+    # padding, not sampled image content.
+    assert tuple(left_arr[0, 579]) == SPINE_FILL_COLOR
+    # Bottom row: real spine is at x=600, i.e. right at this half's edge --
+    # no padding needed there.
+    assert tuple(left_arr[699, 579]) != SPINE_FILL_COLOR
+
+    # Right half: canvas starts at x=min(400,600)+20=420. At the top row
+    # the real spine is at x=400, so content already starts right at this
+    # canvas's local x=0 -- no padding. At the bottom row the spine is at
+    # x=600, so everything from local x=0 up to (600-420)=180 is outside
+    # the real page and must be padding.
+    assert tuple(right_arr[0, 0]) != SPINE_FILL_COLOR
+    assert tuple(right_arr[699, 0]) == SPINE_FILL_COLOR
+
+
 def _spread_on_black_background(width=1200, height=800, border=150, spine_x=600, spine_width=20) -> Image.Image:
     """Simulates a phone photo of an open notebook sitting on a dark
     surface, with a black border framing the actual page content --

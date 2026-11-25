@@ -182,14 +182,60 @@ def score_split(image: Image.Image, rotation: int = 0) -> SplitResult:
     return SplitResult(split_x=split_x, score=round(score, 4), is_spread_candidate=is_spread_candidate, width=full_width)
 
 
-def split_image(image: Image.Image, split_x: int, rotation: int = 0, trim: int | None = None) -> tuple[Image.Image, Image.Image]:
+SPINE_FILL_COLOR = (255, 255, 255)  # padding color for the gutter-side margin a diagonal cut leaves exposed
+
+
+def split_image(
+    image: Image.Image,
+    split_x: int,
+    split_x_bottom: int | None = None,
+    rotation: int = 0,
+    trim: int | None = None,
+) -> tuple[Image.Image, Image.Image]:
     """Cuts at split_x and trims the spiral binding off each half.
     `rotation` must match whatever score_split() was called with --
     split_x is only meaningful in that same, already-rotated frame.
+
+    `split_x_bottom` (defaults to split_x -- a straight vertical cut, the
+    common case) lets the spine be a straight line tilted between the top
+    and bottom of the image, for a photo that wasn't trued up. Each half
+    still comes out as a plain rectangle: the true outer page edge (left
+    edge of the left half, right edge of the right half) stays aligned
+    exactly as a vertical cut would leave it, and the gutter-side edge --
+    the only one that actually varies row to row with the tilt -- is
+    padded with SPINE_FILL_COLOR wherever a given row has less real page
+    content than the row where the spine sits furthest from that edge.
     """
     image = apply_rotation(image, rotation)
     trim = trim if trim is not None else GUTTER_STRIP_WIDTH // 2
     width, height = image.size
-    left = image.crop((0, 0, max(0, split_x - trim), height))
-    right = image.crop((min(width, split_x + trim), 0, width, height))
-    return left, right
+    if split_x_bottom is None or split_x_bottom == split_x:
+        left = image.crop((0, 0, max(0, split_x - trim), height))
+        right = image.crop((min(width, split_x + trim), 0, width, height))
+        return left, right
+
+    arr = np.asarray(image.convert("RGB"))
+    rows = np.arange(height)
+    # Per-row spine x, linearly interpolated between the top and bottom
+    # endpoints -- a straight tilted line, not a curve.
+    local_x = split_x + (split_x_bottom - split_x) * rows / max(height - 1, 1)
+    local_edge_left = np.clip(local_x - trim, 0, width).astype(int)  # per-row right boundary of real content on the left half
+    local_edge_right = np.clip(local_x + trim, 0, width).astype(int)  # per-row left boundary of real content on the right half
+
+    max_x = max(split_x, split_x_bottom)
+    min_x = min(split_x, split_x_bottom)
+
+    left_width = max(0, max_x - trim)
+    left_canvas = np.full((height, left_width, 3), SPINE_FILL_COLOR, dtype=np.uint8)
+    col_idx = np.arange(left_width)
+    left_mask = col_idx[None, :] < local_edge_left[:, None]
+    left_canvas[left_mask] = arr[:, :left_width][left_mask]
+
+    right_offset = min(width, min_x + trim)
+    right_width = max(0, width - right_offset)
+    right_canvas = np.full((height, right_width, 3), SPINE_FILL_COLOR, dtype=np.uint8)
+    col_idx = np.arange(right_offset, width)
+    right_mask = col_idx[None, :] >= local_edge_right[:, None]
+    right_canvas[right_mask] = arr[:, right_offset:][right_mask]
+
+    return Image.fromarray(left_canvas), Image.fromarray(right_canvas)

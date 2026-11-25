@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Batch, Page, Project, Run
+from app.models import Batch, Page, Project, Run, Scan
 from app.services.transcribe import (
     BatchEngine,
     PageInput,
@@ -42,12 +42,23 @@ def submit_ready_pages(
     `batch_min_pages` ready pages, or the oldest ready page has been
     waiting more than MAX_HOLD_HOURS. Otherwise holds (returns without
     submitting) and says so in the response.
+
+    A `ready` page whose scan hasn't been human_reviewed is never
+    included here, `force` included -- transcription_enabled gates
+    whether the API is used at all, not which specific pages are
+    trustworthy enough to spend it on; those are two different
+    questions and only a human reviewing the actual scan answers the
+    second one. See Scan.human_reviewed.
     """
     settings = get_settings(project.credential_owner_id)
     require_transcription_enabled(project.credential_owner_id)
     model = model or settings.journal_default_model
 
-    query = db.query(Page).filter(Page.notebook.has(project_id=project.id), Page.status == "ready")
+    query = (
+        db.query(Page)
+        .join(Scan, Page.scan_id == Scan.id)
+        .filter(Page.notebook.has(project_id=project.id), Page.status == "ready", Scan.human_reviewed.is_(True))
+    )
     if notebook_id:
         query = query.filter(Page.notebook_id == notebook_id)
     pages = query.order_by(Page.created_at.asc()).all()
