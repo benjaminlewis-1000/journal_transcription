@@ -13,7 +13,15 @@ services:
     # asyncio event loop, so more worker *processes* (for real
     # parallelism across CPU cores, e.g. during image rotation/JPEG
     # encoding) is the right lever here, not threads-per-worker.
-    command: gunicorn app.main:app -k uvicorn.workers.UvicornWorker --workers 4 -b 0.0.0.0:8000 --access-logfile - --error-logfile -
+    # --reload watches the bind-mounted app/ and cli/ below and restarts
+    # the worker processes on change -- without it, editing a .py file on
+    # the host does nothing until someone remembers to `docker compose up
+    # -d --build api` (this bit the split-review spine/rotation feature:
+    # built, committed, tests passing, but the running process was still
+    # 14 hours stale and silently ignored every new field/endpoint). Still
+    # doesn't apply a migration -- `docker compose exec api alembic
+    # upgrade head` is still a separate manual step after adding one.
+    command: gunicorn app.main:app -k uvicorn.workers.UvicornWorker --workers 4 -b 0.0.0.0:8000 --reload --access-logfile - --error-logfile -
     env_file: .env
     volumes:
       - ./backend/app:/app/app
@@ -32,7 +40,11 @@ services:
   worker:
     container_name: journal_worker
     build: ./backend
-    command: python -m app.worker.worker
+    # watchfiles (already pulled in by uvicorn[standard]) restarts the
+    # worker loop on a code change under app/ or cli/, same reasoning as
+    # the api service's --reload above -- this process has no request
+    # cycle to naturally pick up new code otherwise.
+    command: watchfiles "python -m app.worker.worker" app cli
     env_file: .env
     volumes:
       - ./backend/app:/app/app
@@ -41,6 +53,24 @@ services:
       - ./secrets:/secrets:ro
     depends_on:
       - api
+    restart: unless-stopped
+
+  # Owns the `claude` CLI binary (Node-based) and its pty-driven auth
+  # flow -- kept out of the api/worker images so those don't need Node.js
+  # just for this, and so rebuilding the Python app (frequent) never
+  # disturbs an in-progress interactive auth session. Internal only: no
+  # host port, not on traefik_proxy -- only api/worker reach it, over the
+  # default network, at http://claude_cli:8001. See claude_cli/app.py.
+  claude_cli:
+    container_name: journal_claude_cli
+    build: ./claude_cli
+    volumes:
+      - data:/data:ro
+      # Per-admin claude_credentials.json files (uploaded via Settings,
+      # same pattern as the Google credential upload) -- read-only here,
+      # read-write on the api container where the upload endpoint writes
+      # them.
+      - ./secrets:/secrets:ro
     restart: unless-stopped
 
   # Built as a static production bundle served by its own nginx, which also

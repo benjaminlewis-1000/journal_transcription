@@ -70,7 +70,33 @@ def split(project: str, notebook: str):
 
 
 @app.command()
-def submit(project: str, notebook: str = None, engine: str = "batch", model: str = None, force: bool = False):
+def submit(
+    project: str,
+    notebook: str = None,
+    engine: str = "batch",
+    model: str = None,
+    # Explicit typer.Option, not a bare `= False` -- click 8.1.x's parameter
+    # validation throws "Secondary flag is not valid for non-boolean flag"
+    # when a bare-bool param is followed by another param declared with an
+    # explicit custom flag name (--scan, --ignore-enabled-gate below).
+    force: bool = typer.Option(False, "--force", help="Submit below the batch_min_pages holding threshold anyway."),
+    scan: list[str] = typer.Option(
+        None,
+        "--scan",
+        help="Limit to specific scan id(s) (repeatable). Only valid with --engine cli.",
+    ),
+    ignore_enabled_gate: bool = typer.Option(
+        False,
+        "--ignore-enabled-gate",
+        help=(
+            "Skip the transcription_enabled check for this one explicit, human-typed "
+            "invocation. Only valid with --engine cli -- the batch engine and the "
+            "worker's auto-submit tick (app/worker/worker.py's run_batch_auto_submit, "
+            "which has no scan/notebook scoping and would otherwise sweep in every "
+            "ready+human_reviewed page the moment the gate opens) always stay gated."
+        ),
+    ),
+):
     from app.config import get_settings
     from app.models import Page, Run
     from app.services.batch_submit import submit_ready_pages
@@ -83,15 +109,23 @@ def submit(project: str, notebook: str = None, engine: str = "batch", model: str
     )
     from app.services.transcription_results import attach_transcription
 
+    if ignore_enabled_gate and engine != "cli":
+        typer.echo("--ignore-enabled-gate is only valid with --engine cli", err=True)
+        raise typer.Exit(1)
+    if scan and engine != "cli":
+        typer.echo("--scan is only valid with --engine cli", err=True)
+        raise typer.Exit(1)
+
     db = SessionLocal()
     try:
         project_row = _get_project(db, project)
         settings = get_settings(project_row.credential_owner_id)
-        try:
-            require_transcription_enabled(project_row.credential_owner_id)
-        except TranscriptionDisabledError as exc:
-            typer.echo(str(exc), err=True)
-            raise typer.Exit(1)
+        if not (engine == "cli" and ignore_enabled_gate):
+            try:
+                require_transcription_enabled(project_row.credential_owner_id)
+            except TranscriptionDisabledError as exc:
+                typer.echo(str(exc), err=True)
+                raise typer.Exit(1)
         model = model or settings.journal_default_model
 
         notebook_row = _get_notebook(db, project_row, notebook) if notebook else None
@@ -121,16 +155,29 @@ def submit(project: str, notebook: str = None, engine: str = "batch", model: str
         )
         if notebook_row:
             query = query.filter(Page.notebook_id == notebook_row.id)
+        if scan:
+            query = query.filter(Scan.id.in_(scan))
         pages = query.all()
         if not pages:
             typer.echo("No pages ready to submit")
             return
+        if scan:
+            missing = set(scan) - {p.scan_id for p in pages}
+            if missing:
+                typer.echo(
+                    f"Warning: no ready+human_reviewed page found for scan id(s): {', '.join(sorted(missing))}",
+                    err=True,
+                )
         if len(pages) < settings.batch_min_pages and not force:
             typer.echo(f"Only {len(pages)} page(s) ready, below the {settings.batch_min_pages}-page holding threshold -- pass --force to submit anyway")
             return
 
         if engine == "cli":
-            cli_engine = CliEngine()
+            try:
+                cli_engine = CliEngine(project_row.credential_owner_id)
+            except RuntimeError as exc:
+                typer.echo(str(exc), err=True)
+                raise typer.Exit(1)
             done = 0
             for page in pages:
                 try:
@@ -175,7 +222,7 @@ def collect(project: str):
 
 
 @app.command()
-def stitch(project: str, notebook: str, dry_run: bool = False):
+def stitch(project: str, notebook: str, dry_run: bool = typer.Option(False, "--dry-run")):
     from app.services.stitch import stitch_notebook
 
     db = SessionLocal()
@@ -189,7 +236,13 @@ def stitch(project: str, notebook: str, dry_run: bool = False):
 
 
 @app.command()
-def export(project: str, notebook: str = None, all: bool = False, format: str = "md", edition: str = "text"):
+def export(
+    project: str,
+    notebook: str = None,
+    all: bool = typer.Option(False, "--all"),
+    format: str = "md",
+    edition: str = "text",
+):
     from pathlib import Path
 
     from app.config import get_settings

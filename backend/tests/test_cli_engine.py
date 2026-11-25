@@ -3,36 +3,61 @@
 envelope ({"result": "...", "usage": {...}, ...}), and that "result"
 string is itself typically ```json-fenced. Confirmed empirically
 against real `claude -p` calls before this test was added.
+
+CliEngine calls the claude_cli service over HTTP (see
+app/services/transcribe.py's docstring for why `claude` can never run
+as a local subprocess from this image) -- these tests mock httpx.post,
+not subprocess. The credential itself is a per-admin uploaded
+~/.claude/.credentials.json file (see claude_cli/app.py's docstring for
+why this replaced an automated OAuth flow); CliEngine only checks that
+file's presence, never its contents.
 """
 import json
 from types import SimpleNamespace
 
+import pytest
+
+from app.config import Settings
 from app.services.transcribe import CliEngine, PageInput, UsageLimitError
 
 
-def _fake_proc(stdout="", stderr="", returncode=0):
-    return SimpleNamespace(stdout=stdout, stderr=stderr, returncode=returncode)
+def _fake_resp(stdout="", stderr="", returncode=0):
+    body = {"stdout": stdout, "stderr": stderr, "returncode": returncode}
+    return SimpleNamespace(json=lambda: body, raise_for_status=lambda: None)
 
 
-def test_transcribe_one_unwraps_cli_envelope_and_json_fence(monkeypatch):
+def _engine(monkeypatch, tmp_path):
+    cred_file = tmp_path / "claude_credentials.json"
+    cred_file.write_text('{"claudeAiOauth": {}}')
+    fake_settings = lambda user_id=None: Settings(claude_credentials_file=str(cred_file))  # noqa: E731
+    monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
+    return CliEngine()
+
+
+def test_engine_requires_an_uploaded_credential(monkeypatch, tmp_path):
+    missing = tmp_path / "nope.json"
+    fake_settings = lambda user_id=None: Settings(claude_credentials_file=str(missing))  # noqa: E731
+    monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
+    with pytest.raises(RuntimeError):
+        CliEngine()
+
+
+def test_transcribe_one_unwraps_cli_envelope_and_json_fence(monkeypatch, tmp_path):
     envelope = json.dumps({"result": '```json\n{"lines": [{"n": 1, "text": "hello"}]}\n```'})
-    monkeypatch.setattr("app.services.transcribe.subprocess.run", lambda *a, **k: _fake_proc(stdout=envelope))
+    engine = _engine(monkeypatch, tmp_path)
+    monkeypatch.setattr("app.services.transcribe.httpx.post", lambda *a, **k: _fake_resp(stdout=envelope))
 
-    engine = CliEngine()
     result = engine.transcribe_one(PageInput(page_id="p1", image_path="/x.jpg", languages=[]))
 
     assert result == {"lines": [{"n": 1, "text": "hello"}]}
 
 
-def test_transcribe_one_raises_usage_limit_error_on_limit_message(monkeypatch):
+def test_transcribe_one_raises_usage_limit_error_on_limit_message(monkeypatch, tmp_path):
+    engine = _engine(monkeypatch, tmp_path)
     monkeypatch.setattr(
-        "app.services.transcribe.subprocess.run",
-        lambda *a, **k: _fake_proc(stderr="You have hit your usage limit", returncode=1),
+        "app.services.transcribe.httpx.post",
+        lambda *a, **k: _fake_resp(stderr="You have hit your usage limit", returncode=1),
     )
 
-    engine = CliEngine()
-    try:
+    with pytest.raises(UsageLimitError):
         engine.transcribe_one(PageInput(page_id="p1", image_path="/x.jpg", languages=[]))
-        assert False, "expected UsageLimitError"
-    except UsageLimitError:
-        pass

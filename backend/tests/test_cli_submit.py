@@ -3,7 +3,18 @@ how it went unnoticed that this path only ever wrote the bare Run row
 and never PageText/Span, so a CLI-transcribed page never actually
 showed up properly in the review UI (see
 app/services/transcription_results.py).
+
+Also covers --scan (scope to explicit scan ids) and --ignore-enabled-gate
+(bypass transcription_enabled for one explicit, human-typed `--engine cli`
+invocation) -- added so a handful of manually-adjudicated scans could be
+run through `claude -p` without also sweeping in every other
+ready+human_reviewed page in the notebook, and without opening the
+transcription_enabled gate that the worker's auto-submit tick also
+watches (see run_batch_auto_submit in app/worker/worker.py).
 """
+import pytest
+import typer
+
 from app.config import Settings
 from app.models import Notebook, Page, PageText, Project, Scan, Span
 
@@ -49,7 +60,8 @@ def test_submit_cli_engine_writes_page_text_and_spans(db_session, tmp_path, monk
 
     project, page = _make_project_with_ready_page(db_session, tmp_path)
     monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
-    fake_settings = lambda user_id=None: Settings(transcription_enabled=True, batch_min_pages=1)  # noqa: E731
+    (tmp_path / "claude_creds.json").write_text("{}")
+    fake_settings = lambda user_id=None: Settings(transcription_enabled=True, batch_min_pages=1, claude_credentials_file=str(tmp_path / "claude_creds.json"))  # noqa: E731
     monkeypatch.setattr("app.config.get_settings", fake_settings)
     monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
     monkeypatch.setattr(
@@ -60,7 +72,15 @@ def test_submit_cli_engine_writes_page_text_and_spans(db_session, tmp_path, monk
         },
     )
 
-    cli.submit(project=project.id, notebook=None, engine="cli", model="claude-sonnet-5-5", force=False)
+    cli.submit(
+        project=project.id,
+        notebook=None,
+        engine="cli",
+        model="claude-sonnet-5-5",
+        force=False,
+        scan=None,
+        ignore_enabled_gate=False,
+    )
 
     db_session.refresh(page)
     assert page.status == "transcribed"
@@ -70,3 +90,108 @@ def test_submit_cli_engine_writes_page_text_and_spans(db_session, tmp_path, monk
     assert len(spans) == 1
     assert spans[0].text == "Dear"
     assert spans[0].alts == ["Deer"]
+
+
+def test_submit_cli_engine_scan_scoping_limits_to_named_scans(db_session, tmp_path, monkeypatch):
+    import cli
+
+    project, page1 = _make_project_with_ready_page(db_session, tmp_path)
+    notebook_id = page1.notebook_id
+    img_path2 = tmp_path / "p1.jpg"
+    img_path2.write_bytes(b"fake-jpeg-bytes-2")
+    scan2 = Scan(notebook_id=notebook_id, filename="p1.jpg", source_ref=str(img_path2), file_hash="h1", human_reviewed=True)
+    db_session.add(scan2)
+    db_session.flush()
+    page2 = Page(scan_id=scan2.id, notebook_id=notebook_id, seq=1, side="single", image_path=str(img_path2), status="ready")
+    db_session.add(page2)
+    db_session.commit()
+
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+    (tmp_path / "claude_creds.json").write_text("{}")
+    fake_settings = lambda user_id=None: Settings(transcription_enabled=True, batch_min_pages=1, claude_credentials_file=str(tmp_path / "claude_creds.json"))  # noqa: E731
+    monkeypatch.setattr("app.config.get_settings", fake_settings)
+    monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
+    monkeypatch.setattr(
+        "app.services.transcribe.CliEngine.transcribe_one",
+        lambda self, page_input, model=None: {"lines": [{"n": 1, "text": "x", "new_paragraph": True}], "uncertain": []},
+    )
+
+    cli.submit(
+        project=project.id,
+        notebook=None,
+        engine="cli",
+        model="claude-sonnet-5-5",
+        force=False,
+        scan=[page1.scan_id],
+        ignore_enabled_gate=False,
+    )
+
+    db_session.refresh(page1)
+    db_session.refresh(page2)
+    assert page1.status == "transcribed"
+    assert page2.status == "ready"  # untouched -- not in the --scan list
+
+
+def test_submit_cli_engine_ignore_enabled_gate_bypasses_disabled_transcription(db_session, tmp_path, monkeypatch):
+    import cli
+
+    project, page = _make_project_with_ready_page(db_session, tmp_path)
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+    # transcription_enabled=False -- would normally raise TranscriptionDisabledError.
+    (tmp_path / "claude_creds.json").write_text("{}")
+    fake_settings = lambda user_id=None: Settings(transcription_enabled=False, batch_min_pages=1, claude_credentials_file=str(tmp_path / "claude_creds.json"))  # noqa: E731
+    monkeypatch.setattr("app.config.get_settings", fake_settings)
+    monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
+    monkeypatch.setattr(
+        "app.services.transcribe.CliEngine.transcribe_one",
+        lambda self, page_input, model=None: {"lines": [{"n": 1, "text": "x", "new_paragraph": True}], "uncertain": []},
+    )
+
+    cli.submit(
+        project=project.id,
+        notebook=None,
+        engine="cli",
+        model="claude-sonnet-5-5",
+        force=False,
+        scan=None,
+        ignore_enabled_gate=True,
+    )
+
+    db_session.refresh(page)
+    assert page.status == "transcribed"
+
+
+def test_submit_ignore_enabled_gate_rejected_for_batch_engine(db_session, tmp_path, monkeypatch):
+    import cli
+
+    project, _page = _make_project_with_ready_page(db_session, tmp_path)
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+
+    with pytest.raises(typer.Exit):
+        cli.submit(
+            project=project.id,
+            notebook=None,
+            engine="batch",
+            model=None,
+            force=False,
+            scan=None,
+            ignore_enabled_gate=True,
+        )
+
+
+def test_submit_scan_option_rejected_for_batch_engine(db_session, tmp_path, monkeypatch):
+    import cli
+
+    project, page = _make_project_with_ready_page(db_session, tmp_path)
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+
+    with pytest.raises(typer.Exit):
+        cli.submit(
+            project=project.id,
+            notebook=None,
+            engine="batch",
+            model=None,
+            force=False,
+            scan=[page.scan_id],
+            ignore_enabled_gate=False,
+        )

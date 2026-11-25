@@ -191,10 +191,35 @@ same JSON shape (`TRANSCRIPTION_PROMPT`'s schema) so `app/services/
 flagging.py` and `stitch.py` don't need to know which engine produced a
 run. `BatchEngine` submits/polls/collects via the Anthropic Message Batches
 API; `split_into_batches` keeps each batch under the 256MB payload cap
-accounting for base64 overhead. `CliEngine` shells out to `claude -p` and
-raises `UsageLimitError` on a Pro-plan usage-limit error so the caller (CLI
+accounting for base64 overhead. `CliEngine` calls the separate `claude_cli`
+service (`claude_cli/app.py`, its own Dockerfile/container -- see
+docker-compose.yml) over HTTP rather than shelling out locally: `claude` is
+a Node CLI never installed in this (Python) image, and `/data` is a
+Docker-managed named volume with no host path the bare binary could run
+against anyway, so there was never a way to run it from inside `api`/
+`worker` directly. `claude_cli` also owns the pty-driven `/auth/start` +
+`/auth/complete` flow behind Settings' "Connect" button, and raises
+`UsageLimitError` on a Pro-plan usage-limit error so the caller (CLI
 `submit` command) can stop cleanly and resume later without reprocessing
 already-done pages.
+
+**`claude -p` engine's credential is an uploaded file, not an automated
+login** (as of 2026-11-25): both of the CLI's documented headless-auth
+mechanisms were tried first and are broken upstream -- `claude setup-token`
+issues a token that's then rejected with a 401 by every real inference
+call (a confirmed, open Anthropic GitHub issue), and `claude auth login
+--claudeai` fails at the token-exchange step itself with an opaque 400.
+What does work, confirmed live end-to-end: a normal interactive
+`claude login` on a real terminal (any machine) produces
+`~/.claude/.credentials.json`, which the admin uploads via Settings --
+same pattern as the Google credential upload, see
+`POST /admin/settings/claude-credential`. `claude_cli/app.py` stages each
+admin's uploaded file into its own `HOME` before running `claude -p`, and
+always passes `--add-dir /data` -- without it, `claude -p` silently
+declines to read page images outside directories it's been explicitly
+granted, with no error, just an apologetic refusal in `result` text.
+Don't resurrect the setup-token/auth-login automation without first
+confirming Anthropic has fixed one of those two paths.
 
 **Settings** (`app/config.py`, `GET`/`PUT /admin/settings`,
 `POST /admin/settings/google-credential`, frontend `SettingsPage.tsx`):

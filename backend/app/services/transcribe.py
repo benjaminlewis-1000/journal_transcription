@@ -13,12 +13,13 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import re
-import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
 import anthropic
+import httpx
 
 from app.config import get_settings
 
@@ -204,27 +205,53 @@ class BatchEngine:
 
 
 class CliEngine:
-    """Engine B: `claude -p` on a Pro plan. Runs one page per subprocess
-    call; the caller (worker/CLI) is responsible for chunking and for
-    stopping cleanly on a usage-limit error so the run can resume later at
-    the next unprocessed page.
+    """Engine B: `claude -p` on a Pro plan, via the claude_cli service.
+
+    `claude` is a Node CLI, never installed in this (Python) image, and
+    `/data` here is a Docker-managed named volume with no host path the
+    bare binary could run against anyway -- so this always has to cross a
+    network hop to the service that actually owns the binary and the
+    matching `/data` mount (see claude_cli/app.py and docker-compose.yml).
+    One subprocess call per page there; this class is a thin HTTP client
+    around it, otherwise unchanged from when it ran that subprocess
+    locally -- same envelope-unwrap, same UsageLimitError semantics.
     """
+
+    def __init__(self, owner_id: str | None = None):
+        """`owner_id` is the project's `credential_owner_id`, same meaning
+        as BatchEngine's -- whichever admin's uploaded claude_credentials_file
+        pays for this (in Pro/Max usage, not API spend). The file itself
+        never leaves the claude_cli service's /secrets mount; this class
+        only ever sends the owner_id, which that service maps to the
+        right credential on its own (see claude_cli/app.py's
+        _home_dir_for).
+        """
+        settings = get_settings(owner_id)
+        if not os.path.exists(settings.claude_credentials_file):
+            raise RuntimeError(
+                "No Claude Pro/Max credential uploaded for this admin -- upload one in "
+                "Settings before using the claude -p engine."
+            )
+        self._owner_id = owner_id
+        self._base_url = settings.claude_cli_base_url
 
     def transcribe_one(self, page: PageInput, model: str | None = None) -> dict:
         lang_note = f" Expected languages: {', '.join(page.languages)}." if page.languages else ""
         prompt = TRANSCRIPTION_PROMPT + lang_note
-        cmd = ["claude", "-p", prompt, "--output-format", "json"]
-        if model:
-            cmd += ["--model", model]
-        # The image is passed as a file reference in the prompt; `claude -p`
-        # reads local file paths mentioned in the prompt text.
-        cmd[2] = f"{prompt}\n\nImage file: {page.image_path}"
 
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
-        if proc.returncode != 0:
-            if "usage limit" in proc.stderr.lower() or "rate limit" in proc.stderr.lower():
-                raise UsageLimitError(proc.stderr)
-            raise RuntimeError(f"claude -p failed for {page.page_id}: {proc.stderr}")
+        resp = httpx.post(
+            f"{self._base_url}/transcribe",
+            json={"owner_id": self._owner_id, "prompt": prompt, "image_path": page.image_path, "model": model},
+            timeout=130,
+        )
+        resp.raise_for_status()
+        result = resp.json()
+
+        if result["returncode"] != 0:
+            stderr = result["stderr"]
+            if "usage limit" in stderr.lower() or "rate limit" in stderr.lower():
+                raise UsageLimitError(stderr)
+            raise RuntimeError(f"claude -p failed for {page.page_id}: {stderr}")
 
         # `--output-format json` wraps the actual response in a CLI
         # metadata envelope ({"result": "...", "usage": {...}, "total_cost_usd": ...,
@@ -237,7 +264,7 @@ class CliEngine:
         # which doesn't match TRANSCRIPTION_PROMPT's schema at all and
         # would have silently broken flagging/stitch for every CLI-
         # engine run.
-        envelope = json.loads(proc.stdout)
+        envelope = json.loads(result["stdout"])
         return _parse_transcription_json(envelope["result"])
 
 

@@ -5,6 +5,14 @@ alembic==1.13.3
 pydantic==2.9.2
 pydantic-settings==2.5.2
 typer==0.12.5
+# Unpinned click resolved to 8.5.1 on a rebuild, which changed
+# Parameter.make_metavar()'s signature (now takes ctx) and broke
+# typer 0.12.5's rich_utils/TyperOption code -- "TypeError:
+# TyperArgument.make_metavar() takes 1 positional argument but 2 were
+# given" on any cli command, not just --help (click calls get_usage
+# internally during normal arg parsing too). 8.1.x is the last line
+# typer 0.12.x was built against.
+click==8.1.7
 anthropic==1.17.0
 google-api-python-client==2.149.0
 google-auth==2.35.0

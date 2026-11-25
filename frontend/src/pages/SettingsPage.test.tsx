@@ -27,6 +27,7 @@ const BASE_SETTINGS = {
   google_oauth_token_present: false,
   anthropic_api_key_set: false,
   anthropic_api_key_last4: null,
+  claude_credentials_present: false,
   journal_default_engine: "batch" as const,
   journal_default_model: "claude-sonnet-5-5",
   google_vision_enabled: false,

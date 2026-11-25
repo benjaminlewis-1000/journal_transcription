@@ -1,4 +1,4 @@
-import { Button, Card, Group, Kbd, Modal, SimpleGrid, Stack, Text, Title } from "@mantine/core";
+import { Box, Button, Card, Group, Kbd, LoadingOverlay, Modal, SimpleGrid, Stack, Text, Title } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
@@ -21,7 +21,11 @@ function ScanImage({ projectId, item, height }: { projectId: string; item: Split
   return (
     <div style={{ position: "relative", background: "#eee", height }}>
       <img
-        src={`/api/projects/${projectId}/scans/${item.scan_id}/thumbnail`}
+        // ?r= busts the browser cache on rotation -- the thumbnail is
+        // rendered server-side per scan.rotation (see get_scan_image) at
+        // this same URL, so without this the browser (mobile Safari
+        // especially) just keeps showing the pre-rotation bytes.
+        src={`/api/projects/${projectId}/scans/${item.scan_id}/thumbnail?r=${item.rotation}`}
         alt={item.filename}
         style={{ width: "100%", height: "100%", objectFit: "contain" }}
       />
@@ -117,7 +121,7 @@ function SpineEditor({
       style={{ position: "relative", background: "#eee", cursor: "crosshair", touchAction: dragging ? "none" : undefined }}
     >
       <img
-        src={`/api/projects/${projectId}/scans/${item.scan_id}/thumbnail`}
+        src={`/api/projects/${projectId}/scans/${item.scan_id}/thumbnail?r=${item.rotation}`}
         alt={item.filename}
         draggable={false}
         style={{ width: "100%", height: "auto", display: "block" }}
@@ -174,6 +178,7 @@ export default function SplitReview() {
   const [items, setItems] = useState<SplitQueueItem[]>([]);
   const [selected, setSelected] = useState(0);
   const [expanded, setExpanded] = useState(false);
+  const [rotating, setRotating] = useState(false);
   const isMobile = useMediaQuery("(max-width: 48em)");
   useActivityHeartbeat(projectId ?? null);
 
@@ -218,9 +223,13 @@ export default function SplitReview() {
 
   const rotate = (delta: number) => {
     const item = items[selected];
-    if (!item || !projectId) return;
+    if (!item || !projectId || rotating) return;
     const newRotation = (item.rotation + delta + 360) % 360;
-    api.fixRotation(projectId, item.scan_id, newRotation).then(() => reloadKeepingSelection(item.scan_id));
+    setRotating(true);
+    api
+      .fixRotation(projectId, item.scan_id, newRotation)
+      .then(() => reloadKeepingSelection(item.scan_id))
+      .finally(() => setRotating(false));
   };
 
   const approveSelectedRow = () => {
@@ -317,11 +326,14 @@ export default function SplitReview() {
       >
         <Stack gap="sm">
           {!isMobile && HOTKEY_HINT}
-          {selectedItem?.kind === "spread" && selectedItem.split_x !== null ? (
-            <SpineEditor projectId={projectId} item={selectedItem} onChange={setSpine} />
-          ) : (
-            selectedItem && <ScanImage projectId={projectId} item={selectedItem} height={isMobile ? 420 : 700} />
-          )}
+          <Box pos="relative">
+            <LoadingOverlay visible={rotating} overlayProps={{ radius: "sm", blur: 1 }} />
+            {selectedItem?.kind === "spread" && selectedItem.split_x !== null ? (
+              <SpineEditor projectId={projectId} item={selectedItem} onChange={setSpine} />
+            ) : (
+              selectedItem && <ScanImage projectId={projectId} item={selectedItem} height={isMobile ? 420 : 700} />
+            )}
+          </Box>
           <Text size="xs" c="dimmed">
             {selectedItem?.kind} · score {selectedItem?.score?.toFixed(2) ?? "–"}
             {selectedItem?.kind === "spread" ? " · drag the top/bottom handles for a tilted spine, or tap elsewhere to snap it straight" : ""}
@@ -330,10 +342,10 @@ export default function SplitReview() {
             <Button size="xs" onClick={approveSelectedRow}>
               Approve (A)
             </Button>
-            <Button variant="default" size="xs" onClick={() => rotate(-90)}>
+            <Button variant="default" size="xs" onClick={() => rotate(-90)} loading={rotating}>
               ⟲ Rotate
             </Button>
-            <Button variant="default" size="xs" onClick={() => rotate(90)}>
+            <Button variant="default" size="xs" onClick={() => rotate(90)} loading={rotating}>
               ⟳ Rotate
             </Button>
             {selectedItem?.kind === "spread" ? (

@@ -34,7 +34,22 @@ class Settings(BaseSettings):
     google_oauth_client_secret_file: str = "/secrets/google_client_secret.json"
     google_oauth_token_cache: str = "/secrets/google_token.json"
 
+    # Internal-only, not expected to ever need changing outside dev/test --
+    # same reasoning as authelia_verify_url below (infra wiring, not a
+    # per-admin credential), kept configurable rather than hardcoded only
+    # so a test can point it elsewhere.
+    claude_cli_base_url: str = "http://claude_cli:8001"
+
     anthropic_api_key: str = ""
+    # The `claude -p` engine's credential -- a `~/.claude/.credentials.json`
+    # file the admin gets by running `claude login` interactively on their
+    # own machine (a real terminal; see CLAUDE.md's "claude -p engine"
+    # note for why the two headless/scripted alternatives don't work) and
+    # uploading the result, same upload pattern as the Google credential
+    # below. Separate from anthropic_api_key above: that one pays
+    # per-token through the Batch API; this one rides on a Pro/Max plan's
+    # flat-rate usage instead.
+    claude_credentials_file: str = "/secrets/claude_credentials.json"
     journal_default_engine: str = "batch"  # batch | cli
     journal_default_model: str = "claude-sonnet-5-5"
     # Hard server-side gate on real transcription spend -- checked by
@@ -70,6 +85,7 @@ GLOBAL_FIELDS = {
     "journal_admin_group",
     "authelia_verify_url",
     "authelia_session_cookie",
+    "claude_cli_base_url",
 }
 
 # Per-admin fields: each admin has their own Drive/Vision credential and
@@ -87,6 +103,7 @@ PER_ADMIN_FIELDS = {
     "google_oauth_client_secret_file",
     "google_oauth_token_cache",
     "anthropic_api_key",
+    "claude_credentials_file",
     "journal_default_engine",
     "journal_default_model",
     "google_vision_enabled",
@@ -107,6 +124,7 @@ _PER_ADMIN_PATH_DEFAULTS = {
     "google_service_account_file": "google_service_account.json",
     "google_oauth_client_secret_file": "google_client_secret.json",
     "google_oauth_token_cache": "google_token.json",
+    "claude_credentials_file": "claude_credentials.json",
 }
 
 

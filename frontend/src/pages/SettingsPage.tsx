@@ -40,6 +40,9 @@ export default function SettingsPage() {
   const [pendingUpload, setPendingUpload] = useState<{ kind: CredentialKind; file: File } | null>(null);
   const [fileInputKey, setFileInputKey] = useState(0); // bumped to force-clear the FileInput's displayed filename after cancel/confirm
   const [helpOpened, setHelpOpened] = useState(false);
+  const [claudeCliBusy, setClaudeCliBusy] = useState(false);
+  const [claudeCliCheck, setClaudeCliCheck] = useState<{ ok: boolean; detail: string | null } | null>(null);
+  const [claudeFileInputKey, setClaudeFileInputKey] = useState(0);
   const { refresh: refreshSetupStatus } = useSetupStatus();
 
   const reload = () => {
@@ -65,6 +68,31 @@ export default function SettingsPage() {
       .then(setAnthropicStatus)
       .catch((err: Error) => notifications.show({ message: err.message, color: "red", icon: <IconX size={16} /> }))
       .finally(() => setCheckingAnthropicStatus(false));
+  };
+
+  const uploadClaudeCredential = (file: File) => {
+    setClaudeCliBusy(true);
+    api
+      .uploadClaudeCredential(file)
+      .then(() => {
+        notifications.show({ message: "Credential uploaded", color: "green", icon: <IconCheck size={16} /> });
+        setClaudeCliCheck(null);
+        reload();
+      })
+      .catch((err: Error) => notifications.show({ message: err.message, color: "red", icon: <IconX size={16} /> }))
+      .finally(() => {
+        setClaudeCliBusy(false);
+        setClaudeFileInputKey((k) => k + 1);
+      });
+  };
+
+  const checkClaudeCli = () => {
+    setClaudeCliBusy(true);
+    api
+      .checkClaudeCli()
+      .then(setClaudeCliCheck)
+      .catch((err: Error) => notifications.show({ message: err.message, color: "red", icon: <IconX size={16} /> }))
+      .finally(() => setClaudeCliBusy(false));
   };
 
   if (!settings) return <Text c="dimmed">Loading…</Text>;
@@ -285,6 +313,46 @@ export default function SettingsPage() {
           onChange={(e) => save({ google_vision_enabled: e.target.checked })}
           mt="xs"
         />
+      </Stack>
+
+      <Stack gap="sm">
+        <Title order={4}>Claude Pro/Max account (claude -p engine)</Title>
+        <Text size="sm" c="dimmed">
+          Needed only if "Default engine" below is set to claude -p -- it rides on your Pro/Max plan's usage
+          instead of paying per token like the Anthropic API key above. This is <Text span fw={600}>your own</Text>{" "}
+          account's login, separate from the Anthropic API key. On your own machine, run{" "}
+          <Text component="code" fz="sm">claude login</Text> (a real terminal, not this page -- the alternative
+          headless methods turned out to be broken upstream), then find and upload the resulting{" "}
+          <Text component="code" fz="sm">~/.claude/.credentials.json</Text> below.
+        </Text>
+        <Text size="sm" c={settings.claude_credentials_present ? "green" : "red"}>
+          Credential: {settings.claude_credentials_present ? "uploaded" : "not uploaded"}
+        </Text>
+        {claudeCliCheck && (
+          <Badge color={claudeCliCheck.ok ? "green" : "red"} variant="light" w="fit-content">
+            {claudeCliCheck.ok ? "Verified working" : `Failed: ${claudeCliCheck.detail}`}
+          </Badge>
+        )}
+        <FileInput
+          key={`claude-${claudeFileInputKey}`}
+          placeholder="Upload .credentials.json"
+          accept="application/json"
+          leftSection={<IconUpload size={16} />}
+          onChange={(file) => file && uploadClaudeCredential(file)}
+          w={320}
+        />
+        {settings.claude_credentials_present && (
+          <Button
+            size="xs"
+            variant="default"
+            leftSection={<IconRefresh size={14} />}
+            onClick={checkClaudeCli}
+            loading={claudeCliBusy}
+            w="fit-content"
+          >
+            Check it works
+          </Button>
+        )}
       </Stack>
 
       <Stack gap="sm">

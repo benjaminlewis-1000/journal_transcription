@@ -30,6 +30,7 @@ def _public_view(settings: Settings) -> dict:
         "google_oauth_token_present": os.path.exists(settings.google_oauth_token_cache),
         "anthropic_api_key_set": bool(settings.anthropic_api_key),
         "anthropic_api_key_last4": settings.anthropic_api_key[-4:] if settings.anthropic_api_key else None,
+        "claude_credentials_present": os.path.exists(settings.claude_credentials_file),
         "journal_default_engine": settings.journal_default_engine,
         "journal_default_model": settings.journal_default_model,
         "google_vision_enabled": settings.google_vision_enabled,
@@ -124,6 +125,52 @@ def anthropic_api_status(current: CurrentUser = Depends(require_admin)):
     from app.services.anthropic_key import check_anthropic_key
 
     return check_anthropic_key(get_settings(current.user.id).anthropic_api_key)
+
+
+@router.post("/claude-credential")
+async def upload_claude_credential(file: UploadFile = File(...), current: CurrentUser = Depends(require_admin)):
+    """Saves an uploaded `~/.claude/.credentials.json` to this admin's own
+    path -- the file a normal, interactive `claude login` on the admin's
+    own machine produces. Deliberately *not* the pty-driven setup-token/
+    auth-login automation this used to be: both of the CLI's scripted/
+    headless auth paths turned out to be broken upstream (see CLAUDE.md's
+    "claude -p engine currently blocked" note) -- a real terminal login,
+    done once, is the only path confirmed to actually work, so that's
+    what this uploads instead of trying to drive.
+    """
+    contents = await file.read()
+    try:
+        parsed = json.loads(contents)
+    except json.JSONDecodeError:
+        raise HTTPException(status_code=400, detail="Uploaded file is not valid JSON")
+    if "claudeAiOauth" not in parsed:
+        raise HTTPException(status_code=400, detail="Doesn't look like a claude .credentials.json file (missing claudeAiOauth)")
+
+    target = Path(get_settings(current.user.id).claude_credentials_file)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(contents)
+    return {"ok": True}
+
+
+@router.post("/claude-cli/check")
+def claude_cli_check(current: CurrentUser = Depends(require_admin)):
+    """Runs one real (cheap) `claude -p` call through the claude_cli
+    service with this admin's uploaded credential -- `claude auth status`
+    alone isn't trustworthy here: the setup-token bug this replaced showed
+    "logged in" while every real call still 401'd, so this checks the
+    thing that actually matters.
+    """
+    import httpx
+
+    settings = get_settings(current.user.id)
+    if not os.path.exists(settings.claude_credentials_file):
+        raise HTTPException(status_code=400, detail="No credential uploaded yet")
+    try:
+        resp = httpx.post(f"{settings.claude_cli_base_url}/verify", json={"owner_id": current.user.id}, timeout=30)
+        resp.raise_for_status()
+    except httpx.HTTPError as exc:
+        raise HTTPException(status_code=502, detail=f"Couldn't reach the claude_cli service: {exc}")
+    return resp.json()
 
 
 @router.get("/google-api-status")

@@ -1,4 +1,5 @@
-import { AppShell, Group, NavLink as MantineNavLink, Stack, Text } from "@mantine/core";
+import { AppShell, Burger, Group, NavLink as MantineNavLink, Stack, Text } from "@mantine/core";
+import { useDisclosure } from "@mantine/hooks";
 import {
   IconLogout,
   IconNotebook,
@@ -29,6 +30,15 @@ export default function App() {
   const [displayName, setDisplayName] = useState<string | null>(null);
   const [timezone, setTimezone] = useState<string | null>(null);
   const location = useLocation();
+  const [navOpened, { toggle: toggleNav, close: closeNav }] = useDisclosure();
+
+  // A route change means the user just navigated -- on mobile the navbar
+  // is an overlay drawer (see breakpoint/collapsed below), and leaving it
+  // open over the page they just picked is more in the way than useful.
+  useEffect(() => {
+    closeNav();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [location.pathname]);
 
   useEffect(() => {
     api
@@ -44,10 +54,15 @@ export default function App() {
   const logoutUrl = `${AUTHELIA_URL}/logout?rd=${encodeURIComponent(window.location.origin)}`;
 
   return (
-    <AppShell navbar={{ width: 240, breakpoint: 0 }} header={{ height: 56 }} padding="lg">
+    <AppShell
+      navbar={{ width: 240, breakpoint: "sm", collapsed: { mobile: !navOpened } }}
+      header={{ height: 56 }}
+      padding="lg"
+    >
       <AppShell.Header>
         <Group h="100%" px="md" justify="space-between">
           <Group gap="xs">
+            <Burger opened={navOpened} onClick={toggleNav} hiddenFrom="sm" size="sm" />
             <img src="/favicon.svg" alt="" width={24} height={24} />
             <Text fw={600}>Journal Transcription</Text>
           </Group>
