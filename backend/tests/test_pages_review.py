@@ -84,4 +84,54 @@ def test_build_review_detail_resolves_bbox_from_ocr_words(db_session, tmp_path):
     detail = build_review_detail(db_session, page)
 
     assert detail["flags"][0]["bbox"] == {"x0": 100, "y0": 10, "x1": 190, "y1": 30}
+    assert detail["flags"][0]["bbox_approx"] is False
     assert detail["lines"][0]["y"] == 20  # midpoint of the whole line's merged bbox (y0=10, y1=30)
+
+
+def test_build_review_detail_falls_back_to_word_count_position_when_text_cant_match(db_session, tmp_path):
+    """OCR exists, but reads this line's words so differently from the
+    model's transcription that no text match is confident -- the line
+    should still get a position (just an approximate one, from how far
+    into the page's own word sequence it sits) rather than None.
+    """
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "First line of the page here", "new_paragraph": True},
+            {"n": 2, "text": "xyjklmq qzvwxpt totally unreadable", "new_paragraph": False},
+            {"n": 3, "text": "Last line of the page here", "new_paragraph": False},
+        ]
+    }
+    span = Span(line=2, text="xyjklmq", alts=[], reason="unclear", kind="uncertain")
+    page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db_session.add(ocr_run)
+    db_session.flush()
+    # 15 OCR words total, evenly spaced top to bottom, standing in for
+    # all 3 lines combined (5 words each) -- Vision's own read of line 2
+    # looks nothing like the model's transcription of it.
+    words = (
+        "First line of the page".split()
+        + "completely garbled nonsense words here".split()
+        + "Last line of the page".split()
+    )
+    for i, text in enumerate(words):
+        db_session.add(
+            OcrWord(
+                ocr_run_id=ocr_run.id,
+                line=0,
+                text=text,
+                bbox={"vertices": [{"x": 0, "y": i * 20}, {"x": 90, "y": i * 20}, {"x": 90, "y": i * 20 + 15}, {"x": 0, "y": i * 20 + 15}]},
+            )
+        )
+    db_session.commit()
+
+    detail = build_review_detail(db_session, page)
+
+    line2_y = detail["lines"][1]["y"]
+    assert line2_y is not None
+    # Should land in the middle third of the page (where the 2nd of 3
+    # equal-sized lines belongs), not None and not pinned to line 1 or 3.
+    assert detail["lines"][0]["y"] < line2_y < detail["lines"][2]["y"]
+    assert detail["flags"][0]["bbox"] is not None
+    assert detail["flags"][0]["bbox_approx"] is True

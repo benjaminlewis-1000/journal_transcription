@@ -83,6 +83,7 @@ export interface ReviewFlag {
   status: string; // open|accepted|edited
   kind: string; // uncertain|awkward
   bbox: { x0: number; y0: number; x1: number; y1: number } | null;
+  bbox_approx: boolean; // true when bbox is a word-count position estimate, not a confirmed OCR text match
 }
 
 export interface ReviewPage {

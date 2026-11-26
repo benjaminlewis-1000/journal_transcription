@@ -20,7 +20,7 @@ const PAGE: ReviewPage = {
     { n: 1, text: "Hello wrld", new_paragraph: true, y: null },
     { n: 2, text: "second line", new_paragraph: false, y: null },
   ],
-  flags: [{ id: "f1", line: 1, text: "wrld", alts: ["world"], reason: "unclear", status: "open", kind: "uncertain", bbox: null }],
+  flags: [{ id: "f1", line: 1, text: "wrld", alts: ["world"], reason: "unclear", status: "open", kind: "uncertain", bbox: null, bbox_approx: false }],
 };
 
 function renderReview() {
@@ -100,9 +100,9 @@ describe("TranscriptionReview", () => {
       ...PAGE,
       lines: [{ n: 1, text: "the Estrela. Syphus and I got ice cream", new_paragraph: true, y: null }],
       flags: [
-        { id: "f1", line: 1, text: "the Estrela", alts: [], reason: "unclear", status: "open", kind: "uncertain", bbox: null },
-        { id: "f2", line: 1, text: "Syphus", alts: [], reason: "unclear", status: "open", kind: "uncertain", bbox: null },
-        { id: "f3", line: 1, text: "Elisabete", alts: ["Elizabete"], reason: "unclear", status: "open", kind: "uncertain", bbox: null },
+        { id: "f1", line: 1, text: "the Estrela", alts: [], reason: "unclear", status: "open", kind: "uncertain", bbox: null, bbox_approx: false },
+        { id: "f2", line: 1, text: "Syphus", alts: [], reason: "unclear", status: "open", kind: "uncertain", bbox: null, bbox_approx: false },
+        { id: "f3", line: 1, text: "Elisabete", alts: ["Elizabete"], reason: "unclear", status: "open", kind: "uncertain", bbox: null, bbox_approx: false },
       ],
     };
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 3, model: "claude-sonnet-5-5" }]);

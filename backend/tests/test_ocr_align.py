@@ -1,4 +1,10 @@
-from app.services.ocr_align import OcrWordLike, locate_line, locate_phrase
+from app.services.ocr_align import (
+    OcrWordLike,
+    consistent_with_estimate,
+    estimate_bbox_by_word_index,
+    locate_line,
+    locate_phrase,
+)
 
 
 def _words(*texts_with_x):
@@ -38,12 +44,12 @@ def test_locate_phrase_requires_context_not_just_the_bare_word():
     assert bbox["x0"] == 400  # the second "it" (index 4)
 
 
-def test_locate_phrase_shrinks_context_past_a_garbled_neighboring_word():
+def test_locate_phrase_tolerates_a_garbled_neighboring_word():
     """Confirmed against a real page: Vision's own reading order
     sometimes drops a stray misread word right next to a flagged
-    phrase (its paragraph/line grouping disagreeing with the model's),
-    which breaks a full-context contiguous match even though the
-    phrase plus one real neighbor is right there.
+    phrase (its paragraph/line grouping disagreeing with the model's).
+    Edit-distance matching absorbs that as a cheap, localized cost
+    instead of the strict contiguous-run check breaking entirely.
     """
     words = _words("We", "went", "to", "the", "Estrela", "glarble", "Syphus", "and", "I")
     bbox = locate_phrase("We went to", "the Estrela", ". Syphus and", words)
@@ -51,12 +57,22 @@ def test_locate_phrase_shrinks_context_past_a_garbled_neighboring_word():
     assert bbox["x0"] == 300  # "the" is the 4th word (index 3) -> x0 = 3*100
 
 
-def test_locate_phrase_still_requires_at_least_one_word_of_context():
-    # Even with shrinking, a bare phrase match alone is never attempted --
-    # "it" appears twice and neither context word matches here, so this
-    # must stay None rather than guess one of the two occurrences.
+def test_locate_phrase_tolerates_a_misspelled_ocr_word():
+    # Two scattered single-character substitutions fragment a literal
+    # contiguous match badly, but barely register as an edit-distance
+    # cost -- confirmed against a real page's "Elizabete"/"Elizabere"
+    # mismatch between the model's transcription and Vision's own read.
+    words = _words("we", "saw", "Elizabere", "again", "today")
+    bbox = locate_phrase("we saw", "Elizabete", "again today", words)
+    assert bbox is not None
+    assert bbox["x0"] == 200  # "Elizabere" is the 3rd word (index 2)
+
+
+def test_locate_phrase_refuses_an_ambiguous_bare_word():
+    # No real context on either side, and "it" appears twice with
+    # identical (zero) cost -- must not guess between them.
     words = _words("it", "was", "cold", "and", "it", "rained", "hard")
-    bbox = locate_phrase("unrelated", "it", "unrelated", words)
+    bbox = locate_phrase("", "it", "", words)
     assert bbox is None
 
 
@@ -66,3 +82,33 @@ def test_locate_line_anchors_a_whole_line():
     assert bbox is not None
     assert bbox["x0"] == 0
     assert bbox["x1"] == 590  # last word ("on") ends at index 5 -> 5*100+90
+
+
+def test_estimate_bbox_by_word_index_maps_proportionally():
+    # 10 OCR words; a target starting at transcript word 4 of 8 total
+    # should land around OCR word index 4*10/8 = 5.
+    words = _words(*"a b c d e f g h i j".split())
+    bbox = estimate_bbox_by_word_index(start_word_index=4, word_count=1, total_words=8, ocr_words=words)
+    assert bbox is not None
+    assert bbox["x0"] == 500
+
+
+def test_estimate_bbox_by_word_index_returns_none_without_ocr_words():
+    assert estimate_bbox_by_word_index(start_word_index=0, word_count=1, total_words=5, ocr_words=[]) is None
+
+
+def test_consistent_with_estimate_true_when_close():
+    words = _words(*"a b c d e f g h i j".split())
+    exact = {"x0": 0, "y0": 8, "x1": 50, "y1": 12}
+    approx = {"x0": 0, "y0": 9, "x1": 50, "y1": 11}
+    assert consistent_with_estimate(exact, approx, words) is True
+
+
+def test_consistent_with_estimate_false_when_far_apart():
+    # Word bboxes in this fixture all share the same y-range (10..30),
+    # so build an estimate far outside the page's own vertical span to
+    # represent a text match that landed somewhere implausible.
+    words = _words("a", "b", "c")
+    exact = {"x0": 0, "y0": 10, "x1": 50, "y1": 30}
+    approx = {"x0": 0, "y0": 500, "x1": 50, "y1": 520}
+    assert consistent_with_estimate(exact, approx, words) is False

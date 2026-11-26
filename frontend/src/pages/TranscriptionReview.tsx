@@ -267,6 +267,9 @@ export default function TranscriptionReview() {
               scaleX !== null &&
               flags.map((f) =>
                 f.bbox ? (
+                  // pointerEvents stays "none" below so this overlay never
+                  // blocks clicking the text underneath -- which also means
+                  // a title tooltip here would never actually show.
                   <Box
                     key={f.id}
                     pos="absolute"
@@ -275,9 +278,10 @@ export default function TranscriptionReview() {
                       top: f.bbox.y0 * scale,
                       width: (f.bbox.x1 - f.bbox.x0) * scaleX,
                       height: (f.bbox.y1 - f.bbox.y0) * scale,
-                      border: `2px solid var(--mantine-color-${
+                      border: `2px ${f.bbox_approx ? "dashed" : "solid"} var(--mantine-color-${
                         f.status !== "open" ? FLAG_COLOR.resolved : activeFlagId === f.id ? FLAG_COLOR.active : FLAG_COLOR.open
                       }-6)`,
+                      opacity: f.bbox_approx ? 0.6 : 1,
                       borderRadius: 2,
                       pointerEvents: "none",
                     }}
