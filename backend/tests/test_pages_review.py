@@ -1,8 +1,7 @@
 from app.models import Notebook, OcrRun, OcrWord, Page, PageText, Project, Run, Scan, Span
 from app.services.ocr_align import OcrWordLike
 from app.services.pages_review import (
-    _enforce_monotonic_spacing,
-    _interpolate,
+    _apply_even_spacing_cadence,
     assemble_paragraph_text,
     build_review_detail,
     ensure_review_cache,
@@ -233,56 +232,59 @@ def test_build_review_detail_reads_cache_without_recomputing(db_session, tmp_pat
     assert detail["lines"][0]["y"] == 10
 
 
-def test_interpolate_extrapolates_leading_and_trailing_gaps_at_the_average_pitch():
-    # Known anchors at index 2 (y=100) and index 4 (y=140) -> pitch 20
-    # per line. Indices 0,1 (before) and 5,6 (after) should extrapolate
-    # outward at that pitch, not flat-copy the nearest known value.
-    anchors = [None, None, 100.0, None, 140.0, None, None]
-    _interpolate(anchors)
-    assert anchors == [60.0, 80.0, 100.0, 120.0, 140.0, 160.0, 180.0]
-
-
-def test_interpolate_holds_steady_with_only_one_known_anchor():
-    anchors = [None, 50.0, None]
-    _interpolate(anchors)
-    assert anchors == [50.0, 50.0, 50.0]
-
-
 def _ocr_words_spanning(y0, y1, n=10):
     return [OcrWordLike(text=f"w{i}", bbox={"vertices": [{"x": 0, "y": y0}, {"x": 90, "y": y0}, {"x": 90, "y": y1}, {"x": 0, "y": y1}]}) for i in range(n)]
 
 
-def test_enforce_monotonic_spacing_fixes_a_reversal():
-    # Confirmed happening on a real page: a stretch of consecutive lines
-    # with no confident text match each fell back to the word-count
-    # estimate independently, and Vision's own OCR word order wobbled
-    # enough in that stretch to put a later line's estimate *above* an
-    # earlier line's.
-    anchors = [100.0, 200.0, 180.0, 400.0]  # index 2 is a reversal vs index 1
-    ocr_words = _ocr_words_spanning(0, 1000)
+def test_apply_even_spacing_cadence_fills_gaps_at_the_page_pitch():
+    # page_span=100 over 5 lines -> pitch 20, matching the known anchors'
+    # own spacing exactly, so the gaps fill in consistently with them.
+    anchors = [None, None, 100.0, None, 140.0]
+    ocr_words = _ocr_words_spanning(0, 100)
 
-    _enforce_monotonic_spacing(anchors, ocr_words)
+    _apply_even_spacing_cadence(anchors, ocr_words)
 
-    assert anchors[0] < anchors[1] < anchors[2] < anchors[3]
+    assert anchors == [60.0, 80.0, 100.0, 120.0, 140.0]
 
 
-def test_enforce_monotonic_spacing_leaves_well_spaced_anchors_untouched():
+def test_apply_even_spacing_cadence_projects_a_full_cadence_from_one_known_anchor():
+    # Even a single known anchor still projects the *page's own* pitch
+    # (span 30 over 3 lines -> 10/line) through it, rather than holding
+    # every other line flat at the one known value.
+    anchors = [None, 50.0, None]
+    ocr_words = _ocr_words_spanning(0, 30)
+
+    _apply_even_spacing_cadence(anchors, ocr_words)
+
+    assert anchors == [40.0, 50.0, 60.0]
+
+
+def test_apply_even_spacing_cadence_pulls_a_severe_outlier_back_without_discarding_it():
+    # Confirmed happening on a real page: two consecutive lines each got
+    # their own independently-confident text match, only 8px apart --
+    # physically impossible for two distinct lines of real handwriting
+    # height. index1's measured value (108) is pulled back toward its
+    # predicted cadence position (250), clamped to the tolerance
+    # boundary (190) rather than discarded for interpolation to guess
+    # at, or left at its own implausible value, or snapped all the way
+    # to the raw prediction.
+    anchors = [100.0, 108.0, 400.0]
+    ocr_words = _ocr_words_spanning(0, 450)  # span 450 over 3 lines -> pitch 150
+
+    _apply_even_spacing_cadence(anchors, ocr_words)
+
+    assert anchors[0] == 100.0
+    assert anchors[2] == 400.0
+    assert anchors[1] == 190.0  # predicted 250, clamped by the 60px tolerance
+
+
+def test_apply_even_spacing_cadence_leaves_well_spaced_anchors_untouched():
     anchors = [100.0, 250.0, 400.0, 550.0]
-    ocr_words = _ocr_words_spanning(0, 1000)
+    ocr_words = _ocr_words_spanning(0, 600)  # span 600 over 4 lines -> pitch 150, matching exactly
 
-    _enforce_monotonic_spacing(anchors, ocr_words)
+    _apply_even_spacing_cadence(anchors, ocr_words)
 
     assert anchors == [100.0, 250.0, 400.0, 550.0]
-
-
-def test_enforce_monotonic_spacing_pushes_apart_a_near_zero_gap():
-    anchors = [100.0, 101.0, 500.0]  # lines 0 and 1 are nearly on top of each other
-    ocr_words = _ocr_words_spanning(0, 1000)
-
-    _enforce_monotonic_spacing(anchors, ocr_words)
-
-    assert anchors[1] - anchors[0] > 1.0
-    assert anchors[0] < anchors[1] < anchors[2]
 
 
 def test_build_review_detail_fixes_reversed_lines_from_a_bad_ocr_stretch(db_session, tmp_path):

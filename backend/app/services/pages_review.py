@@ -92,76 +92,52 @@ def _line_word_counts(raw_lines: list[dict]) -> tuple[dict[int, int], dict[int, 
     return counts, cumulative, running
 
 
-def _interpolate(anchors: list[float | None]) -> None:
-    """Fills `None` entries in place by assuming lines are evenly
-    spaced: linear interpolation between the nearest known (confident)
-    neighbors on either side, or extrapolation past the first/last
-    known line at the *average* pitch measured between all known
-    neighbors -- not a flat copy of the nearest value, which used to
-    bunch every leading/trailing unknown line onto the exact same y.
+def _apply_even_spacing_cadence(anchors: list[float | None], ocr_words: list[OcrWordLike]) -> None:
+    """Fills/corrects `anchors` in place assuming lines are evenly
+    spaced. The page's overall line pitch comes from real geometry
+    (the OCR vertical span divided by line count) rather than from any
+    single measured anchor, so it isn't thrown off by one or two bad
+    ones; combined with a robust (median) intercept from whichever
+    lines are already confidently placed, that gives a predicted
+    position for *every* line, confidently-matched or not.
+
+    A line with no measured anchor at all is simply placed at its
+    predicted position. A line that *does* have one is left alone if
+    it's close enough to the prediction (real pages have some natural
+    variation in spacing) -- but pulled back toward the prediction,
+    clamped to within one `tolerance`, if it's too far off to be
+    believed. Confirmed necessary on a real page: two consecutive lines
+    each landed their own independently-confident text match only 8px
+    apart, which can't both be right for handwriting with real line
+    height. An earlier version of this fix discarded the implausible
+    one outright for interpolation to fill in blind; this pulls it
+    toward the page's own cadence instead of throwing the measurement
+    away, which is what produced visibly uneven spacing (an arbitrary
+    forced gap unrelated to the page's real rhythm) when tried.
     """
     known = [(i, v) for i, v in enumerate(anchors) if v is not None]
     if not known:
         return
-    if len(known) == 1:
-        # No pitch to measure with only one known anchor on the whole
-        # page -- nothing better to do than hold every other line at it.
-        only_v = known[0][1]
-        for i in range(len(anchors)):
-            if anchors[i] is None:
-                anchors[i] = only_v
-        return
 
-    gaps = [(known[k + 1][1] - known[k][1]) / (known[k + 1][0] - known[k][0]) for k in range(len(known) - 1)]
-    avg_pitch = sum(gaps) / len(gaps)
+    ys = [v["y"] for w in ocr_words for v in w.bbox.get("vertices", [])]
+    page_span = (max(ys) - min(ys)) if ys else (known[-1][1] - known[0][1])
+    pitch = max(1.0, page_span / len(anchors))
+    tolerance = 0.4 * pitch
+
+    offsets = sorted(v - pitch * i for i, v in known)
+    mid = len(offsets) // 2
+    intercept = offsets[mid] if len(offsets) % 2 else (offsets[mid - 1] + offsets[mid]) / 2
 
     for i in range(len(anchors)):
-        if anchors[i] is not None:
+        predicted = intercept + pitch * i
+        if anchors[i] is None:
+            anchors[i] = predicted
             continue
-        before = [k for k in known if k[0] < i]
-        after = [k for k in known if k[0] > i]
-        if before and after:
-            bi, bv = before[-1]
-            ai, av = after[0]
-            anchors[i] = bv + (av - bv) * (i - bi) / (ai - bi)
-        elif before:
-            bi, bv = before[-1]
-            anchors[i] = bv + avg_pitch * (i - bi)
-        elif after:
-            ai, av = after[0]
-            anchors[i] = av - avg_pitch * (ai - i)
-
-
-def _enforce_monotonic_spacing(anchors: list[float | None], ocr_words: list[OcrWordLike]) -> None:
-    """Line order from the transcript is ground truth (the same trust
-    `pages.seq` gets elsewhere) -- a later line's anchor should never
-    sit at or above an earlier one's. Confirmed happening on a real
-    page: several *consecutive* lines with no confident text match (a
-    stretch Vision read badly) each fall back independently to the
-    word-count estimate, which only guarantees increasing order against
-    the *transcript's* own word sequence, not against Vision's own
-    bounding-box order for the specific OCR words that estimate lands
-    on -- Vision's reading order can wobble locally exactly where it's
-    struggling, which is exactly where several estimates in a row end
-    up landing. Clamps each anchor to at least `min_gap` below the
-    previous one (forward-only: a confident early anchor is never
-    pulled down to accommodate a later one) instead of letting it jump
-    backward or crowd up against it.
-    """
-    positioned = [(i, v) for i, v in enumerate(anchors) if v is not None]
-    if len(positioned) < 2:
-        return
-    ys = [v["y"] for w in ocr_words for v in w.bbox.get("vertices", [])]
-    page_span = (max(ys) - min(ys)) if ys else (positioned[-1][1] - positioned[0][1])
-    expected_line_height = max(1.0, page_span / len(anchors))
-    min_gap = 0.4 * expected_line_height
-
-    prev = None
-    for i, v in positioned:
-        if prev is not None and v < prev + min_gap:
-            v = prev + min_gap
-            anchors[i] = v
-        prev = v
+        deviation = anchors[i] - predicted
+        if deviation > tolerance:
+            anchors[i] = predicted + tolerance
+        elif deviation < -tolerance:
+            anchors[i] = predicted - tolerance
 
 
 def assemble_paragraph_text(lines: list[dict]) -> str:
@@ -215,16 +191,14 @@ def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple
     # Lines are evenly spaced in practice, which word-count estimation
     # doesn't assume and text matching can't always confirm -- so a
     # line without a *confident* match isn't independently estimated
-    # here (unlike flags above). Confirmed on a real page that
-    # independent per-line word-count estimates produce exactly the
-    # reversals/bunching _enforce_monotonic_spacing has to clean up
-    # after the fact. Instead, only confident matches seed `anchors`
+    # here (unlike flags above). Only confident matches seed `anchors`
     # (at the match's top edge, `y0` -- the CSS `top` the frontend
     # positions a line's box at needs a top-edge coordinate, not the
     # vertical center `(y0+y1)/2` used here previously, which pushed
     # every rendered line down by about half a line's height on every
-    # page); `_interpolate` then fills the rest in assuming uniform
-    # line pitch between/around whichever lines did match confidently.
+    # page); `_apply_even_spacing_cadence` then fills every gap, and
+    # pulls any confident match that's inconsistent with the page's
+    # own line rhythm back into line, in one pass.
     anchors: list[float | None] = []
     for line in raw_lines:
         candidates = locate_line(line["text"], ocr_words) if ocr_words else []
@@ -234,15 +208,14 @@ def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple
         anchors.append(bbox["y0"] if (bbox is not None and not is_approx) else None)
 
     if not any(a is not None for a in anchors):
-        # Nothing on the whole page matched confidently -- no pitch to
-        # assume evenness from, so fall back to the word-count estimate
-        # rather than leave the page with no positions at all.
+        # Nothing on the whole page matched confidently -- no cadence to
+        # measure, so fall back to the word-count estimate rather than
+        # leave the page with no positions at all.
         for i, line in enumerate(raw_lines):
             approx = estimate_bbox_by_word_index(cumulative_before[line["n"]], _counts[line["n"]], total_words, ocr_words)
             anchors[i] = approx["y0"] if approx else None
-
-    _interpolate(anchors)
-    _enforce_monotonic_spacing(anchors, ocr_words)
+    else:
+        _apply_even_spacing_cadence(anchors, ocr_words)
 
     return anchors, flag_results
 
