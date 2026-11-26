@@ -246,6 +246,15 @@ class Run(Base):
     tokens_cache_read: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cost: Mapped[float | None] = mapped_column(Float, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # Cache for app/services/pages_review.py's line-position fusion
+    # (edit-distance text match + word-count estimate) -- that's real
+    # per-page compute (~1s, confirmed measured), not cheap enough to
+    # redo on every page view. Valid only while cached_ocr_run_id still
+    # matches the page's current OcrRun; a newer OCR run (or a different
+    # Run becoming the accepted one, which has its own untouched cache
+    # fields) invalidates it.
+    line_anchors: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    cached_ocr_run_id: Mapped[str | None] = mapped_column(String, nullable=True)
 
     page: Mapped["Page"] = relationship(back_populates="runs")
     batch: Mapped["Batch"] = relationship(back_populates="runs")
@@ -262,6 +271,7 @@ class Span(Base):
     alts: Mapped[list] = mapped_column(JSON, default=list)
     reason: Mapped[str | None] = mapped_column(String, nullable=True)
     bbox: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # word box from Vision OCR, fuzzy-matched (see app/services/ocr_align.py)
+    bbox_approx: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # True if bbox is a word-count estimate, not a confirmed text match
     source: Mapped[str] = mapped_column(String, default="claude")  # claude|vision|disagreement
     kind: Mapped[str] = mapped_column(String, default="uncertain")  # uncertain|awkward -- see TRANSCRIPTION_PROMPT
     review_status: Mapped[str] = mapped_column(String, default="open")  # open|accepted|edited

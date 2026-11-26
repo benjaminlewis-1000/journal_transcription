@@ -19,6 +19,7 @@ from google.cloud import vision
 from app.config import get_settings
 from app.models import OcrRun, OcrWord, Page
 from app.services.drive_client import get_shared_credentials
+from app.services.pages_review import ensure_review_cache
 
 
 def _vision_client(user_id: str | None) -> vision.ImageAnnotatorClient:
@@ -75,4 +76,8 @@ def run_vision_ocr(db, page: Page, owner_id: str | None) -> OcrRun | None:
                 line += 1
 
     db.commit()
+    # Only safe once the OCR run is actually committed -- see
+    # app/services/pages_review.py's module docstring. No-ops if this
+    # page doesn't have an accepted transcription yet.
+    ensure_review_cache(db, page)
     return ocr_run

@@ -4,24 +4,39 @@ an image bounding box, and a vertical anchor for every line so the UI
 can place a line near where it actually sits on the page image.
 
 Two independent signals locate things on the image (see
-app/services/ocr_align.py for the full rationale): a text match against
-Vision's OCR words, and a content-blind estimate from how far into the
-transcript's own word sequence something sits. Neither is used as a
-strict fallback for the other -- `consistent_with_estimate` cross-checks
-a text match against the estimate, and prefers the estimate over a text
-match that landed somewhere the word-count signal says is implausible
-(most likely the wrong occurrence of a short/common word), rather than
-trusting a plausible-looking match that disagrees with it.
+app/services/ocr_align.py for the full rationale): text matching against
+Vision's OCR words -- which can surface several comparably-good
+candidates, not just one -- and a content-blind estimate from how far
+into the transcript's own word sequence something sits.
+`fuse_location_signals` scores every text candidate against the
+estimate and picks whichever agrees best, rather than text matching
+picking a winner (or refusing on ambiguity) on its own first.
+
+That fusion is real per-page compute -- confirmed measured at ~1s for a
+31-line, 8-flag page, almost all of it the edit-distance search's O(n*m)
+DP table -- so `ensure_review_cache` runs it *once*, as soon as both a
+transcription and an OCR run exist for a page (called from
+app/services/transcription_results.py right after a transcription lands,
+and from app/services/vision_ocr.py right after OCR lands -- whichever
+finishes second is what actually triggers the computation), and persists
+the result onto `Run.line_anchors`/`Span.bbox`/`Span.bbox_approx` rather
+than recomputing on every page view. `build_review_detail` itself only
+calls it as a safety net (a page whose cache is somehow missing or
+stale still gets a correct, if slower, first read) and otherwise just
+reads what's already there. `cli backfill-review-cache` runs it over
+every already-transcribed-and-OCR'd page for the one-time backfill this
+feature needed when it shipped.
 """
 from __future__ import annotations
 
 from sqlalchemy.orm import Session
 
-from app.models import OcrRun, Page
+from app.models import OcrRun, Page, Run
 from app.services.ocr_align import (
     OcrWordLike,
-    consistent_with_estimate,
     estimate_bbox_by_word_index,
+    estimate_word_index,
+    fuse_location_signals,
     locate_line,
     locate_phrase,
 )
@@ -55,8 +70,7 @@ def _context_for_flag(lines: list[dict], flag_line: int, phrase: str) -> tuple[s
     return before, after, words_before_in_line
 
 
-def _ocr_words(db: Session, page: Page) -> list[OcrWordLike]:
-    ocr_run = db.query(OcrRun).filter_by(page_id=page.id).order_by(OcrRun.created_at.desc()).first()
+def _ocr_words(ocr_run: OcrRun | None) -> list[OcrWordLike]:
     if ocr_run is None:
         return []
     return [OcrWordLike(text=w.text, bbox=w.bbox) for w in ocr_run.words]
@@ -124,57 +138,95 @@ def assemble_paragraph_text(lines: list[dict]) -> str:
     return "\n\n".join(" ".join(p) for p in paragraphs)
 
 
-def _best_bbox(exact: dict | None, approx: dict | None, ocr_words: list[OcrWordLike]) -> tuple[dict | None, bool]:
-    """Combines the two signals: prefer the text match only when it
-    agrees with the content-blind estimate closely enough to trust;
-    otherwise prefer the estimate (if one exists) over nothing. Returns
-    (bbox, is_approx) so callers/the UI can tell the two apart.
+def _accepted_run(page: Page) -> Run | None:
+    return next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
+
+
+def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple[list[float | None], list[tuple[dict | None, bool]]]:
+    """The actual fusion work (see module docstring) -- pulled out on
+    its own so `ensure_review_cache` can call it once and persist the
+    result, instead of it living inline in `build_review_detail` and
+    re-running on every page view.
     """
-    if exact is not None and consistent_with_estimate(exact, approx, ocr_words):
-        return exact, False
-    if approx is not None:
-        return approx, True
-    return None, False
-
-
-def build_review_detail(db: Session, page: Page) -> dict:
-    accepted_run = next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
-    spans = accepted_run.spans if accepted_run else []
-    raw_lines = accepted_run.raw_json.get("lines", []) if accepted_run else []
-
-    ocr_words = _ocr_words(db, page)
+    raw_lines = accepted_run.raw_json.get("lines", [])
+    spans = accepted_run.spans
     _counts, cumulative_before, total_words = _line_word_counts(raw_lines)
 
-    flags = []
+    flag_results: list[tuple[dict | None, bool]] = []
     for s in spans:
-        bbox, bbox_approx = s.bbox, False
-        if bbox is None and ocr_words:
-            before, after, words_before_in_line = _context_for_flag(raw_lines, s.line, s.text)
-            exact = locate_phrase(before, s.text, after, ocr_words)
-            start_word_index = cumulative_before.get(s.line, 0) + (words_before_in_line or 0)
-            approx = estimate_bbox_by_word_index(start_word_index, len(s.text.split()), total_words, ocr_words)
-            bbox, bbox_approx = _best_bbox(exact, approx, ocr_words)
-        flags.append(
-            {
-                "id": s.id,
-                "line": s.line,
-                "text": s.text,
-                "alts": s.alts,
-                "reason": s.reason,
-                "status": s.review_status,
-                "kind": s.kind,
-                "bbox": bbox,
-                "bbox_approx": bbox_approx,
-            }
-        )
+        if not ocr_words:
+            flag_results.append((None, False))
+            continue
+        before, after, words_before_in_line = _context_for_flag(raw_lines, s.line, s.text)
+        candidates = locate_phrase(before, s.text, after, ocr_words)
+        start_word_index = cumulative_before.get(s.line, 0) + (words_before_in_line or 0)
+        word_count = len(s.text.split())
+        expected_idx = estimate_word_index(start_word_index, word_count, total_words, len(ocr_words))
+        approx = estimate_bbox_by_word_index(start_word_index, word_count, total_words, ocr_words)
+        flag_results.append(fuse_location_signals(candidates, expected_idx, approx, len(ocr_words)))
 
     anchors: list[float | None] = []
     for line in raw_lines:
-        exact = locate_line(line["text"], ocr_words) if ocr_words else None
+        candidates = locate_line(line["text"], ocr_words) if ocr_words else []
+        expected_idx = estimate_word_index(cumulative_before[line["n"]], _counts[line["n"]], total_words, len(ocr_words))
         approx = estimate_bbox_by_word_index(cumulative_before[line["n"]], _counts[line["n"]], total_words, ocr_words)
-        bbox, _ = _best_bbox(exact, approx, ocr_words)
+        bbox, _ = fuse_location_signals(candidates, expected_idx, approx, len(ocr_words))
         anchors.append((bbox["y0"] + bbox["y1"]) / 2 if bbox else None)
     _interpolate(anchors)
+
+    return anchors, flag_results
+
+
+def ensure_review_cache(db: Session, page: Page) -> None:
+    """Computes and persists line positions/flag bboxes for `page` once
+    both a transcription and an OCR run exist -- see the module
+    docstring for why this is eager, not render-time. No-ops if either
+    side isn't ready yet, or if the cache already matches the page's
+    current OCR run (so calling this from both completion points, and
+    from `build_review_detail` as a safety net, is cheap and safe).
+    """
+    accepted_run = _accepted_run(page)
+    if accepted_run is None:
+        return
+    ocr_run = db.query(OcrRun).filter_by(page_id=page.id).order_by(OcrRun.created_at.desc()).first()
+    if ocr_run is None:
+        return
+    if accepted_run.cached_ocr_run_id == ocr_run.id:
+        return
+
+    ocr_words = _ocr_words(ocr_run)
+    anchors, flag_results = _compute_positions(accepted_run, ocr_words)
+
+    accepted_run.line_anchors = anchors
+    accepted_run.cached_ocr_run_id = ocr_run.id
+    for s, (bbox, bbox_approx) in zip(accepted_run.spans, flag_results):
+        s.bbox = bbox
+        s.bbox_approx = bbox_approx
+    db.commit()
+
+
+def build_review_detail(db: Session, page: Page) -> dict:
+    ensure_review_cache(db, page)
+
+    accepted_run = _accepted_run(page)
+    spans = accepted_run.spans if accepted_run else []
+    raw_lines = accepted_run.raw_json.get("lines", []) if accepted_run else []
+    anchors = accepted_run.line_anchors if accepted_run and accepted_run.line_anchors is not None else [None] * len(raw_lines)
+
+    flags = [
+        {
+            "id": s.id,
+            "line": s.line,
+            "text": s.text,
+            "alts": s.alts,
+            "reason": s.reason,
+            "status": s.review_status,
+            "kind": s.kind,
+            "bbox": s.bbox,
+            "bbox_approx": bool(s.bbox_approx),
+        }
+        for s in spans
+    ]
 
     lines = [
         {"n": line["n"], "text": line["text"], "new_paragraph": line.get("new_paragraph", False), "y": anchors[i]}

@@ -1,0 +1,119 @@
+"""Covers `journal backfill-review-cache` -- the one-time catch-up for
+pages that were transcribed and OCR'd before app/services/pages_review.py's
+caching existed, and the `--force` path for recomputing pages whose
+cache is already populated but stale (the fusion algorithm changed).
+"""
+import cli
+from app.models import Notebook, OcrRun, OcrWord, Page, PageText, Project, Run, Scan
+
+OWNER = "admin-a"
+
+
+class _NonClosingSession:
+    def __init__(self, real):
+        self._real = real
+
+    def close(self):
+        pass
+
+    def __getattr__(self, name):
+        return getattr(self._real, name)
+
+
+def _make_transcribed_page(db, tmp_path, notebook=None, project=None):
+    if project is None:
+        project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=OWNER)
+        db.add(project)
+        db.flush()
+    if notebook is None:
+        notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")
+        db.add(notebook)
+        db.flush()
+    img_path = tmp_path / f"{notebook.id}-p.jpg"
+    img_path.write_bytes(b"fake-jpeg-bytes")
+    scan = Scan(notebook_id=notebook.id, filename=img_path.name, source_ref=str(img_path), file_hash=img_path.name)
+    db.add(scan)
+    db.flush()
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", image_path=str(img_path), status="transcribed")
+    db.add(page)
+    db.flush()
+    raw_json = {"lines": [{"n": 1, "text": "Our large group meeting", "new_paragraph": True}]}
+    run = Run(page_id=page.id, engine="cli", model="claude-sonnet-5-5", raw_json=raw_json)
+    db.add(run)
+    db.flush()
+    db.add(PageText(page_id=page.id, run_id=run.id, text="whatever"))
+    db.commit()
+
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db.add(ocr_run)
+    db.flush()
+    for i, text in enumerate(["Our", "large", "group", "meeting"]):
+        x0 = i * 100
+        db.add(
+            OcrWord(
+                ocr_run_id=ocr_run.id,
+                line=0,
+                text=text,
+                bbox={"vertices": [{"x": x0, "y": 10}, {"x": x0 + 90, "y": 10}, {"x": x0 + 90, "y": 30}, {"x": x0, "y": 30}]},
+            )
+        )
+    db.commit()
+    return project, notebook, page, run
+
+
+def test_backfill_fills_in_pages_with_no_cache_yet(db_session, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+    _project, _notebook, page, run = _make_transcribed_page(db_session, tmp_path)
+    assert run.line_anchors is None
+
+    cli.backfill_review_cache(project=None, force=False)
+
+    db_session.refresh(run)
+    assert run.line_anchors == [20.0]
+    assert run.cached_ocr_run_id is not None
+
+
+def test_backfill_is_a_cheap_noop_on_an_already_cached_page_without_force(db_session, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+    _project, _notebook, page, run = _make_transcribed_page(db_session, tmp_path)
+    cli.backfill_review_cache(project=None, force=False)
+    db_session.refresh(run)
+    cached_id = run.cached_ocr_run_id
+
+    import app.services.pages_review as pr
+
+    monkeypatch.setattr(pr, "locate_line", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not recompute")))
+
+    cli.backfill_review_cache(project=None, force=False)
+    db_session.refresh(run)
+    assert run.cached_ocr_run_id == cached_id
+
+
+def test_backfill_force_recomputes_an_already_cached_page(db_session, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+    _project, _notebook, page, run = _make_transcribed_page(db_session, tmp_path)
+    cli.backfill_review_cache(project=None, force=False)
+    db_session.refresh(run)
+    assert run.line_anchors is not None
+
+    calls = []
+    import app.services.pages_review as pr
+
+    real_locate_line = pr.locate_line
+    monkeypatch.setattr(pr, "locate_line", lambda *a, **k: (calls.append(1), real_locate_line(*a, **k))[1])
+
+    cli.backfill_review_cache(project=None, force=True)
+    assert len(calls) == 1  # actually recomputed, not skipped
+
+
+def test_backfill_scoped_to_one_project_leaves_others_untouched(db_session, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+    project_a, _nb_a, _page_a, run_a = _make_transcribed_page(db_session, tmp_path)
+    project_b, _nb_b, _page_b, run_b = _make_transcribed_page(db_session, tmp_path)
+
+    cli.backfill_review_cache(project=project_a.id, force=False)
+
+    db_session.refresh(run_a)
+    db_session.refresh(run_b)
+    assert run_a.line_anchors is not None
+    assert run_b.line_anchors is None

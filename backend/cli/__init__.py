@@ -109,6 +109,7 @@ def submit(
         UsageLimitError,
         require_transcription_enabled,
     )
+    from app.services.pages_review import ensure_review_cache
     from app.services.transcription_results import attach_transcription
 
     if ignore_enabled_gate and engine != "cli":
@@ -208,11 +209,53 @@ def submit(
                 attach_transcription(db, page, run, result)
                 done += 1
                 db.commit()
+                # Only safe once the transcription is actually committed
+                # -- see app/services/pages_review.py's module docstring.
+                ensure_review_cache(db, page)
             suffix = f", {skipped} skipped (malformed response -- retry later)" if skipped else ""
             typer.echo(f"Transcribed {done}/{len(pages)} pages via claude -p{suffix}")
         else:
             typer.echo(f"Unknown engine '{engine}'", err=True)
             raise typer.Exit(1)
+    finally:
+        db.close()
+
+
+@app.command()
+def backfill_review_cache(
+    project: str = None,
+    force: bool = typer.Option(False, "--force", help="Recompute even pages whose cache already matches their current OCR run."),
+):
+    """One-time (or re-runnable) backfill for app/services/pages_review.py's
+    line-position/flag-bbox cache: every already-transcribed page normally
+    gets this computed automatically the moment both its transcription
+    and its OCR land (whichever finishes second), but a page transcribed
+    and OCR'd *before* that caching existed has nothing cached yet.
+    `--force` is for the other case: the fusion algorithm itself changed
+    and existing cached positions should be recomputed, not just
+    backfilled where missing.
+    """
+    from app.models import Notebook, Page
+    from app.services.pages_review import ensure_review_cache
+
+    db = SessionLocal()
+    try:
+        query = db.query(Page).filter(Page.status.in_(["transcribed", "reviewed"]))
+        if project:
+            project_row = _get_project(db, project)
+            query = query.join(Notebook, Notebook.id == Page.notebook_id).filter(Notebook.project_id == project_row.id)
+        pages = query.all()
+
+        done = 0
+        for page in pages:
+            if force:
+                accepted_run = next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
+                if accepted_run is not None:
+                    accepted_run.cached_ocr_run_id = None
+                    db.commit()
+            ensure_review_cache(db, page)
+            done += 1
+        typer.echo(f"Checked {done} page(s)")
     finally:
         db.close()
 

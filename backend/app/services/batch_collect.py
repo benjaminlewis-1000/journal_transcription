@@ -8,6 +8,7 @@ from __future__ import annotations
 from sqlalchemy.orm import Session
 
 from app.models import Batch, Page, Project, Run
+from app.services.pages_review import ensure_review_cache
 from app.services.pricing import compute_cost
 from app.services.transcribe import BatchEngine
 from app.services.transcription_results import attach_transcription
@@ -29,6 +30,7 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
 
     results = engine.collect(batch.api_batch_id)
     collected = 0
+    transcribed_pages = []
     for entry in results:
         page_id = entry["custom_id"]
         run = db.query(Run).filter_by(page_id=page_id, batch_id=batch.id).one_or_none()
@@ -56,8 +58,16 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
 
         page = db.get(Page, page_id)
         attach_transcription(db, page, run, page_json)
+        transcribed_pages.append(page)
         collected += 1
 
     batch.status = "collected"
     db.commit()
+    # Only safe to resolve review positions once the transcription (and
+    # its Spans/PageText) is actually committed -- see
+    # app/services/pages_review.py's module docstring for why this runs
+    # here rather than at page-view time. OCR might not exist yet for a
+    # freshly-ingested page; ensure_review_cache no-ops until it does.
+    for page in transcribed_pages:
+        ensure_review_cache(db, page)
     return {"status": status, "collected": collected, "total_cost": sum(r.cost for r in batch.runs if r.cost)}

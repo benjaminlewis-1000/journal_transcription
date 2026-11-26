@@ -1,5 +1,5 @@
 from app.models import Notebook, OcrRun, OcrWord, Page, PageText, Project, Run, Scan, Span
-from app.services.pages_review import assemble_paragraph_text, build_review_detail
+from app.services.pages_review import assemble_paragraph_text, build_review_detail, ensure_review_cache
 
 OWNER = "admin-a"
 
@@ -135,3 +135,88 @@ def test_build_review_detail_falls_back_to_word_count_position_when_text_cant_ma
     assert detail["lines"][0]["y"] < line2_y < detail["lines"][2]["y"]
     assert detail["flags"][0]["bbox"] is not None
     assert detail["flags"][0]["bbox_approx"] is True
+
+
+def _add_ocr_words(db, page, texts):
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db.add(ocr_run)
+    db.flush()
+    for i, text in enumerate(texts):
+        x0 = i * 100
+        db.add(
+            OcrWord(
+                ocr_run_id=ocr_run.id,
+                line=0,
+                text=text,
+                bbox={"vertices": [{"x": x0, "y": 10}, {"x": x0 + 90, "y": 10}, {"x": x0 + 90, "y": 30}, {"x": x0, "y": 30}]},
+            )
+        )
+    db.commit()
+    return ocr_run
+
+
+def test_ensure_review_cache_noops_without_an_ocr_run(db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world", "new_paragraph": True}]}
+    page = _make_page_with_run(db_session, tmp_path, raw_json)
+    accepted_run = page.runs[0]
+
+    ensure_review_cache(db_session, page)
+
+    assert accepted_run.cached_ocr_run_id is None
+    assert accepted_run.line_anchors is None
+
+
+def test_ensure_review_cache_computes_and_persists_once(db_session, tmp_path, monkeypatch):
+    raw_json = {"lines": [{"n": 1, "text": "Our large group meeting", "new_paragraph": True}]}
+    span = Span(line=1, text="large", alts=[], reason="unclear", kind="uncertain")
+    page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+    ocr_run = _add_ocr_words(db_session, page, ["Our", "large", "group", "meeting"])
+
+    calls = []
+    import app.services.pages_review as pr
+
+    real_locate_line = pr.locate_line
+    monkeypatch.setattr(pr, "locate_line", lambda *a, **k: (calls.append(1), real_locate_line(*a, **k))[1])
+
+    ensure_review_cache(db_session, page)
+    accepted_run = page.runs[0]
+    assert accepted_run.cached_ocr_run_id == ocr_run.id
+    assert accepted_run.line_anchors == [20.0]
+    assert len(calls) == 1
+
+    # A second call against the same OCR run should be a pure cache hit --
+    # no further text matching at all.
+    ensure_review_cache(db_session, page)
+    assert len(calls) == 1
+
+
+def test_ensure_review_cache_recomputes_when_the_ocr_run_changes(db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Our large group meeting", "new_paragraph": True}]}
+    page = _make_page_with_run(db_session, tmp_path, raw_json)
+    first_ocr = _add_ocr_words(db_session, page, ["Our", "large", "group", "meeting"])
+
+    ensure_review_cache(db_session, page)
+    accepted_run = page.runs[0]
+    assert accepted_run.cached_ocr_run_id == first_ocr.id
+
+    second_ocr = _add_ocr_words(db_session, page, ["Our", "large", "group", "meeting"])
+    ensure_review_cache(db_session, page)
+    assert accepted_run.cached_ocr_run_id == second_ocr.id
+
+
+def test_build_review_detail_reads_cache_without_recomputing(db_session, tmp_path, monkeypatch):
+    raw_json = {"lines": [{"n": 1, "text": "Our large group meeting", "new_paragraph": True}]}
+    span = Span(line=1, text="large", alts=[], reason="unclear", kind="uncertain")
+    page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+    _add_ocr_words(db_session, page, ["Our", "large", "group", "meeting"])
+
+    build_review_detail(db_session, page)  # first call computes and caches
+
+    import app.services.pages_review as pr
+
+    monkeypatch.setattr(pr, "locate_line", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not recompute")))
+    monkeypatch.setattr(pr, "locate_phrase", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not recompute")))
+
+    detail = build_review_detail(db_session, page)  # second call must be a pure cache read
+    assert detail["flags"][0]["bbox"] == {"x0": 100, "y0": 10, "x1": 190, "y1": 30}
+    assert detail["lines"][0]["y"] == 20
