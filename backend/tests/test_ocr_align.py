@@ -1,10 +1,14 @@
 from app.services.ocr_align import (
     OcrWordLike,
+    Row,
+    cluster_rows,
     estimate_bbox_by_word_index,
     estimate_word_index,
     fuse_location_signals,
-    locate_line,
     locate_phrase,
+    map_line_to_row,
+    measure_row_pitch,
+    row_bbox,
 )
 
 
@@ -72,12 +76,6 @@ def test_locate_phrase_tolerates_a_misspelled_ocr_word():
     assert candidates[0].bbox["x0"] == 200  # "Elizabere" is the 3rd word (index 2)
 
 
-def test_locate_line_anchors_a_whole_line():
-    words = _words("Our", "large", "group", "meeting", "was", "on")
-    candidates = locate_line("Our large group meeting was on", words)
-    assert len(candidates) == 1
-    assert candidates[0].bbox["x0"] == 0
-    assert candidates[0].bbox["x1"] == 590  # last word ("on") ends at index 5 -> 5*100+90
 
 
 def test_estimate_word_index_maps_proportionally():
@@ -142,3 +140,75 @@ def test_fuse_location_signals_falls_back_to_estimate_without_any_candidates():
     bbox, is_approx = fuse_location_signals([], expected_word_index=2.0, approx_bbox=approx_bbox, n_ocr_words=5)
     assert bbox == approx_bbox
     assert is_approx is True
+
+
+def _word_at(text, x, y, h=80):
+    return OcrWordLike(text=text, bbox={"vertices": [{"x": x, "y": y}, {"x": x + 90, "y": y}, {"x": x + 90, "y": y + h}, {"x": x, "y": y + h}]})
+
+
+def test_cluster_rows_groups_by_vertical_proximity_not_reading_order():
+    # Two rows of words, interleaved out of row order in the input list
+    # (as Vision's own unreliable grouping might hand them to us) --
+    # clustering must still recover two clean rows, sorted top-to-bottom
+    # and left-to-right within each.
+    words = [
+        _word_at("world", 100, 10),
+        _word_at("second", 0, 200),
+        _word_at("hello", 0, 10),
+        _word_at("line", 100, 200),
+    ]
+    rows = cluster_rows(words)
+    assert len(rows) == 2
+    assert [w.text for w in rows[0].words] == ["hello", "world"]
+    assert [w.text for w in rows[1].words] == ["second", "line"]
+
+
+def test_cluster_rows_keeps_words_on_the_same_row_together():
+    words = [_word_at(f"w{i}", i * 100, 10 + (i % 2) * 5) for i in range(5)]  # tiny jitter, same row
+    rows = cluster_rows(words)
+    assert len(rows) == 1
+    assert len(rows[0].words) == 5
+
+
+def test_cluster_rows_returns_empty_without_words():
+    assert cluster_rows([]) == []
+
+
+def test_row_bbox_merges_a_rows_words():
+    row = cluster_rows([_word_at("a", 0, 10), _word_at("b", 100, 10)])[0]
+    assert row_bbox(row) == {"x0": 0, "y0": 10, "x1": 190, "y1": 90}
+
+
+def test_row_bbox_none_for_an_empty_row():
+    assert row_bbox(Row(words=[])) is None
+
+
+def test_map_line_to_row_anchors_both_ends_and_spreads_evenly_between():
+    # 10 transcript lines, 5 detected rows (some merged) -- first and
+    # last line/row pair up exactly; the rest spread proportionally.
+    assert map_line_to_row(0, num_lines=10, num_rows=5) == 0
+    assert map_line_to_row(9, num_lines=10, num_rows=5) == 4
+    assert map_line_to_row(4, num_lines=10, num_rows=5) == 2
+
+
+def test_map_line_to_row_handles_a_single_line_or_row():
+    assert map_line_to_row(0, num_lines=1, num_rows=5) == 0
+    assert map_line_to_row(0, num_lines=5, num_rows=1) == 0
+
+
+def test_map_line_to_row_none_without_any_rows():
+    assert map_line_to_row(0, num_lines=5, num_rows=0) is None
+
+
+def test_measure_row_pitch_is_the_median_gap_robust_to_one_outlier():
+    # Four evenly-spaced rows (gap 100) plus one pair sitting at gap 10
+    # apart (e.g. a row cluster_rows accidentally split in two) -- the
+    # median should report the real 100px pitch, not be dragged toward
+    # the one bad gap the way a mean would be.
+    rows = [Row(words=[_word_at("w", 0, y)]) for y in (0, 100, 200, 210, 310)]
+    assert measure_row_pitch(rows) == 100
+
+
+def test_measure_row_pitch_none_with_fewer_than_two_rows():
+    assert measure_row_pitch([]) is None
+    assert measure_row_pitch([Row(words=[_word_at("w", 0, 0)])]) is None

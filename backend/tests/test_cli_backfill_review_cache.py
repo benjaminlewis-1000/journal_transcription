@@ -82,7 +82,7 @@ def test_backfill_is_a_cheap_noop_on_an_already_cached_page_without_force(db_ses
 
     import app.services.pages_review as pr
 
-    monkeypatch.setattr(pr, "locate_line", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not recompute")))
+    monkeypatch.setattr(pr, "cluster_rows", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not recompute")))
 
     cli.backfill_review_cache(project=None, force=False)
     db_session.refresh(run)
@@ -99,8 +99,8 @@ def test_backfill_force_recomputes_an_already_cached_page(db_session, tmp_path, 
     calls = []
     import app.services.pages_review as pr
 
-    real_locate_line = pr.locate_line
-    monkeypatch.setattr(pr, "locate_line", lambda *a, **k: (calls.append(1), real_locate_line(*a, **k))[1])
+    real_cluster_rows = pr.cluster_rows
+    monkeypatch.setattr(pr, "cluster_rows", lambda *a, **k: (calls.append(1), real_cluster_rows(*a, **k))[1])
 
     cli.backfill_review_cache(project=None, force=True)
     assert len(calls) == 1  # actually recomputed, not skipped

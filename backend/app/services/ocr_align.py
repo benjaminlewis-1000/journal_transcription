@@ -6,10 +6,10 @@ actual page image.
 Two independent signals are fused, not chained as one's fallback for
 the other:
 
-1. **Text matching** (`locate_phrase`/`locate_line`): finds every
-   textually-plausible place a target string (a flagged phrase plus a
-   few words of real context, or a whole line) could align within the
-   page's OCR text, using an edit-distance "free start" approximate
+1. **Text matching** (`locate_phrase`): finds every textually-plausible
+   place a target string (a flagged phrase plus a few words of real
+   context) could align within a scope of OCR words, using an edit-
+   distance "free start" approximate
    substring search (Sellers' algorithm) rather than literal contiguous
    equality -- a scattered OCR misreading or a stray misplaced word next
    to the target no longer breaks the match outright. Each OCR run on a
@@ -38,10 +38,21 @@ nothing) when even the best-scoring candidate still disagrees with the
 position signal by more than `MAX_POSITION_DISAGREEMENT` -- strong
 enough evidence it's not actually the right one.
 
-Vision groups words by its own paragraph/line detection, which routinely
-disagrees with Claude's line breaks -- so all of this treats a page's
-OCR words as one flat, reading-order sequence, never Vision's own
-line/paragraph grouping.
+Vision's own per-word "line" field is not used for any of this --
+confirmed useless on a real page (68 groups for 31 real handwriting
+lines, some groups spanning several physical lines, others splintering
+a single line into scattered single-word groups). `cluster_rows`
+recovers real physical rows itself, by simple y-proximity among the raw
+word boxes, which turn out to be individually placed quite accurately
+even though Vision's own grouping of them is not. Both line position
+and flagged-word search then work within a specific row (or a small
+window of rows) rather than across the whole page's words as one flat
+sequence -- a given row is both far less ambiguous (a repeated word
+elsewhere on the page is irrelevant once search is scoped to one row)
+and, for line position specifically, directly answers "where is line N"
+by order (Claude's transcription prompt explicitly preserves physical
+line breaks, so transcript line N and detected row N should mean the
+same thing) rather than by searching for N's text at all.
 """
 from __future__ import annotations
 
@@ -81,6 +92,91 @@ class Candidate:
     cost: int
     normalized_cost: float
     word_index: float
+
+
+@dataclass
+class Row:
+    """One detected physical row of handwriting, words left-to-right."""
+
+    words: list[OcrWordLike]
+
+
+def _y_center(w: OcrWordLike) -> float:
+    ys = [v["y"] for v in w.bbox.get("vertices", [])]
+    return (min(ys) + max(ys)) / 2 if ys else 0.0
+
+
+def _height(w: OcrWordLike) -> float:
+    ys = [v["y"] for v in w.bbox.get("vertices", [])]
+    return (max(ys) - min(ys)) if ys else 0.0
+
+
+def cluster_rows(ocr_words: list[OcrWordLike], tolerance_fraction: float = 0.4) -> list[Row]:
+    """Groups OCR words into physical rows by vertical proximity alone,
+    sorted top-to-bottom (each row's words left-to-right) -- see the
+    module docstring for why Vision's own per-word "line" grouping isn't
+    used instead. Words are sorted by vertical center and then
+    chained: a word joins the current row if its center is within
+    `tolerance_fraction` of the page's own median word height of the
+    previous word added to that row -- scales with this page's actual
+    handwriting size/image resolution rather than a fixed pixel count.
+    """
+    if not ocr_words:
+        return []
+
+    items = sorted(ocr_words, key=_y_center)
+    heights = sorted(_height(w) for w in items)
+    median_height = heights[len(heights) // 2]
+    tolerance = max(1.0, median_height * tolerance_fraction)
+
+    groups: list[list[OcrWordLike]] = [[items[0]]]
+    for w in items[1:]:
+        if _y_center(w) - _y_center(groups[-1][-1]) <= tolerance:
+            groups[-1].append(w)
+        else:
+            groups.append([w])
+
+    return [Row(words=sorted(g, key=lambda w: min(v["x"] for v in w.bbox.get("vertices", [{"x": 0}])))) for g in groups]
+
+
+def row_bbox(row: Row) -> dict | None:
+    return _merge_bbox(row.words) if row.words else None
+
+
+def map_line_to_row(line_index: int, num_lines: int, num_rows: int) -> int | None:
+    """Maps a transcript line's (0-based) index to a detected row's
+    index by position, anchoring both ends: line 0 -> row 0, the last
+    line -> the last row, everything else spread evenly in between.
+    Both counts are expected to roughly agree (Claude's transcription
+    prompt explicitly preserves physical line breaks) even when they
+    don't match exactly (OCR missing or splitting a row) -- this is a
+    best-effort position, not a content match, so it degrades
+    gracefully rather than refusing when the counts differ.
+    """
+    if num_rows <= 0 or num_lines <= 0:
+        return None
+    if num_rows == 1 or num_lines == 1:
+        return 0
+    return round(line_index * (num_rows - 1) / (num_lines - 1))
+
+
+def measure_row_pitch(rows: list[Row]) -> float | None:
+    """The median pixel gap between consecutive detected rows' top
+    edges -- a page's real, measured line spacing (ruled notebook lines
+    are evenly spaced; detected rows should track that closely), used
+    in place of a rough page-span/line-count average. Median rather
+    than mean so the occasional pair of rows `cluster_rows` merged or
+    split doesn't skew the measurement everyone else gets corrected
+    against.
+    """
+    if len(rows) < 2:
+        return None
+    ys = sorted(row_bbox(r)["y0"] for r in rows if row_bbox(r) is not None)
+    if len(ys) < 2:
+        return None
+    gaps = sorted(b - a for a, b in zip(ys, ys[1:]))
+    mid = len(gaps) // 2
+    return gaps[mid] if len(gaps) % 2 else (gaps[mid - 1] + gaps[mid]) / 2
 
 
 def _merge_bbox(words: list[OcrWordLike]) -> dict:
@@ -227,13 +323,6 @@ def locate_phrase(context_before: str, phrase: str, context_after: str, ocr_word
     phrase_start = len(before) + (1 if before else 0)
     phrase_end = phrase_start + len(phrase)
     return _candidates(target, phrase_start, phrase_end, ocr_words)
-
-
-def locate_line(line_text: str, ocr_words: list[OcrWordLike]) -> list[Candidate]:
-    """Same mechanism, for anchoring a whole line's vertical position
-    rather than a flagged word within it (see app/services/pages_review.py).
-    """
-    return _candidates(line_text, 0, len(line_text), ocr_words)
 
 
 def estimate_word_index(start_word_index: int, word_count: int, total_words: int, n_ocr_words: int) -> float | None:

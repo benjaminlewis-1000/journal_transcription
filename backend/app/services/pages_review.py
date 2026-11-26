@@ -3,28 +3,43 @@ page: per-line text (with paragraph breaks), each open flag resolved to
 an image bounding box, and a vertical anchor for every line so the UI
 can place a line near where it actually sits on the page image.
 
-Two independent signals locate things on the image (see
-app/services/ocr_align.py for the full rationale): text matching against
-Vision's OCR words -- which can surface several comparably-good
-candidates, not just one -- and a content-blind estimate from how far
-into the transcript's own word sequence something sits.
-`fuse_location_signals` scores every text candidate against the
-estimate and picks whichever agrees best, rather than text matching
-picking a winner (or refusing on ambiguity) on its own first.
+**Line position** comes from `app/services/ocr_align.py`'s `cluster_rows`:
+Claude's transcription prompt explicitly preserves physical line breaks,
+so transcript line N and detected OCR row N should mean the same
+physical row of handwriting -- `map_line_to_row` pairs them up by
+*position*, not by searching for a line's text at all (confirmed far
+more reliable on a real page than fuzzy text search ever was: Vision's
+own per-word "line" field is useless for this -- 68 groups for 31 real
+lines on one page -- but clustering the raw word boxes ourselves by
+vertical proximity recovered all 31 rows in the right order). Any
+residual mismatch (OCR missing or merging a row) is smoothed by
+`_apply_even_spacing_cadence`, using the *measured* pixel pitch between
+real detected rows (robust via median to the rare merged/split one)
+rather than a rough page-span/line-count average.
 
-That fusion is real per-page compute -- confirmed measured at ~1s for a
-31-line, 8-flag page, almost all of it the edit-distance search's O(n*m)
-DP table -- so `ensure_review_cache` runs it *once*, as soon as both a
-transcription and an OCR run exist for a page (called from
-app/services/transcription_results.py right after a transcription lands,
-and from app/services/vision_ocr.py right after OCR lands -- whichever
-finishes second is what actually triggers the computation), and persists
-the result onto `Run.line_anchors`/`Span.bbox`/`Span.bbox_approx` rather
-than recomputing on every page view. `build_review_detail` itself only
-calls it as a safety net (a page whose cache is somehow missing or
-stale still gets a correct, if slower, first read) and otherwise just
-reads what's already there. `cli backfill-review-cache` runs it over
-every already-transcribed-and-OCR'd page for the one-time backfill this
+**Flagged-word position** still uses the two-signal fusion documented in
+ocr_align.py -- text matching (which can surface several comparably-good
+candidates, not just one) combined with a word-count estimate via
+`fuse_location_signals` -- but scoped to just the flag's own assigned
+row's words, not the whole page. That scoping is what the two-signal
+fusion alone couldn't give on its own: searching a few words instead of
+hundreds all but eliminates the chance of locking onto the wrong
+occurrence of a short/common word elsewhere on the page.
+
+All of this is real per-page compute -- confirmed measured at ~1s for a
+31-line, 8-flag page in an earlier version, almost all of it the edit-
+distance search's O(n*m) DP table -- so `ensure_review_cache` runs it
+*once*, as soon as both a transcription and an OCR run exist for a page
+(called from app/services/transcription_results.py right after a
+transcription lands, and from app/services/vision_ocr.py right after OCR
+lands -- whichever finishes second is what actually triggers the
+computation), and persists the result onto
+`Run.line_anchors`/`Span.bbox`/`Span.bbox_approx` rather than
+recomputing on every page view. `build_review_detail` itself only calls
+it as a safety net (a page whose cache is somehow missing or stale
+still gets a correct, if slower, first read) and otherwise just reads
+what's already there. `cli backfill-review-cache` runs it over every
+already-transcribed-and-OCR'd page for the one-time backfill this
 feature needed when it shipped.
 """
 from __future__ import annotations
@@ -34,11 +49,14 @@ from sqlalchemy.orm import Session
 from app.models import OcrRun, Page, Run
 from app.services.ocr_align import (
     OcrWordLike,
+    cluster_rows,
     estimate_bbox_by_word_index,
     estimate_word_index,
     fuse_location_signals,
-    locate_line,
     locate_phrase,
+    map_line_to_row,
+    measure_row_pitch,
+    row_bbox,
 )
 
 
@@ -92,52 +110,33 @@ def _line_word_counts(raw_lines: list[dict]) -> tuple[dict[int, int], dict[int, 
     return counts, cumulative, running
 
 
-def _apply_even_spacing_cadence(anchors: list[float | None], ocr_words: list[OcrWordLike]) -> None:
-    """Fills/corrects `anchors` in place assuming lines are evenly
-    spaced. The page's overall line pitch comes from real geometry
-    (the OCR vertical span divided by line count) rather than from any
-    single measured anchor, so it isn't thrown off by one or two bad
-    ones; combined with a robust (median) intercept from whichever
-    lines are already confidently placed, that gives a predicted
-    position for *every* line, confidently-matched or not.
+def _apply_even_spacing_cadence(anchors: list[float | None], pitch: float) -> None:
+    """Sets every anchor to its position on a perfectly uniform grid,
+    `pitch` pixels apart -- see `ocr_align.measure_row_pitch` for how
+    that's measured from real detected rows (far more precise than a
+    page-span/line-count average). The grid's offset (`intercept`) is
+    the median of `measured - pitch * i` over whichever lines already
+    have a measured anchor, robust to the rare bad one.
 
-    A line with no measured anchor at all is simply placed at its
-    predicted position. A line that *does* have one is left alone if
-    it's close enough to the prediction (real pages have some natural
-    variation in spacing) -- but pulled back toward the prediction,
-    clamped to within one `tolerance`, if it's too far off to be
-    believed. Confirmed necessary on a real page: two consecutive lines
-    each landed their own independently-confident text match only 8px
-    apart, which can't both be right for handwriting with real line
-    height. An earlier version of this fix discarded the implausible
-    one outright for interpolation to fill in blind; this pulls it
-    toward the page's own cadence instead of throwing the measurement
-    away, which is what produced visibly uneven spacing (an arbitrary
-    forced gap unrelated to the page's real rhythm) when tried.
+    Ruled notebook paper really is at fixed, near-exact pixel intervals
+    -- unlike natural handwriting-size variation, there's no real
+    "normal variation" in *line position* worth preserving, so every
+    line's final position is read directly off the grid rather than
+    kept at its own (noisier) individual measurement. An earlier version
+    of this only pulled a measurement back when it strayed past a
+    tolerance band, which still let real pages show far-from-uniform
+    gaps (tens of pixels off) that a ruled page should never have.
     """
     known = [(i, v) for i, v in enumerate(anchors) if v is not None]
     if not known:
         return
-
-    ys = [v["y"] for w in ocr_words for v in w.bbox.get("vertices", [])]
-    page_span = (max(ys) - min(ys)) if ys else (known[-1][1] - known[0][1])
-    pitch = max(1.0, page_span / len(anchors))
-    tolerance = 0.4 * pitch
 
     offsets = sorted(v - pitch * i for i, v in known)
     mid = len(offsets) // 2
     intercept = offsets[mid] if len(offsets) % 2 else (offsets[mid - 1] + offsets[mid]) / 2
 
     for i in range(len(anchors)):
-        predicted = intercept + pitch * i
-        if anchors[i] is None:
-            anchors[i] = predicted
-            continue
-        deviation = anchors[i] - predicted
-        if deviation > tolerance:
-            anchors[i] = predicted + tolerance
-        elif deviation < -tolerance:
-            anchors[i] = predicted - tolerance
+        anchors[i] = intercept + pitch * i
 
 
 def assemble_paragraph_text(lines: list[dict]) -> str:
@@ -166,56 +165,61 @@ def _accepted_run(page: Page) -> Run | None:
 
 
 def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple[list[float | None], list[tuple[dict | None, bool]]]:
-    """The actual fusion work (see module docstring) -- pulled out on
-    its own so `ensure_review_cache` can call it once and persist the
+    """The actual positioning work (see module docstring) -- pulled out
+    on its own so `ensure_review_cache` can call it once and persist the
     result, instead of it living inline in `build_review_detail` and
     re-running on every page view.
     """
     raw_lines = accepted_run.raw_json.get("lines", [])
     spans = accepted_run.spans
-    _counts, cumulative_before, total_words = _line_word_counts(raw_lines)
+    counts, cumulative_before, total_words = _line_word_counts(raw_lines)
+
+    rows = cluster_rows(ocr_words) if ocr_words else []
+    row_for_line_index = [map_line_to_row(i, len(raw_lines), len(rows)) for i in range(len(raw_lines))]
+    row_for_n = {raw_lines[i]["n"]: row_for_line_index[i] for i in range(len(raw_lines))}
 
     flag_results: list[tuple[dict | None, bool]] = []
     for s in spans:
-        if not ocr_words:
+        row_idx = row_for_n.get(s.line)
+        row_words = rows[row_idx].words if row_idx is not None else []
+        if not row_words:
             flag_results.append((None, False))
             continue
         before, after, words_before_in_line = _context_for_flag(raw_lines, s.line, s.text)
-        candidates = locate_phrase(before, s.text, after, ocr_words)
-        start_word_index = cumulative_before.get(s.line, 0) + (words_before_in_line or 0)
+        candidates = locate_phrase(before, s.text, after, row_words)
         word_count = len(s.text.split())
-        expected_idx = estimate_word_index(start_word_index, word_count, total_words, len(ocr_words))
-        approx = estimate_bbox_by_word_index(start_word_index, word_count, total_words, ocr_words)
-        flag_results.append(fuse_location_signals(candidates, expected_idx, approx, len(ocr_words)))
+        line_word_count = counts.get(s.line, 0)
+        expected_idx = estimate_word_index(words_before_in_line or 0, word_count, line_word_count, len(row_words))
+        approx = estimate_bbox_by_word_index(words_before_in_line or 0, word_count, line_word_count, row_words)
+        flag_results.append(fuse_location_signals(candidates, expected_idx, approx, len(row_words)))
 
-    # Lines are evenly spaced in practice, which word-count estimation
-    # doesn't assume and text matching can't always confirm -- so a
-    # line without a *confident* match isn't independently estimated
-    # here (unlike flags above). Only confident matches seed `anchors`
-    # (at the match's top edge, `y0` -- the CSS `top` the frontend
-    # positions a line's box at needs a top-edge coordinate, not the
-    # vertical center `(y0+y1)/2` used here previously, which pushed
-    # every rendered line down by about half a line's height on every
-    # page); `_apply_even_spacing_cadence` then fills every gap, and
-    # pulls any confident match that's inconsistent with the page's
-    # own line rhythm back into line, in one pass.
+    # A transcript line's position comes from its assigned row's own top
+    # edge (`y0`, not the vertical center `(y0+y1)/2` used here
+    # previously -- the CSS `top` the frontend positions a line's box at
+    # needs a top-edge coordinate, not a midpoint, or every rendered
+    # line ends up visibly below where it really sits).
     anchors: list[float | None] = []
-    for line in raw_lines:
-        candidates = locate_line(line["text"], ocr_words) if ocr_words else []
-        expected_idx = estimate_word_index(cumulative_before[line["n"]], _counts[line["n"]], total_words, len(ocr_words))
-        approx = estimate_bbox_by_word_index(cumulative_before[line["n"]], _counts[line["n"]], total_words, ocr_words)
-        bbox, is_approx = fuse_location_signals(candidates, expected_idx, approx, len(ocr_words))
-        anchors.append(bbox["y0"] if (bbox is not None and not is_approx) else None)
+    for i in range(len(raw_lines)):
+        row_idx = row_for_line_index[i]
+        bbox = row_bbox(rows[row_idx]) if row_idx is not None else None
+        anchors.append(bbox["y0"] if bbox else None)
 
     if not any(a is not None for a in anchors):
-        # Nothing on the whole page matched confidently -- no cadence to
-        # measure, so fall back to the word-count estimate rather than
+        # No rows detected at all (e.g. OCR found nothing) -- fall back
+        # to the word-count estimate across the whole page rather than
         # leave the page with no positions at all.
         for i, line in enumerate(raw_lines):
-            approx = estimate_bbox_by_word_index(cumulative_before[line["n"]], _counts[line["n"]], total_words, ocr_words)
+            approx = estimate_bbox_by_word_index(cumulative_before[line["n"]], counts[line["n"]], total_words, ocr_words)
             anchors[i] = approx["y0"] if approx else None
     else:
-        _apply_even_spacing_cadence(anchors, ocr_words)
+        pitch = measure_row_pitch(rows)
+        if pitch is None:
+            # Fewer than 2 rows to measure a real gap from -- fall back
+            # to a page-span/line-count average for the cadence pass.
+            ys = [v["y"] for w in ocr_words for v in w.bbox.get("vertices", [])]
+            page_span = (max(ys) - min(ys)) if ys else 0
+            pitch = max(1.0, page_span / max(1, len(raw_lines)))
+        _apply_even_spacing_cadence(anchors, pitch)
 
     return anchors, flag_results
 

@@ -185,8 +185,8 @@ def test_ensure_review_cache_computes_and_persists_once(db_session, tmp_path, mo
     calls = []
     import app.services.pages_review as pr
 
-    real_locate_line = pr.locate_line
-    monkeypatch.setattr(pr, "locate_line", lambda *a, **k: (calls.append(1), real_locate_line(*a, **k))[1])
+    real_cluster_rows = pr.cluster_rows
+    monkeypatch.setattr(pr, "cluster_rows", lambda *a, **k: (calls.append(1), real_cluster_rows(*a, **k))[1])
 
     ensure_review_cache(db_session, page)
     accepted_run = page.runs[0]
@@ -224,7 +224,7 @@ def test_build_review_detail_reads_cache_without_recomputing(db_session, tmp_pat
 
     import app.services.pages_review as pr
 
-    monkeypatch.setattr(pr, "locate_line", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not recompute")))
+    monkeypatch.setattr(pr, "cluster_rows", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not recompute")))
     monkeypatch.setattr(pr, "locate_phrase", lambda *a, **k: (_ for _ in ()).throw(AssertionError("should not recompute")))
 
     detail = build_review_detail(db_session, page)  # second call must be a pure cache read
@@ -232,57 +232,46 @@ def test_build_review_detail_reads_cache_without_recomputing(db_session, tmp_pat
     assert detail["lines"][0]["y"] == 10
 
 
-def _ocr_words_spanning(y0, y1, n=10):
-    return [OcrWordLike(text=f"w{i}", bbox={"vertices": [{"x": 0, "y": y0}, {"x": 90, "y": y0}, {"x": 90, "y": y1}, {"x": 0, "y": y1}]}) for i in range(n)]
-
-
-def test_apply_even_spacing_cadence_fills_gaps_at_the_page_pitch():
-    # page_span=100 over 5 lines -> pitch 20, matching the known anchors'
-    # own spacing exactly, so the gaps fill in consistently with them.
+def test_apply_even_spacing_cadence_fills_gaps_at_the_given_pitch():
+    # Known anchors at 100/140, two lines apart -> pitch 20 matches them
+    # exactly, so the gaps fill in consistently.
     anchors = [None, None, 100.0, None, 140.0]
-    ocr_words = _ocr_words_spanning(0, 100)
 
-    _apply_even_spacing_cadence(anchors, ocr_words)
+    _apply_even_spacing_cadence(anchors, pitch=20)
 
     assert anchors == [60.0, 80.0, 100.0, 120.0, 140.0]
 
 
 def test_apply_even_spacing_cadence_projects_a_full_cadence_from_one_known_anchor():
-    # Even a single known anchor still projects the *page's own* pitch
-    # (span 30 over 3 lines -> 10/line) through it, rather than holding
-    # every other line flat at the one known value.
+    # Even a single known anchor still projects the given pitch through
+    # it, rather than holding every other line flat at the one known
+    # value.
     anchors = [None, 50.0, None]
-    ocr_words = _ocr_words_spanning(0, 30)
 
-    _apply_even_spacing_cadence(anchors, ocr_words)
+    _apply_even_spacing_cadence(anchors, pitch=10)
 
     assert anchors == [40.0, 50.0, 60.0]
 
 
-def test_apply_even_spacing_cadence_pulls_a_severe_outlier_back_without_discarding_it():
-    # Confirmed happening on a real page: two consecutive lines each got
-    # their own independently-confident text match, only 8px apart --
-    # physically impossible for two distinct lines of real handwriting
-    # height. index1's measured value (108) is pulled back toward its
-    # predicted cadence position (250), clamped to the tolerance
-    # boundary (190) rather than discarded for interpolation to guess
-    # at, or left at its own implausible value, or snapped all the way
-    # to the raw prediction.
+def test_apply_even_spacing_cadence_snaps_every_line_onto_the_uniform_grid():
+    # Ruled notebook paper is at fixed, near-exact pixel intervals --
+    # confirmed necessary on a real page: a tolerance-clamp approach
+    # tried here previously still left gaps ranging 33-144px on one
+    # real page, which a ruled page should never show. index1's
+    # measured value (108, implausibly only 8px below index0 -- two
+    # distinct lines can't really be that close) is snapped fully onto
+    # the grid (250), not just pulled partway toward it.
     anchors = [100.0, 108.0, 400.0]
-    ocr_words = _ocr_words_spanning(0, 450)  # span 450 over 3 lines -> pitch 150
 
-    _apply_even_spacing_cadence(anchors, ocr_words)
+    _apply_even_spacing_cadence(anchors, pitch=150)
 
-    assert anchors[0] == 100.0
-    assert anchors[2] == 400.0
-    assert anchors[1] == 190.0  # predicted 250, clamped by the 60px tolerance
+    assert anchors == [100.0, 250.0, 400.0]
 
 
-def test_apply_even_spacing_cadence_leaves_well_spaced_anchors_untouched():
+def test_apply_even_spacing_cadence_snaps_even_a_well_spaced_anchor_onto_the_grid():
     anchors = [100.0, 250.0, 400.0, 550.0]
-    ocr_words = _ocr_words_spanning(0, 600)  # span 600 over 4 lines -> pitch 150, matching exactly
 
-    _apply_even_spacing_cadence(anchors, ocr_words)
+    _apply_even_spacing_cadence(anchors, pitch=150)  # already matches the anchors' own spacing exactly
 
     assert anchors == [100.0, 250.0, 400.0, 550.0]
 
