@@ -1,5 +1,5 @@
 import { Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Stack, Text, TextInput, Title } from "@mantine/core";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, ReviewFlag, ReviewLine, ReviewPage } from "../api/client";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
@@ -80,22 +80,20 @@ function layoutLineFlags(
 // the *source scan*, and a scan can be a few thousand pixels tall. Scaling
 // the image down to fit a normal browser column width shrinks that same
 // pitch down to just a few rendered pixels -- tighter than even one line
-// of normal-sized text can fit in, which is what caused lines to visibly
-// overlap the more a page's transcript ran long (confirmed on a real
-// page: short lines just barely survived, but one long inserted line
-// cascaded into overlapping every line after it). Shrinking the line
-// text's own font size when the rendered pitch is tight (see fontSizePx
-// below) buys back a lot of that room without touching layout width at
-// all; the sequential overlap clamp below is the backstop for whatever's
-// still too long to fit even at the smallest readable size.
+// of normal-sized text can fit in. A line's position has to stay an exact
+// multiple of that pitch (no per-line adjustment, ever -- an earlier
+// version let an overlong line push itself and everything after it down
+// a little to avoid overlapping, which looked like "the spacing is wrong
+// again" even though the underlying grid never moved). What actually
+// keeps every row exactly on the grid is: text never wraps (see
+// `whiteSpace: "nowrap"` below, so a row is always exactly one line
+// tall regardless of content length -- it scrolls sideways instead), and
+// the font shrinks when the pitch is tight so that one line's own natural
+// height still fits inside its slot.
 const MIN_FONT_PX = 9;
 const MAX_FONT_PX = 14; // matches Mantine's "sm" Text size, the previous fixed size
 const LINE_HEIGHT_RATIO = 1.55; // Mantine's default body line-height multiplier
 const LINE_PADDING_BLOCK = 2;
-// The minimum gap enforced between one line's measured bottom and the
-// next line's top, however far the next one's own scaled anchor would
-// otherwise place it.
-const MIN_LINE_GAP_PX = 2;
 
 function medianGap(values: number[]): number | null {
   if (values.length < 2) return null;
@@ -180,14 +178,6 @@ export default function TranscriptionReview() {
   const [imgNaturalSize, setImgNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [imgRenderedSize, setImgRenderedSize] = useState<{ w: number; h: number } | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
-  // Final, post-overlap-clamp top position for each line (keyed by line
-  // number) -- see the useLayoutEffect below. Starts empty each page load;
-  // falls back to the raw scaled anchor until the first measurement pass
-  // fills it in (same one-paint-then-correct tradeoff as the ResizeObserver
-  // effect below: a brief, self-correcting flash beats a persistent wrong
-  // position).
-  const [lineTops, setLineTops] = useState<Record<number, number>>({});
-  const lineBoxRefs = useRef<Record<number, HTMLDivElement | null>>({});
   useActivityHeartbeat(projectId ?? null);
 
   // Kept current every render so the unmount effect below (whose own
@@ -267,7 +257,6 @@ export default function TranscriptionReview() {
       setActiveFlagId(null);
       setImgNaturalSize(null);
       setImgRenderedSize(null);
-      setLineTops({});
     });
   };
 
@@ -325,33 +314,6 @@ export default function TranscriptionReview() {
     renderedPitch !== null
       ? Math.min(MAX_FONT_PX, Math.max(MIN_FONT_PX, Math.floor((renderedPitch - LINE_PADDING_BLOCK * 2) / LINE_HEIGHT_RATIO)))
       : MAX_FONT_PX;
-
-  // Each line's "true" position is its scaled anchor, but a line that
-  // wraps to more than one visual row (even at the shrunk font size) can
-  // still run into the next anchor -- the layout effect below walks the
-  // list in order, using each line's *measured* rendered height, and
-  // never lets one start above where the previous one actually ended
-  // (plus a small gap). Until that first measurement pass lands, every
-  // line just uses its raw scaled anchor (lineTops starts empty each page
-  // load) -- a line that needs more room than its slot simply pushes
-  // every line after it down a little, and the page scrolls further to
-  // show it, same as any other normal-flow content running long.
-  useLayoutEffect(() => {
-    if (scale === null) return;
-    let prevBottom = -Infinity;
-    const next: Record<number, number> = {};
-    for (const line of lines) {
-      const scaledTop = line.y !== null ? line.y * scale : prevBottom + MIN_LINE_GAP_PX;
-      const top = Math.max(scaledTop, prevBottom + MIN_LINE_GAP_PX);
-      next[line.n] = top;
-      const el = lineBoxRefs.current[line.n];
-      prevBottom = top + (el ? el.offsetHeight : fontSizePx * LINE_HEIGHT_RATIO + LINE_PADDING_BLOCK * 2);
-    }
-    setLineTops(next);
-    // fontSizePx intentionally excluded -- it only affects the *fallback*
-    // height estimate used before refs exist yet, not a real measurement.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, scale]);
 
   if (!projectId) return null;
 
@@ -514,10 +476,26 @@ export default function TranscriptionReview() {
             </Box>
           </Box>
 
-          <Box pos="relative" flex={1} style={{ minHeight: imgRenderedSize?.h ?? undefined }}>
-            {lines.map((line, i) => {
+          {/* overflowX: auto, not wrapping -- a line's text never wraps
+              (see `whiteSpace: "nowrap"` below), so its row is always
+              exactly one line tall regardless of content length, which is
+              what keeps every row's position an exact multiple of the
+              page's uniform line pitch. A line too long to fit the
+              column's width just scrolls sideways instead of wrapping (or
+              shifting any line's vertical position). */}
+          <Box pos="relative" flex={1} style={{ minHeight: imgRenderedSize?.h ?? undefined, overflowX: "auto" }}>
+            {lines.map((line) => {
               const lineFlags = flags.filter((f) => f.line === line.n);
-              const top = lineTops[line.n] ?? (line.y !== null && scale !== null ? line.y * scale : null);
+              // Exactly the scaled anchor, nothing else added -- the
+              // backend already guarantees every gap between lines is
+              // identical (see pages_review.py's
+              // _apply_even_spacing_cadence), and this is the one place
+              // that has to not disturb that: no extra margin, no
+              // content-driven adjustment. A line whose text needs more
+              // room than its slot just overflows past it visually
+              // rather than shifting its own (or any other line's)
+              // position off the uniform grid.
+              const top = line.y !== null && scale !== null ? line.y * scale : null;
               const isEditing = editingLineN === line.n;
 
               let content: React.ReactNode = line.text;
@@ -555,9 +533,14 @@ export default function TranscriptionReview() {
               return (
                 <Box
                   key={line.n}
-                  ref={(el: HTMLDivElement | null) => (lineBoxRefs.current[line.n] = el)}
                   pos={top !== null ? "absolute" : "static"}
-                  style={{ top: top ?? undefined, marginTop: line.new_paragraph && i > 0 ? 10 : 0, width: "100%" }}
+                  // width is the column's own full width for a line with
+                  // no flags (nothing to interact with past the visible
+                  // edge), but an *unwrapped* line needs to size to its
+                  // own text instead -- a width:100% box can't be scrolled
+                  // into by the ancestor's overflow-x, since nothing about
+                  // it would ever report being wider than the column.
+                  style={{ top: top ?? undefined, width: "max-content", minWidth: "100%" }}
                 >
                   {isEditing ? (
                     <TextInput
@@ -573,7 +556,7 @@ export default function TranscriptionReview() {
                         setEditingLineN(null);
                         if (projectId && current) autosaveLines(projectId, current.page_id, lines);
                       }}
-                      styles={{ input: { fontFamily: "monospace", fontSize: fontSizePx, minHeight: "unset", height: "auto" } }}
+                      styles={{ input: { fontFamily: "monospace", fontSize: fontSizePx, minHeight: "unset", height: "auto", whiteSpace: "nowrap" } }}
                     />
                   ) : (
                     <Text
@@ -583,6 +566,7 @@ export default function TranscriptionReview() {
                         lineHeight: LINE_HEIGHT_RATIO,
                         cursor: "text",
                         paddingBlock: LINE_PADDING_BLOCK,
+                        whiteSpace: "nowrap",
                       }}
                       onClick={() => setEditingLineN(line.n)}
                     >
