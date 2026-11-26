@@ -117,6 +117,38 @@ def _interpolate(anchors: list[float | None]) -> None:
             anchors[i] = after[0][1]
 
 
+def _enforce_monotonic_spacing(anchors: list[float | None], ocr_words: list[OcrWordLike]) -> None:
+    """Line order from the transcript is ground truth (the same trust
+    `pages.seq` gets elsewhere) -- a later line's anchor should never
+    sit at or above an earlier one's. Confirmed happening on a real
+    page: several *consecutive* lines with no confident text match (a
+    stretch Vision read badly) each fall back independently to the
+    word-count estimate, which only guarantees increasing order against
+    the *transcript's* own word sequence, not against Vision's own
+    bounding-box order for the specific OCR words that estimate lands
+    on -- Vision's reading order can wobble locally exactly where it's
+    struggling, which is exactly where several estimates in a row end
+    up landing. Clamps each anchor to at least `min_gap` below the
+    previous one (forward-only: a confident early anchor is never
+    pulled down to accommodate a later one) instead of letting it jump
+    backward or crowd up against it.
+    """
+    positioned = [(i, v) for i, v in enumerate(anchors) if v is not None]
+    if len(positioned) < 2:
+        return
+    ys = [v["y"] for w in ocr_words for v in w.bbox.get("vertices", [])]
+    page_span = (max(ys) - min(ys)) if ys else (positioned[-1][1] - positioned[0][1])
+    expected_line_height = max(1.0, page_span / len(anchors))
+    min_gap = 0.4 * expected_line_height
+
+    prev = None
+    for i, v in positioned:
+        if prev is not None and v < prev + min_gap:
+            v = prev + min_gap
+            anchors[i] = v
+        prev = v
+
+
 def assemble_paragraph_text(lines: list[dict]) -> str:
     """Turns edited per-line text back into the flowing, paragraph-broken
     text that `page_text.text` actually stores (and that downstream
@@ -173,6 +205,7 @@ def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple
         bbox, _ = fuse_location_signals(candidates, expected_idx, approx, len(ocr_words))
         anchors.append((bbox["y0"] + bbox["y1"]) / 2 if bbox else None)
     _interpolate(anchors)
+    _enforce_monotonic_spacing(anchors, ocr_words)
 
     return anchors, flag_results
 

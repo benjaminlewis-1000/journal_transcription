@@ -1,5 +1,11 @@
 from app.models import Notebook, OcrRun, OcrWord, Page, PageText, Project, Run, Scan, Span
-from app.services.pages_review import assemble_paragraph_text, build_review_detail, ensure_review_cache
+from app.services.ocr_align import OcrWordLike
+from app.services.pages_review import (
+    _enforce_monotonic_spacing,
+    assemble_paragraph_text,
+    build_review_detail,
+    ensure_review_cache,
+)
 
 OWNER = "admin-a"
 
@@ -220,3 +226,86 @@ def test_build_review_detail_reads_cache_without_recomputing(db_session, tmp_pat
     detail = build_review_detail(db_session, page)  # second call must be a pure cache read
     assert detail["flags"][0]["bbox"] == {"x0": 100, "y0": 10, "x1": 190, "y1": 30}
     assert detail["lines"][0]["y"] == 20
+
+
+def _ocr_words_spanning(y0, y1, n=10):
+    return [OcrWordLike(text=f"w{i}", bbox={"vertices": [{"x": 0, "y": y0}, {"x": 90, "y": y0}, {"x": 90, "y": y1}, {"x": 0, "y": y1}]}) for i in range(n)]
+
+
+def test_enforce_monotonic_spacing_fixes_a_reversal():
+    # Confirmed happening on a real page: a stretch of consecutive lines
+    # with no confident text match each fell back to the word-count
+    # estimate independently, and Vision's own OCR word order wobbled
+    # enough in that stretch to put a later line's estimate *above* an
+    # earlier line's.
+    anchors = [100.0, 200.0, 180.0, 400.0]  # index 2 is a reversal vs index 1
+    ocr_words = _ocr_words_spanning(0, 1000)
+
+    _enforce_monotonic_spacing(anchors, ocr_words)
+
+    assert anchors[0] < anchors[1] < anchors[2] < anchors[3]
+
+
+def test_enforce_monotonic_spacing_leaves_well_spaced_anchors_untouched():
+    anchors = [100.0, 250.0, 400.0, 550.0]
+    ocr_words = _ocr_words_spanning(0, 1000)
+
+    _enforce_monotonic_spacing(anchors, ocr_words)
+
+    assert anchors == [100.0, 250.0, 400.0, 550.0]
+
+
+def test_enforce_monotonic_spacing_pushes_apart_a_near_zero_gap():
+    anchors = [100.0, 101.0, 500.0]  # lines 0 and 1 are nearly on top of each other
+    ocr_words = _ocr_words_spanning(0, 1000)
+
+    _enforce_monotonic_spacing(anchors, ocr_words)
+
+    assert anchors[1] - anchors[0] > 1.0
+    assert anchors[0] < anchors[1] < anchors[2]
+
+
+def test_build_review_detail_fixes_reversed_lines_from_a_bad_ocr_stretch(db_session, tmp_path):
+    """Reproduces the real page's exact failure mode: lines in the
+    middle of the page whose text doesn't match OCR at all (garbled
+    handwriting) fall back to the word-count estimate, and that
+    estimate alone put a later line above an earlier one.
+    """
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "Our large group meeting was", "new_paragraph": True},
+            {"n": 2, "text": "zxqvwm kjhgfd plonkt wabble", "new_paragraph": False},  # no OCR match at all
+            {"n": 3, "text": "frobnicate squiggly nonsense", "new_paragraph": False},  # no OCR match at all
+            {"n": 4, "text": "held on Tuesday afternoon here", "new_paragraph": False},
+        ]
+    }
+    page = _make_page_with_run(db_session, tmp_path, raw_json)
+
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db_session.add(ocr_run)
+    db_session.flush()
+    # Line 1 and line 4's real words are far apart (y 10 and y 400), but
+    # the handful of OCR words standing in for the garbled middle
+    # stretch are deliberately out of y-order with each other.
+    words = [
+        ("Our", 10), ("large", 10), ("group", 10), ("meeting", 10), ("was", 10),
+        ("blah1", 250), ("blah2", 200), ("blah3", 150), ("blah4", 230),
+        ("held", 400), ("on", 400), ("Tuesday", 400), ("afternoon", 400), ("here", 400),
+    ]
+    for i, (text, y) in enumerate(words):
+        db_session.add(
+            OcrWord(
+                ocr_run_id=ocr_run.id,
+                line=0,
+                text=text,
+                bbox={"vertices": [{"x": i * 100, "y": y}, {"x": i * 100 + 90, "y": y}, {"x": i * 100 + 90, "y": y + 20}, {"x": i * 100, "y": y + 20}]},
+            )
+        )
+    db_session.commit()
+
+    detail = build_review_detail(db_session, page)
+
+    ys = [l["y"] for l in detail["lines"]]
+    assert all(y is not None for y in ys)
+    assert ys == sorted(ys)
+    assert len(set(ys)) == len(ys)  # strictly increasing, not just non-decreasing
