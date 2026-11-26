@@ -2,6 +2,7 @@ from app.models import Notebook, OcrRun, OcrWord, Page, PageText, Project, Run, 
 from app.services.ocr_align import OcrWordLike
 from app.services.pages_review import (
     _enforce_monotonic_spacing,
+    _interpolate,
     assemble_paragraph_text,
     build_review_detail,
     ensure_review_cache,
@@ -91,14 +92,15 @@ def test_build_review_detail_resolves_bbox_from_ocr_words(db_session, tmp_path):
 
     assert detail["flags"][0]["bbox"] == {"x0": 100, "y0": 10, "x1": 190, "y1": 30}
     assert detail["flags"][0]["bbox_approx"] is False
-    assert detail["lines"][0]["y"] == 20  # midpoint of the whole line's merged bbox (y0=10, y1=30)
+    assert detail["lines"][0]["y"] == 10  # top edge of the whole line's merged bbox (y0=10, y1=30)
 
 
-def test_build_review_detail_falls_back_to_word_count_position_when_text_cant_match(db_session, tmp_path):
+def test_build_review_detail_interpolates_a_line_with_no_confident_match_between_its_neighbors(db_session, tmp_path):
     """OCR exists, but reads this line's words so differently from the
     model's transcription that no text match is confident -- the line
-    should still get a position (just an approximate one, from how far
-    into the page's own word sequence it sits) rather than None.
+    should still get a position (interpolated between its confidently-
+    matched neighbors, assuming even line spacing) rather than None or
+    an independent, noisier word-count estimate of its own.
     """
     raw_json = {
         "lines": [
@@ -136,9 +138,12 @@ def test_build_review_detail_falls_back_to_word_count_position_when_text_cant_ma
 
     line2_y = detail["lines"][1]["y"]
     assert line2_y is not None
-    # Should land in the middle third of the page (where the 2nd of 3
-    # equal-sized lines belongs), not None and not pinned to line 1 or 3.
+    # Interpolated strictly between its two confidently-matched
+    # neighbors, not pinned to either one.
     assert detail["lines"][0]["y"] < line2_y < detail["lines"][2]["y"]
+    # The flagged word within that same line still uses its own
+    # word-count estimate -- that assumption (evenly spaced *lines*)
+    # doesn't apply to where a word sits *within* a line.
     assert detail["flags"][0]["bbox"] is not None
     assert detail["flags"][0]["bbox_approx"] is True
 
@@ -187,7 +192,7 @@ def test_ensure_review_cache_computes_and_persists_once(db_session, tmp_path, mo
     ensure_review_cache(db_session, page)
     accepted_run = page.runs[0]
     assert accepted_run.cached_ocr_run_id == ocr_run.id
-    assert accepted_run.line_anchors == [20.0]
+    assert accepted_run.line_anchors == [10.0]  # top edge, not the midpoint
     assert len(calls) == 1
 
     # A second call against the same OCR run should be a pure cache hit --
@@ -225,7 +230,22 @@ def test_build_review_detail_reads_cache_without_recomputing(db_session, tmp_pat
 
     detail = build_review_detail(db_session, page)  # second call must be a pure cache read
     assert detail["flags"][0]["bbox"] == {"x0": 100, "y0": 10, "x1": 190, "y1": 30}
-    assert detail["lines"][0]["y"] == 20
+    assert detail["lines"][0]["y"] == 10
+
+
+def test_interpolate_extrapolates_leading_and_trailing_gaps_at_the_average_pitch():
+    # Known anchors at index 2 (y=100) and index 4 (y=140) -> pitch 20
+    # per line. Indices 0,1 (before) and 5,6 (after) should extrapolate
+    # outward at that pitch, not flat-copy the nearest known value.
+    anchors = [None, None, 100.0, None, 140.0, None, None]
+    _interpolate(anchors)
+    assert anchors == [60.0, 80.0, 100.0, 120.0, 140.0, 160.0, 180.0]
+
+
+def test_interpolate_holds_steady_with_only_one_known_anchor():
+    anchors = [None, 50.0, None]
+    _interpolate(anchors)
+    assert anchors == [50.0, 50.0, 50.0]
 
 
 def _ocr_words_spanning(y0, y1, n=10):

@@ -93,15 +93,28 @@ def _line_word_counts(raw_lines: list[dict]) -> tuple[dict[int, int], dict[int, 
 
 
 def _interpolate(anchors: list[float | None]) -> None:
-    """Last-resort gap filler for the rare case neither signal placed a
-    line at all (e.g. the page has zero OCR words). Fills `None` entries
-    in place by linear interpolation between their nearest positioned
-    neighbors; a leading/trailing gap copies the nearest known value
-    rather than extrapolating past it.
+    """Fills `None` entries in place by assuming lines are evenly
+    spaced: linear interpolation between the nearest known (confident)
+    neighbors on either side, or extrapolation past the first/last
+    known line at the *average* pitch measured between all known
+    neighbors -- not a flat copy of the nearest value, which used to
+    bunch every leading/trailing unknown line onto the exact same y.
     """
     known = [(i, v) for i, v in enumerate(anchors) if v is not None]
     if not known:
         return
+    if len(known) == 1:
+        # No pitch to measure with only one known anchor on the whole
+        # page -- nothing better to do than hold every other line at it.
+        only_v = known[0][1]
+        for i in range(len(anchors)):
+            if anchors[i] is None:
+                anchors[i] = only_v
+        return
+
+    gaps = [(known[k + 1][1] - known[k][1]) / (known[k + 1][0] - known[k][0]) for k in range(len(known) - 1)]
+    avg_pitch = sum(gaps) / len(gaps)
+
     for i in range(len(anchors)):
         if anchors[i] is not None:
             continue
@@ -112,9 +125,11 @@ def _interpolate(anchors: list[float | None]) -> None:
             ai, av = after[0]
             anchors[i] = bv + (av - bv) * (i - bi) / (ai - bi)
         elif before:
-            anchors[i] = before[-1][1]
+            bi, bv = before[-1]
+            anchors[i] = bv + avg_pitch * (i - bi)
         elif after:
-            anchors[i] = after[0][1]
+            ai, av = after[0]
+            anchors[i] = av - avg_pitch * (ai - i)
 
 
 def _enforce_monotonic_spacing(anchors: list[float | None], ocr_words: list[OcrWordLike]) -> None:
@@ -197,13 +212,35 @@ def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple
         approx = estimate_bbox_by_word_index(start_word_index, word_count, total_words, ocr_words)
         flag_results.append(fuse_location_signals(candidates, expected_idx, approx, len(ocr_words)))
 
+    # Lines are evenly spaced in practice, which word-count estimation
+    # doesn't assume and text matching can't always confirm -- so a
+    # line without a *confident* match isn't independently estimated
+    # here (unlike flags above). Confirmed on a real page that
+    # independent per-line word-count estimates produce exactly the
+    # reversals/bunching _enforce_monotonic_spacing has to clean up
+    # after the fact. Instead, only confident matches seed `anchors`
+    # (at the match's top edge, `y0` -- the CSS `top` the frontend
+    # positions a line's box at needs a top-edge coordinate, not the
+    # vertical center `(y0+y1)/2` used here previously, which pushed
+    # every rendered line down by about half a line's height on every
+    # page); `_interpolate` then fills the rest in assuming uniform
+    # line pitch between/around whichever lines did match confidently.
     anchors: list[float | None] = []
     for line in raw_lines:
         candidates = locate_line(line["text"], ocr_words) if ocr_words else []
         expected_idx = estimate_word_index(cumulative_before[line["n"]], _counts[line["n"]], total_words, len(ocr_words))
         approx = estimate_bbox_by_word_index(cumulative_before[line["n"]], _counts[line["n"]], total_words, ocr_words)
-        bbox, _ = fuse_location_signals(candidates, expected_idx, approx, len(ocr_words))
-        anchors.append((bbox["y0"] + bbox["y1"]) / 2 if bbox else None)
+        bbox, is_approx = fuse_location_signals(candidates, expected_idx, approx, len(ocr_words))
+        anchors.append(bbox["y0"] if (bbox is not None and not is_approx) else None)
+
+    if not any(a is not None for a in anchors):
+        # Nothing on the whole page matched confidently -- no pitch to
+        # assume evenness from, so fall back to the word-count estimate
+        # rather than leave the page with no positions at all.
+        for i, line in enumerate(raw_lines):
+            approx = estimate_bbox_by_word_index(cumulative_before[line["n"]], _counts[line["n"]], total_words, ocr_words)
+            anchors[i] = approx["y0"] if approx else None
+
     _interpolate(anchors)
     _enforce_monotonic_spacing(anchors, ocr_words)
 

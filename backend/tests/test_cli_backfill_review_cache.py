@@ -69,7 +69,7 @@ def test_backfill_fills_in_pages_with_no_cache_yet(db_session, tmp_path, monkeyp
     cli.backfill_review_cache(project=None, force=False)
 
     db_session.refresh(run)
-    assert run.line_anchors == [20.0]
+    assert run.line_anchors == [10.0]  # top edge, not the midpoint
     assert run.cached_ocr_run_id is not None
 
 
