@@ -106,13 +106,32 @@ def locate_phrase(context_before: str, phrase: str, context_after: str, ocr_word
     words from the same line (and spilling into the next/previous line
     at a line boundary) -- a handful of words of real context, not the
     whole page, per CONTEXT_WORDS.
+
+    Tries the full context window first, then shrinks it one word at a
+    time down to a single word on each side (never to zero -- see
+    CONTEXT_WORDS's docstring note on why bare-word matches are
+    deliberately not attempted here). Confirmed necessary against a real
+    page: Vision's own reading order routinely interleaves a stray
+    misread or out-of-place word right next to a flagged phrase (its
+    line/paragraph grouping disagreeing with the model's), which breaks
+    the *contiguous* match _locate requires at the full context window
+    even though the phrase itself, plus one real neighboring word, is
+    sitting right there. Shrinking only after the wider window fails
+    means a confident wide-context match is still preferred when one
+    exists.
     """
-    before = " ".join(context_before.split()[-CONTEXT_WORDS:])
-    after = " ".join(context_after.split()[:CONTEXT_WORDS])
-    target = " ".join(p for p in (before, phrase, after) if p)
-    phrase_start = len(before) + (1 if before else 0)
-    phrase_end = phrase_start + len(phrase)
-    return _locate(target, phrase_start, phrase_end, ocr_words)
+    before_words = context_before.split()
+    after_words = context_after.split()
+    for n in range(CONTEXT_WORDS, 0, -1):
+        before = " ".join(before_words[-n:])
+        after = " ".join(after_words[:n])
+        target = " ".join(p for p in (before, phrase, after) if p)
+        phrase_start = len(before) + (1 if before else 0)
+        phrase_end = phrase_start + len(phrase)
+        result = _locate(target, phrase_start, phrase_end, ocr_words)
+        if result is not None:
+            return result
+    return None
 
 
 def locate_line(line_text: str, ocr_words: list[OcrWordLike]) -> dict | None:

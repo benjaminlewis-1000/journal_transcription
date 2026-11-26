@@ -38,6 +38,28 @@ def test_locate_phrase_requires_context_not_just_the_bare_word():
     assert bbox["x0"] == 400  # the second "it" (index 4)
 
 
+def test_locate_phrase_shrinks_context_past_a_garbled_neighboring_word():
+    """Confirmed against a real page: Vision's own reading order
+    sometimes drops a stray misread word right next to a flagged
+    phrase (its paragraph/line grouping disagreeing with the model's),
+    which breaks a full-context contiguous match even though the
+    phrase plus one real neighbor is right there.
+    """
+    words = _words("We", "went", "to", "the", "Estrela", "glarble", "Syphus", "and", "I")
+    bbox = locate_phrase("We went to", "the Estrela", ". Syphus and", words)
+    assert bbox is not None
+    assert bbox["x0"] == 300  # "the" is the 4th word (index 3) -> x0 = 3*100
+
+
+def test_locate_phrase_still_requires_at_least_one_word_of_context():
+    # Even with shrinking, a bare phrase match alone is never attempted --
+    # "it" appears twice and neither context word matches here, so this
+    # must stay None rather than guess one of the two occurrences.
+    words = _words("it", "was", "cold", "and", "it", "rained", "hard")
+    bbox = locate_phrase("unrelated", "it", "unrelated", words)
+    assert bbox is None
+
+
 def test_locate_line_anchors_a_whole_line():
     words = _words("Our", "large", "group", "meeting", "was", "on")
     bbox = locate_line("Our large group meeting was on", words)
