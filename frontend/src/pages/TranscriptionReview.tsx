@@ -35,6 +35,22 @@ function modelColor(model: string | null | undefined): string {
  * returned separately in `unlocated` rather than silently dropped --
  * the caller still renders it, just not inline at a text position.
  */
+/** The actual substring to treat as `flag`'s location within `lineText`
+ * -- usually `flag.text` itself, but a model's flagged "text" sometimes
+ * disagrees with its own line's spelling even when one of its own `alts`
+ * matches the line verbatim (confirmed on a real page: text "L.D!",
+ * line read "LD!" -- with alts ["LD!", "L.D!"], the *first* alt was the
+ * one actually in the line). Falling back through alts here is what lets
+ * both inline highlighting and resolving actually find the right spot,
+ * instead of the flag silently becoming "unlocated" -- which also meant
+ * resolving it was a no-op, since `line.split(flag.text)` never found a
+ * separator to split on in the first place.
+ */
+function anchorTextFor(lineText: string, flag: ReviewFlag): string | null {
+  if (lineText.includes(flag.text)) return flag.text;
+  return flag.alts.find((alt) => lineText.includes(alt)) ?? null;
+}
+
 function layoutLineFlags(
   lineText: string,
   lineFlags: ReviewFlag[]
@@ -42,11 +58,12 @@ function layoutLineFlags(
   const matches: { start: number; end: number; flag: ReviewFlag }[] = [];
   const unlocated: ReviewFlag[] = [];
   for (const flag of lineFlags) {
-    const idx = lineText.indexOf(flag.text);
+    const anchor = anchorTextFor(lineText, flag);
+    const idx = anchor !== null ? lineText.indexOf(anchor) : -1;
     if (idx === -1) {
       unlocated.push(flag);
     } else {
-      matches.push({ start: idx, end: idx + flag.text.length, flag });
+      matches.push({ start: idx, end: idx + anchor!.length, flag });
     }
   }
   matches.sort((a, b) => a.start - b.start);
@@ -300,7 +317,16 @@ export default function TranscriptionReview() {
       .then(() => {
         if (replacement !== null) {
           setLines((prev) =>
-            prev.map((l) => (l.n === flag.line ? { ...l, text: l.text.split(flag.text).join(replacement) } : l))
+            prev.map((l) => {
+              if (l.n !== flag.line) return l;
+              // Same fallback-through-alts lookup as the inline
+              // highlighting -- otherwise resolving a flag whose own
+              // `text` doesn't literally appear in the line (but one of
+              // its alts does) was a silent no-op: split() never found
+              // flag.text to split on in the first place.
+              const anchor = anchorTextFor(l.text, flag);
+              return anchor === null ? l : { ...l, text: l.text.split(anchor).join(replacement) };
+            })
           );
         }
         setFlags((prev) => prev.map((f) => (f.id === flag.id ? { ...f, status: "edited", text: replacement ?? f.text } : f)));
@@ -519,6 +545,14 @@ export default function TranscriptionReview() {
                         <FlagPopover
                           key={seg.flag.id}
                           flag={seg.flag}
+                          // The matched text (seg.text), not flag.text --
+                          // the two can genuinely differ (see
+                          // anchorTextFor: a flag can be located via one
+                          // of its own alts instead of its own text), and
+                          // what's shown inline has to be what's really
+                          // in the line, not necessarily what the model
+                          // originally flagged.
+                          label={seg.text}
                           isOpen={activeFlagId === seg.flag.id}
                           onOpenChange={(open) => setActiveFlagId(open ? seg.flag!.id : null)}
                           onResolve={(replacement) => resolveFlag(seg.flag!, replacement)}

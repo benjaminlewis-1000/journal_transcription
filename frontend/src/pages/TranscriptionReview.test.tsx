@@ -224,4 +224,51 @@ describe("TranscriptionReview", () => {
     expect(await screen.findByText("Syphus")).toBeInTheDocument();
     expect(await screen.findByText(/⚠.*Elisabete/)).toBeInTheDocument();
   });
+
+  it("locates and resolves a flag via one of its alts when its own text doesn't match the line verbatim", async () => {
+    // Reproduces a real page: flag.text was "L.D!" but the line actually
+    // read "LD!" -- not a substring match -- while one of the flag's own
+    // alts, "LD!", matched the line exactly. Before this fix the flag
+    // showed up as an "unlocated" badge tacked onto the end of the line
+    // instead of inline over the real "LD!", and resolving it silently
+    // did nothing to the line's text (split() never found "L.D!" to
+    // split on).
+    const page: ReviewPage = {
+      ...PAGE,
+      lines: [{ n: 1, text: "LD! It was still difficult to get up.", new_paragraph: true, y: null }],
+      flags: [
+        { id: "f1", line: 1, text: "L.D!", alts: ["LD!", "L.D!"], reason: "unclear", status: "open", kind: "uncertain", bbox: null, bbox_approx: false },
+      ],
+    };
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(page);
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    // Located inline (as "LD!", not tacked on as an unlocated "⚠" badge).
+    const flaggedSpan = await screen.findByText("LD!");
+    expect(screen.queryByText(/⚠/)).not.toBeInTheDocument();
+
+    await user.click(flaggedSpan);
+    await user.click(await screen.findByRole("button", { name: "L.D!" }));
+
+    await waitFor(() => expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: 1, customText: undefined }));
+
+    // Re-rendered inline as "L.D!" now (the resolved reading), split
+    // across its own flag span and the rest of the line's plain text --
+    // checking the actual underlying line state (via what a save would
+    // persist) rather than a single findByText, since RTL can't match a
+    // string that spans multiple sibling elements.
+    expect(await screen.findByText("L.D!")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /save/i }));
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [
+        { n: 1, text: "L.D! It was still difficult to get up.", new_paragraph: true },
+      ])
+    );
+  });
 });
