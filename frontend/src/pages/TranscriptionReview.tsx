@@ -307,54 +307,65 @@ export default function TranscriptionReview() {
           )}
           <Group align="flex-start" gap="xl" wrap="nowrap">
           <Box
-            pos="relative"
             style={{
               flex: "0 0 45%",
               borderLeft: `3px solid var(--mantine-color-${modelColor(current.model)}-6)`,
               paddingLeft: 8,
             }}
           >
-            <img
-              ref={imgRef}
-              src={`/api/projects/${projectId}/pages/${current.page_id}/image`}
-              alt="scan"
-              // No border/radius here: a border directly on the measured
-              // <img> element eats into its own rendered box without the
-              // absolutely-positioned overlay (anchored to the *parent*
-              // Box's padding edge) accounting for it, silently offsetting
-              // every flag box by the border width.
-              style={{ width: "100%", display: "block" }}
-              onLoad={(e) => {
-                const el = e.currentTarget;
-                setImgNaturalSize({ w: el.naturalWidth, h: el.naturalHeight });
-                setImgRenderedSize({ w: el.clientWidth, h: el.clientHeight }); // first paint; the ResizeObserver above corrects it afterward if the layout shifts
-              }}
-            />
-            {scale !== null &&
-              scaleX !== null &&
-              flags.map((f) =>
-                f.bbox ? (
-                  // pointerEvents stays "none" below so this overlay never
-                  // blocks clicking the text underneath -- which also means
-                  // a title tooltip here would never actually show.
-                  <Box
-                    key={f.id}
-                    pos="absolute"
-                    style={{
-                      left: f.bbox.x0 * scaleX,
-                      top: f.bbox.y0 * scale,
-                      width: (f.bbox.x1 - f.bbox.x0) * scaleX,
-                      height: (f.bbox.y1 - f.bbox.y0) * scale,
-                      border: `2px ${f.bbox_approx ? "dashed" : "solid"} var(--mantine-color-${
-                        f.status !== "open" ? FLAG_COLOR.resolved : activeFlagId === f.id ? FLAG_COLOR.active : FLAG_COLOR.open
-                      }-6)`,
-                      opacity: f.bbox_approx ? 0.6 : 1,
-                      borderRadius: 2,
-                      pointerEvents: "none",
-                    }}
-                  />
-                ) : null
-              )}
+            {/* A separate, unpadded positioning context from the Box above:
+                an absolutely-positioned child's containing block is its
+                nearest positioned ancestor's *padding box*, but the <img>
+                below (normal-flow content) starts after that ancestor's own
+                padding too -- so if the overlays shared that padded Box as
+                their positioned ancestor, every one of them would anchor
+                `paddingLeft` short of where the image itself actually
+                starts. Confirmed as a real, if subtle, left/top offset on a
+                real page: the dashboard's flag box and the true OCR box
+                were both basically on the right word, just not flush with
+                it the way they should have been. */}
+            <Box pos="relative">
+              <img
+                ref={imgRef}
+                src={`/api/projects/${projectId}/pages/${current.page_id}/image`}
+                alt="scan"
+                // No border/radius here: a border directly on the measured
+                // <img> element eats into its own rendered box without the
+                // absolutely-positioned overlay accounting for it, silently
+                // offsetting every flag box by the border width.
+                style={{ width: "100%", display: "block" }}
+                onLoad={(e) => {
+                  const el = e.currentTarget;
+                  setImgNaturalSize({ w: el.naturalWidth, h: el.naturalHeight });
+                  setImgRenderedSize({ w: el.clientWidth, h: el.clientHeight }); // first paint; the ResizeObserver above corrects it afterward if the layout shifts
+                }}
+              />
+              {scale !== null &&
+                scaleX !== null &&
+                flags.map((f) =>
+                  f.bbox ? (
+                    // pointerEvents stays "none" below so this overlay never
+                    // blocks clicking the text underneath -- which also means
+                    // a title tooltip here would never actually show.
+                    <Box
+                      key={f.id}
+                      pos="absolute"
+                      style={{
+                        left: f.bbox.x0 * scaleX,
+                        top: f.bbox.y0 * scale,
+                        width: (f.bbox.x1 - f.bbox.x0) * scaleX,
+                        height: (f.bbox.y1 - f.bbox.y0) * scale,
+                        border: `2px ${f.bbox_approx ? "dashed" : "solid"} var(--mantine-color-${
+                          f.status !== "open" ? FLAG_COLOR.resolved : activeFlagId === f.id ? FLAG_COLOR.active : FLAG_COLOR.open
+                        }-6)`,
+                        opacity: f.bbox_approx ? 0.6 : 1,
+                        borderRadius: 2,
+                        pointerEvents: "none",
+                      }}
+                    />
+                  ) : null
+                )}
+            </Box>
           </Box>
 
           <Box pos="relative" flex={1} style={{ minHeight: imgRenderedSize?.h ?? undefined }}>
