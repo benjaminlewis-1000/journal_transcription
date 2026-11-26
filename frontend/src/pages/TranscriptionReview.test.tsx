@@ -91,6 +91,34 @@ describe("TranscriptionReview", () => {
     );
   });
 
+  it("auto-saves an edited line when clicking a different line to edit it instead", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await user.click(await screen.findByText(/pg1/));
+    await user.click(await screen.findByText("second line"));
+
+    const input = await screen.findByDisplayValue("second line");
+    await user.clear(input);
+    await user.type(input, "edited second line");
+    await user.click(await screen.findByText(/Hello/)); // click a different line, without blurring first
+
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenCalledWith(
+        "p1",
+        "pg1",
+        [
+          { n: 1, text: "Hello wrld", new_paragraph: true },
+          { n: 2, text: "edited second line", new_paragraph: false },
+        ],
+        false
+      )
+    );
+  });
+
   it("auto-saves an edited line, without marking the page reviewed, when navigating away before clicking Save", async () => {
     // Confirmed happening for real: editing a non-flagged word only
     // updated local state until the explicit "Save & mark reviewed"
