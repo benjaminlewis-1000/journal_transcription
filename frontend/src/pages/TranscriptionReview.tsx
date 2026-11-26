@@ -274,7 +274,12 @@ export default function TranscriptionReview() {
               ref={imgRef}
               src={`/api/projects/${projectId}/pages/${current.page_id}/image`}
               alt="scan"
-              style={{ width: "100%", display: "block", border: "1px solid var(--mantine-color-gray-4)", borderRadius: 4 }}
+              // No border/radius here: a border directly on the measured
+              // <img> element eats into its own rendered box without the
+              // absolutely-positioned overlay (anchored to the *parent*
+              // Box's padding edge) accounting for it, silently offsetting
+              // every flag box by the border width.
+              style={{ width: "100%", display: "block" }}
               onLoad={(e) => {
                 const el = e.currentTarget;
                 setImgNaturalSize({ w: el.naturalWidth, h: el.naturalHeight });
