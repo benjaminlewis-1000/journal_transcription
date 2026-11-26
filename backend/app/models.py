@@ -273,7 +273,7 @@ class Span(Base):
     bbox: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # word box from Vision OCR, fuzzy-matched (see app/services/ocr_align.py)
     bbox_approx: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # True if bbox is a word-count estimate, not a confirmed text match
     source: Mapped[str] = mapped_column(String, default="claude")  # claude|vision|disagreement
-    kind: Mapped[str] = mapped_column(String, default="uncertain")  # uncertain|awkward -- see TRANSCRIPTION_PROMPT
+    kind: Mapped[str] = mapped_column(String, default="uncertain")  # uncertain|awkward|struck -- see TRANSCRIPTION_PROMPT
     review_status: Mapped[str] = mapped_column(String, default="open")  # open|accepted|edited
 
     run: Mapped["Run"] = relationship(back_populates="spans")

@@ -81,7 +81,7 @@ export interface ReviewFlag {
   alts: string[];
   reason: string;
   status: string; // open|accepted|edited
-  kind: string; // uncertain|awkward
+  kind: string; // uncertain|awkward|struck
   bbox: { x0: number; y0: number; x1: number; y1: number } | null;
   bbox_approx: boolean; // true when bbox is a word-count position estimate, not a confirmed OCR text match
 }

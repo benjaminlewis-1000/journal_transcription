@@ -35,6 +35,19 @@ def test_flags_from_model_output_reads_uncertain_list():
     assert flags[0].alts == ["Dani"]
 
 
+def test_flags_from_model_output_reads_strikethrough_list():
+    # TRANSCRIPTION_PROMPT has always asked for this, but it was
+    # silently discarded here -- never turned into a span, so a
+    # struck-through word never surfaced anywhere in the review UI.
+    page_json = {"strikethrough": [{"line": 7, "text": "went to the store"}]}
+    flags = flags_from_model_output(page_json)
+    assert len(flags) == 1
+    assert flags[0].line == 7
+    assert flags[0].text == "went to the store"
+    assert flags[0].kind == "struck"
+    assert flags[0].alts == []
+
+
 def test_flags_from_disagreement_catches_differing_lines():
     lines_a = [{"n": 1, "text": "called Danni"}, {"n": 2, "text": "unchanged line"}]
     lines_b = [{"n": 1, "text": "called Dani"}, {"n": 2, "text": "unchanged line"}]

@@ -271,4 +271,38 @@ describe("TranscriptionReview", () => {
       ])
     );
   });
+
+  it("surfaces a struck-through word and removes it cleanly from the line", async () => {
+    // TRANSCRIPTION_PROMPT has always asked the model for a
+    // "strikethrough" list, but it was silently discarded -- never
+    // turned into a flag, so a crossed-out word never surfaced
+    // anywhere in the review UI at all.
+    const page: ReviewPage = {
+      ...PAGE,
+      lines: [{ n: 1, text: "went to the old store yesterday", new_paragraph: true, y: null }],
+      flags: [
+        { id: "f1", line: 1, text: "old", alts: [], reason: "struck through in the handwriting", status: "open", kind: "struck", bbox: null, bbox_approx: false },
+      ],
+    };
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(page);
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    const struckSpan = await screen.findByText("old");
+    await user.click(struckSpan);
+    await user.click(await screen.findByRole("button", { name: "Remove" }));
+
+    await waitFor(() => expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: undefined, customText: "" }));
+    // Gone from the line entirely, not left as a double space.
+    expect(screen.queryByText("old")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /save/i }));
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [{ n: 1, text: "went to the store yesterday", new_paragraph: true }])
+    );
+  });
 });

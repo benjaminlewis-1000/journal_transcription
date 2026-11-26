@@ -8,6 +8,7 @@ const FLAG_COLOR: Record<string, string> = {
   open: "yellow",
   active: "blue",
   resolved: "green",
+  struck: "red",
 };
 
 // Matched by substring, not exact model id -- family names stay stable
@@ -144,7 +145,8 @@ function FlagPopover({
   fontSizePx: number;
 }) {
   const [customText, setCustomText] = useState(flag.text);
-  const color = flag.status !== "open" ? FLAG_COLOR.resolved : isOpen ? FLAG_COLOR.active : FLAG_COLOR.open;
+  const isStruck = flag.kind === "struck";
+  const color = flag.status !== "open" ? FLAG_COLOR.resolved : isOpen ? FLAG_COLOR.active : isStruck ? FLAG_COLOR.struck : FLAG_COLOR.open;
 
   return (
     <Popover opened={isOpen} onChange={onOpenChange} withArrow shadow="md" position="bottom-start">
@@ -157,7 +159,12 @@ function FlagPopover({
           }}
           style={{
             backgroundColor: `var(--mantine-color-${color}-2)`,
-            borderBottom: `2px solid var(--mantine-color-${color}-6)`,
+            // A struck-through word in the handwriting gets an actual
+            // strikethrough here too -- immediately readable as "this was
+            // crossed out," rather than looking like just another
+            // uncertain/awkward highlight the same yellow underline gives.
+            borderBottom: isStruck ? undefined : `2px solid var(--mantine-color-${color}-6)`,
+            textDecoration: isStruck ? `line-through 2px var(--mantine-color-${color}-7)` : undefined,
             cursor: "pointer",
             borderRadius: 2,
             fontSize: fontSizePx,
@@ -170,25 +177,38 @@ function FlagPopover({
       <Popover.Dropdown onClick={(e) => e.stopPropagation()}>
         <Stack gap="xs" w={260}>
           <Text size="xs" c="dimmed">
-            {flag.kind === "awkward" ? "Reads awkwardly: " : "Uncertain: "}
+            {isStruck ? "Struck through: " : flag.kind === "awkward" ? "Reads awkwardly: " : "Uncertain: "}
             {flag.reason}
           </Text>
-          <Group gap="xs">
-            <Button size="xs" variant="light" onClick={() => onResolve(null)}>
-              Accept as-is
-            </Button>
-            {flag.alts.map((alt) => (
-              <Button key={alt} size="xs" variant="outline" onClick={() => onResolve(alt)}>
-                {alt}
+          {isStruck ? (
+            <Group gap="xs">
+              <Button size="xs" color={FLAG_COLOR.struck} onClick={() => onResolve("")}>
+                Remove
               </Button>
-            ))}
-          </Group>
-          <Group gap="xs">
-            <TextInput size="xs" value={customText} onChange={(e) => setCustomText(e.currentTarget.value)} flex={1} />
-            <Button size="xs" onClick={() => onResolve(customText)}>
-              Use this
-            </Button>
-          </Group>
+              <Button size="xs" variant="light" onClick={() => onResolve(null)}>
+                Keep anyway
+              </Button>
+            </Group>
+          ) : (
+            <>
+              <Group gap="xs">
+                <Button size="xs" variant="light" onClick={() => onResolve(null)}>
+                  Accept as-is
+                </Button>
+                {flag.alts.map((alt) => (
+                  <Button key={alt} size="xs" variant="outline" onClick={() => onResolve(alt)}>
+                    {alt}
+                  </Button>
+                ))}
+              </Group>
+              <Group gap="xs">
+                <TextInput size="xs" value={customText} onChange={(e) => setCustomText(e.currentTarget.value)} flex={1} />
+                <Button size="xs" onClick={() => onResolve(customText)}>
+                  Use this
+                </Button>
+              </Group>
+            </>
+          )}
         </Stack>
       </Popover.Dropdown>
     </Popover>
@@ -325,7 +345,14 @@ export default function TranscriptionReview() {
               // its alts does) was a silent no-op: split() never found
               // flag.text to split on in the first place.
               const anchor = anchorTextFor(l.text, flag);
-              return anchor === null ? l : { ...l, text: l.text.split(anchor).join(replacement) };
+              if (anchor === null) return l;
+              // Collapsing repeated spaces (and trimming the ends) matters
+              // specifically for "Remove" on a struck-through word -- an
+              // empty replacement otherwise leaves a double space (or a
+              // stray leading/trailing one) right where the word used to
+              // be.
+              const text = l.text.split(anchor).join(replacement).replace(/ {2,}/g, " ").trim();
+              return { ...l, text };
             })
           );
         }
@@ -522,7 +549,12 @@ export default function TranscriptionReview() {
               shifting any line's vertical position). */}
           <Box pos="relative" flex={1} style={{ minHeight: imgRenderedSize?.h ?? undefined, overflowX: "auto" }}>
             {lines.map((line) => {
-              const lineFlags = flags.filter((f) => f.line === line.n);
+              // A removed struck-through flag ends up with text === "" --
+              // nothing left to highlight (and anchorTextFor would
+              // otherwise treat an empty string as trivially matching at
+              // the very start of every line, which it technically does,
+              // but there's nothing there to show).
+              const lineFlags = flags.filter((f) => f.line === line.n && f.text !== "");
               // Exactly the scaled anchor, nothing else added -- the
               // backend already guarantees every gap between lines is
               // identical (see pages_review.py's

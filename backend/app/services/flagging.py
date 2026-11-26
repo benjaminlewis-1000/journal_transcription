@@ -22,7 +22,7 @@ class FlaggedSpan:
     reason: str
     alts: list[str] = field(default_factory=list)
     source: str = "claude"
-    kind: str = "uncertain"  # uncertain|awkward -- see TRANSCRIPTION_PROMPT
+    kind: str = "uncertain"  # uncertain|awkward|struck -- see TRANSCRIPTION_PROMPT
 
 
 def flags_from_model_output(page_json: dict) -> list[FlaggedSpan]:
@@ -31,6 +31,14 @@ def flags_from_model_output(page_json: dict) -> list[FlaggedSpan]:
     misread) are different signals -- kept as separate `kind`s so the
     review UI can distinguish them, even though both become spans the
     same way.
+
+    "strikethrough" (physically crossed out in the handwriting) is a
+    third, differently-shaped signal: TRANSCRIPTION_PROMPT has always
+    asked for it, but it was silently discarded here -- never turned into
+    a span, so a struck-through word never actually surfaced anywhere in
+    the review UI. No `alts` (there's no "alternative reading" for text
+    that's just supposed to go away) -- see the review UI's "Remove" quick
+    action for how a human actually resolves one of these.
     """
     flags = [
         FlaggedSpan(line=u["line"], text=u["text"], reason=u.get("reason", "model uncertain"), alts=u.get("alts", []))
@@ -39,6 +47,10 @@ def flags_from_model_output(page_json: dict) -> list[FlaggedSpan]:
     flags += [
         FlaggedSpan(line=a["line"], text=a["text"], reason=a.get("reason", "reads awkwardly"), alts=a.get("alts", []), kind="awkward")
         for a in page_json.get("awkward", [])
+    ]
+    flags += [
+        FlaggedSpan(line=s["line"], text=s["text"], reason="struck through in the handwriting", kind="struck")
+        for s in page_json.get("strikethrough", [])
     ]
     return flags
 
