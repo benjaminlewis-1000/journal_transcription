@@ -7,7 +7,6 @@ from app.services.ocr_align import (
     fuse_location_signals,
     locate_phrase,
     map_line_to_row,
-    measure_row_pitch,
     row_bbox,
 )
 
@@ -198,17 +197,3 @@ def test_map_line_to_row_handles_a_single_line_or_row():
 
 def test_map_line_to_row_none_without_any_rows():
     assert map_line_to_row(0, num_lines=5, num_rows=0) is None
-
-
-def test_measure_row_pitch_is_the_median_gap_robust_to_one_outlier():
-    # Four evenly-spaced rows (gap 100) plus one pair sitting at gap 10
-    # apart (e.g. a row cluster_rows accidentally split in two) -- the
-    # median should report the real 100px pitch, not be dragged toward
-    # the one bad gap the way a mean would be.
-    rows = [Row(words=[_word_at("w", 0, y)]) for y in (0, 100, 200, 210, 310)]
-    assert measure_row_pitch(rows) == 100
-
-
-def test_measure_row_pitch_none_with_fewer_than_two_rows():
-    assert measure_row_pitch([]) is None
-    assert measure_row_pitch([Row(words=[_word_at("w", 0, 0)])]) is None

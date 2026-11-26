@@ -265,25 +265,25 @@ def test_build_review_detail_reads_cache_without_recomputing(db_session, tmp_pat
     assert detail["lines"][0]["y"] == 10
 
 
-def test_apply_even_spacing_cadence_fills_gaps_at_the_given_pitch():
-    # Known anchors at 100/140, two lines apart -> pitch 20 matches them
-    # exactly, so the gaps fill in consistently.
+def test_apply_even_spacing_cadence_fills_gaps_between_two_known_anchors():
+    # Only two known anchors (two lines apart) -- not enough to skip an
+    # edge safely, so both are used directly to fit the grid: pitch 20
+    # matches them exactly, filling the gaps in between and projecting
+    # outward.
     anchors = [None, None, 100.0, None, 140.0]
 
-    _apply_even_spacing_cadence(anchors, pitch=20)
+    _apply_even_spacing_cadence(anchors)
 
     assert anchors == [60.0, 80.0, 100.0, 120.0, 140.0]
 
 
-def test_apply_even_spacing_cadence_projects_a_full_cadence_from_one_known_anchor():
-    # Even a single known anchor still projects the given pitch through
-    # it, rather than holding every other line flat at the one known
-    # value.
+def test_apply_even_spacing_cadence_leaves_a_single_known_anchor_alone():
+    # No second point to fit a line through -- nothing to do.
     anchors = [None, 50.0, None]
 
-    _apply_even_spacing_cadence(anchors, pitch=10)
+    _apply_even_spacing_cadence(anchors)
 
-    assert anchors == [40.0, 50.0, 60.0]
+    assert anchors == [None, 50.0, None]
 
 
 def test_apply_even_spacing_cadence_snaps_every_line_onto_the_uniform_grid():
@@ -293,18 +293,38 @@ def test_apply_even_spacing_cadence_snaps_every_line_onto_the_uniform_grid():
     # real page, which a ruled page should never show. index1's
     # measured value (108, implausibly only 8px below index0 -- two
     # distinct lines can't really be that close) is snapped fully onto
-    # the grid (250), not just pulled partway toward it.
+    # the grid (250), not just pulled partway toward it. Only 3 known
+    # anchors -- not enough to skip both edges and still have two
+    # distinct points -- so the literal first/last anchors anchor the fit.
     anchors = [100.0, 108.0, 400.0]
 
-    _apply_even_spacing_cadence(anchors, pitch=150)
+    _apply_even_spacing_cadence(anchors)
 
     assert anchors == [100.0, 250.0, 400.0]
+
+
+def test_apply_even_spacing_cadence_fits_through_the_second_anchor_from_each_end():
+    # With enough lines to spare (4+), the grid is fit through the
+    # *second* anchor from the top and the *second* from the bottom, not
+    # the very first/last -- a page's physical top/bottom edges are
+    # exactly where row detection is most likely to misdetect a row (a
+    # cropped line, a margin smudge, a staple mark), and also exactly
+    # where a human reviewer first checks alignment against the real
+    # scan. The very first anchor here (10.0) is a wild outlier against
+    # an otherwise perfect 100px cadence -- it gets corrected onto the
+    # grid like everything else, instead of distorting the whole page's
+    # fitted pitch the way including it in the fit would.
+    anchors = [10.0, 200.0, 300.0, 400.0, 500.0]
+
+    _apply_even_spacing_cadence(anchors)
+
+    assert anchors == [100.0, 200.0, 300.0, 400.0, 500.0]
 
 
 def test_apply_even_spacing_cadence_snaps_even_a_well_spaced_anchor_onto_the_grid():
     anchors = [100.0, 250.0, 400.0, 550.0]
 
-    _apply_even_spacing_cadence(anchors, pitch=150)  # already matches the anchors' own spacing exactly
+    _apply_even_spacing_cadence(anchors)  # already matches the anchors' own spacing exactly
 
     assert anchors == [100.0, 250.0, 400.0, 550.0]
 

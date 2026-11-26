@@ -160,23 +160,6 @@ def map_line_to_row(line_index: int, num_lines: int, num_rows: int) -> int | Non
     return round(line_index * (num_rows - 1) / (num_lines - 1))
 
 
-def measure_row_pitch(rows: list[Row]) -> float | None:
-    """The median pixel gap between consecutive detected rows' top
-    edges -- a page's real, measured line spacing (ruled notebook lines
-    are evenly spaced; detected rows should track that closely), used
-    in place of a rough page-span/line-count average. Median rather
-    than mean so the occasional pair of rows `cluster_rows` merged or
-    split doesn't skew the measurement everyone else gets corrected
-    against.
-    """
-    if len(rows) < 2:
-        return None
-    ys = sorted(row_bbox(r)["y0"] for r in rows if row_bbox(r) is not None)
-    if len(ys) < 2:
-        return None
-    gaps = sorted(b - a for a, b in zip(ys, ys[1:]))
-    mid = len(gaps) // 2
-    return gaps[mid] if len(gaps) % 2 else (gaps[mid - 1] + gaps[mid]) / 2
 
 
 def _merge_bbox(words: list[OcrWordLike]) -> dict:

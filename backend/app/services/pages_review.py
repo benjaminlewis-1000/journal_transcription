@@ -13,9 +13,13 @@ own per-word "line" field is useless for this -- 68 groups for 31 real
 lines on one page -- but clustering the raw word boxes ourselves by
 vertical proximity recovered all 31 rows in the right order). Any
 residual mismatch (OCR missing or merging a row) is smoothed by
-`_apply_even_spacing_cadence`, using the *measured* pixel pitch between
-real detected rows (robust via median to the rare merged/split one)
-rather than a rough page-span/line-count average.
+`_apply_even_spacing_cadence`, which fits the page's uniform pitch
+through two real, already-row-mapped anchors -- the second line from the
+top and the second line from the bottom -- rather than a rough page-
+span/line-count average, or a median fit across every row that could
+leave the very top/bottom lines (most likely to be the one row `cluster_
+rows` misdetects, and the easiest for a human to check against the scan)
+visibly off real alignment.
 
 **Flagged-word position** still uses the two-signal fusion documented in
 ocr_align.py -- text matching (which can surface several comparably-good
@@ -55,7 +59,6 @@ from app.services.ocr_align import (
     fuse_location_signals,
     locate_phrase,
     map_line_to_row,
-    measure_row_pitch,
     row_bbox,
 )
 
@@ -110,30 +113,46 @@ def _line_word_counts(raw_lines: list[dict]) -> tuple[dict[int, int], dict[int, 
     return counts, cumulative, running
 
 
-def _apply_even_spacing_cadence(anchors: list[float | None], pitch: float) -> None:
-    """Sets every anchor to its position on a perfectly uniform grid,
-    `pitch` pixels apart -- see `ocr_align.measure_row_pitch` for how
-    that's measured from real detected rows (far more precise than a
-    page-span/line-count average). The grid's offset (`intercept`) is
-    the median of `measured - pitch * i` over whichever lines already
-    have a measured anchor, robust to the rare bad one.
+def _apply_even_spacing_cadence(anchors: list[float | None]) -> None:
+    """Sets every anchor to its position on a perfectly uniform grid --
+    ruled notebook paper really is at fixed, near-exact pixel intervals,
+    so every line's final position is read directly off that grid rather
+    than kept at its own (noisier) individual measurement.
 
-    Ruled notebook paper really is at fixed, near-exact pixel intervals
-    -- unlike natural handwriting-size variation, there's no real
-    "normal variation" in *line position* worth preserving, so every
-    line's final position is read directly off the grid rather than
-    kept at its own (noisier) individual measurement. An earlier version
-    of this only pulled a measurement back when it strayed past a
-    tolerance band, which still let real pages show far-from-uniform
-    gaps (tens of pixels off) that a ruled page should never have.
+    The grid itself (`pitch` and `intercept`) is fit through two real,
+    already-row-mapped anchors: the *second* line from the top and the
+    *second* line from the bottom, skipping the very first/last. A page's
+    top and bottom edges are exactly where `cluster_rows` is most likely
+    to misdetect a row -- a partially cropped line, a margin smudge, a
+    staple or binding mark -- so trusting the real measured position one
+    line in from either edge, and interpolating evenly between them,
+    keeps the whole page anchored to reality without being thrown off by
+    the single row most likely to be wrong. (Previously this fit a line
+    through *every* row via a median offset, which could leave the very
+    top/bottom lines visibly off real alignment -- exactly where it's
+    easiest for a human reviewer to check against the source scan.)
+    An earlier version before that only pulled a measurement back when it
+    strayed past a tolerance band, which still let real pages show far-
+    from-uniform gaps (tens of pixels off) that a ruled page should never
+    have.
     """
     known = [(i, v) for i, v in enumerate(anchors) if v is not None]
-    if not known:
+    if len(known) < 2:
         return
 
-    offsets = sorted(v - pitch * i for i, v in known)
-    mid = len(offsets) // 2
-    intercept = offsets[mid] if len(offsets) % 2 else (offsets[mid - 1] + offsets[mid]) / 2
+    # Skipping one anchor in from *both* ends only makes sense with at
+    # least 4 known anchors -- with exactly 3, "second from the start"
+    # and "second from the end" are the same single middle point, so
+    # there'd be nothing distinct to fit a line through. Below that,
+    # fall back to the literal first/last anchors.
+    if len(known) >= 4:
+        start_i, start_v = known[1]
+        end_i, end_v = known[-2]
+    else:
+        start_i, start_v = known[0]
+        end_i, end_v = known[-1]
+    pitch = (end_v - start_v) / (end_i - start_i)
+    intercept = start_v - pitch * start_i
 
     for i in range(len(anchors)):
         anchors[i] = intercept + pitch * i
@@ -212,14 +231,7 @@ def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple
             approx = estimate_bbox_by_word_index(cumulative_before[line["n"]], counts[line["n"]], total_words, ocr_words)
             anchors[i] = approx["y0"] if approx else None
     else:
-        pitch = measure_row_pitch(rows)
-        if pitch is None:
-            # Fewer than 2 rows to measure a real gap from -- fall back
-            # to a page-span/line-count average for the cadence pass.
-            ys = [v["y"] for w in ocr_words for v in w.bbox.get("vertices", [])]
-            page_span = (max(ys) - min(ys)) if ys else 0
-            pitch = max(1.0, page_span / max(1, len(raw_lines)))
-        _apply_even_spacing_cadence(anchors, pitch)
+        _apply_even_spacing_cadence(anchors)
 
     return anchors, flag_results
 
