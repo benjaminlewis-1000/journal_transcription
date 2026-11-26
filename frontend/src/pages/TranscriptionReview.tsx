@@ -1,5 +1,5 @@
 import { Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Stack, Text, TextInput, Title } from "@mantine/core";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, ReviewFlag, ReviewLine, ReviewPage } from "../api/client";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
@@ -72,6 +72,38 @@ function layoutLineFlags(
   if (pos < lineText.length) segments.push({ text: lineText.slice(pos), flag: null });
 
   return { segments, unlocated };
+}
+
+// The backend snaps every line's y onto a uniform, real pixel-measured
+// grid (see backend/app/services/pages_review.py's
+// _apply_even_spacing_cadence) -- but that grid's pitch is measured off
+// the *source scan*, and a scan can be a few thousand pixels tall. Scaling
+// the image down to fit a normal browser column width shrinks that same
+// pitch down to just a few rendered pixels -- tighter than even one line
+// of normal-sized text can fit in, which is what caused lines to visibly
+// overlap the more a page's transcript ran long (confirmed on a real
+// page: short lines just barely survived, but one long inserted line
+// cascaded into overlapping every line after it). Shrinking the line
+// text's own font size when the rendered pitch is tight (see fontSizePx
+// below) buys back a lot of that room without touching layout width at
+// all; the sequential overlap clamp below is the backstop for whatever's
+// still too long to fit even at the smallest readable size.
+const MIN_FONT_PX = 9;
+const MAX_FONT_PX = 14; // matches Mantine's "sm" Text size, the previous fixed size
+const LINE_HEIGHT_RATIO = 1.55; // Mantine's default body line-height multiplier
+const LINE_PADDING_BLOCK = 2;
+// The minimum gap enforced between one line's measured bottom and the
+// next line's top, however far the next one's own scaled anchor would
+// otherwise place it.
+const MIN_LINE_GAP_PX = 2;
+
+function medianGap(values: number[]): number | null {
+  if (values.length < 2) return null;
+  const diffs: number[] = [];
+  for (let i = 1; i < values.length; i++) diffs.push(values[i] - values[i - 1]);
+  diffs.sort((a, b) => a - b);
+  const mid = Math.floor(diffs.length / 2);
+  return diffs.length % 2 ? diffs[mid] : (diffs[mid - 1] + diffs[mid]) / 2;
 }
 
 function FlagPopover({
@@ -148,6 +180,14 @@ export default function TranscriptionReview() {
   const [imgNaturalSize, setImgNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [imgRenderedSize, setImgRenderedSize] = useState<{ w: number; h: number } | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  // Final, post-overlap-clamp top position for each line (keyed by line
+  // number) -- see the useLayoutEffect below. Starts empty each page load;
+  // falls back to the raw scaled anchor until the first measurement pass
+  // fills it in (same one-paint-then-correct tradeoff as the ResizeObserver
+  // effect below: a brief, self-correcting flash beats a persistent wrong
+  // position).
+  const [lineTops, setLineTops] = useState<Record<number, number>>({});
+  const lineBoxRefs = useRef<Record<number, HTMLDivElement | null>>({});
   useActivityHeartbeat(projectId ?? null);
 
   // Kept current every render so the unmount effect below (whose own
@@ -172,14 +212,14 @@ export default function TranscriptionReview() {
   }, [projectId]);
 
   // A one-shot measurement in onLoad used to set imgRenderedSize --
-  // confirmed wrong in practice: every flag box is scaled by whatever
-  // width/height got captured at that instant, and a dynamically-sized
-  // flex layout isn't always done settling by then, silently offsetting
-  // every overlay box by the same wrong factor (worse the further a box
-  // sits from the top-left corner, which matches what was reported). A
-  // ResizeObserver instead keeps tracking the element's *actual*
-  // rendered size for as long as the image is mounted, correcting itself
-  // if the layout shifts after the initial paint.
+  // confirmed wrong in practice: a dynamically-sized flex layout isn't
+  // always done settling by that instant, silently offsetting every
+  // overlay box by the same wrong factor. A ResizeObserver instead keeps
+  // tracking the element's *actual* rendered size for as long as the
+  // image is mounted, correcting itself if the layout shifts after the
+  // initial paint (e.g. the queue rail's hover overlay opening, if it
+  // ever affects layout width -- it doesn't today since it's absolutely
+  // positioned, but this stays correct regardless).
   useEffect(() => {
     const el = imgRef.current;
     if (!el) return;
@@ -227,6 +267,7 @@ export default function TranscriptionReview() {
       setActiveFlagId(null);
       setImgNaturalSize(null);
       setImgRenderedSize(null);
+      setLineTops({});
     });
   };
 
@@ -267,35 +308,140 @@ export default function TranscriptionReview() {
       });
   };
 
-  if (!projectId) return null;
-
+  // Ordinary responsive sizing, same as the image always had: the <img>
+  // fills its column's width, and both axes' scale is read back off its
+  // actual rendered size (always equal, since the browser preserves the
+  // image's own aspect ratio).
   const scale = imgNaturalSize && imgRenderedSize ? imgRenderedSize.h / imgNaturalSize.h : null;
   const scaleX = imgNaturalSize && imgRenderedSize ? imgRenderedSize.w / imgNaturalSize.w : null;
 
+  // The rendered pixel gap between consecutive lines, at whatever size the
+  // image actually ended up -- shrinks the line text's font size when
+  // that's tight, so a line is far less likely to need to wrap (and so
+  // collide with the next one) in the first place.
+  const pitchNatural = medianGap(lines.map((l) => l.y).filter((y): y is number => y !== null));
+  const renderedPitch = pitchNatural !== null && scale !== null ? pitchNatural * scale : null;
+  const fontSizePx =
+    renderedPitch !== null
+      ? Math.min(MAX_FONT_PX, Math.max(MIN_FONT_PX, Math.floor((renderedPitch - LINE_PADDING_BLOCK * 2) / LINE_HEIGHT_RATIO)))
+      : MAX_FONT_PX;
+
+  // Each line's "true" position is its scaled anchor, but a line that
+  // wraps to more than one visual row (even at the shrunk font size) can
+  // still run into the next anchor -- the layout effect below walks the
+  // list in order, using each line's *measured* rendered height, and
+  // never lets one start above where the previous one actually ended
+  // (plus a small gap). Until that first measurement pass lands, every
+  // line just uses its raw scaled anchor (lineTops starts empty each page
+  // load) -- a line that needs more room than its slot simply pushes
+  // every line after it down a little, and the page scrolls further to
+  // show it, same as any other normal-flow content running long.
+  useLayoutEffect(() => {
+    if (scale === null) return;
+    let prevBottom = -Infinity;
+    const next: Record<number, number> = {};
+    for (const line of lines) {
+      const scaledTop = line.y !== null ? line.y * scale : prevBottom + MIN_LINE_GAP_PX;
+      const top = Math.max(scaledTop, prevBottom + MIN_LINE_GAP_PX);
+      next[line.n] = top;
+      const el = lineBoxRefs.current[line.n];
+      prevBottom = top + (el ? el.offsetHeight : fontSizePx * LINE_HEIGHT_RATIO + LINE_PADDING_BLOCK * 2);
+    }
+    setLineTops(next);
+    // fontSizePx intentionally excluded -- it only affects the *fallback*
+    // height estimate used before refs exist yet, not a real measurement.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines, scale]);
+
+  if (!projectId) return null;
+
+  const queueList = (
+    <Stack gap={2}>
+      {queue.map((item) => (
+        <NavLink
+          key={item.page_id}
+          label={item.page_id.slice(0, 8)}
+          description={item.model ?? undefined}
+          style={{ borderLeft: `3px solid var(--mantine-color-${modelColor(item.model)}-6)` }}
+          rightSection={
+            <Badge size="sm" color="yellow" variant="light">
+              {item.open_flags}
+            </Badge>
+          }
+          active={current?.page_id === item.page_id}
+          onClick={() => openPage(item.page_id)}
+        />
+      ))}
+    </Stack>
+  );
+
   return (
     <Group align="flex-start" gap="xl" wrap="nowrap">
-      <Stack w={200} gap="xs">
-        <Title order={4}>Queue ({queue.length})</Title>
-        <ScrollArea.Autosize mah={600}>
-          <Stack gap={2}>
-            {queue.map((item) => (
-              <NavLink
-                key={item.page_id}
-                label={item.page_id.slice(0, 8)}
-                description={item.model ?? undefined}
-                style={{ borderLeft: `3px solid var(--mantine-color-${modelColor(item.model)}-6)` }}
-                rightSection={
-                  <Badge size="sm" color="yellow" variant="light">
-                    {item.open_flags}
-                  </Badge>
-                }
-                active={current?.page_id === item.page_id}
-                onClick={() => openPage(item.page_id)}
-              />
-            ))}
-          </Stack>
-        </ScrollArea.Autosize>
-      </Stack>
+      <Box className="trx-queue-rail" pos="relative" style={{ flexShrink: 0 }} data-testid="queue-rail">
+        {/* Pure CSS hover (no React state): the overlay is always in the
+            DOM, just visually hidden until the rail is hovered (or the
+            overlay itself has focus-within, for keyboard users tabbing to
+            a page link inside it) -- avoids depending on mouseenter/leave
+            event ordering around a click, which real browsers get right
+            but jsdom/userEvent doesn't reliably simulate. */}
+        <style>{`
+          .trx-queue-overlay { opacity: 0; pointer-events: none; transition: opacity 0.1s ease; }
+          .trx-queue-rail:hover .trx-queue-overlay,
+          .trx-queue-rail:focus-within .trx-queue-overlay { opacity: 1; pointer-events: auto; }
+        `}</style>
+        {/* Collapsed rail: just enough to scan at a glance (model color +
+            open-flag count) and jump straight to a page without waiting
+            for the hover reveal. The full list below opens as an overlay
+            on hover instead of permanently reserving ~200px -- that's the
+            width the image/text columns get back. */}
+        <Stack w={48} gap={2} align="center" py="xs">
+          <Title order={6} size="xs">
+            {queue.length}
+          </Title>
+          {queue.map((item) => (
+            <Box
+              key={item.page_id}
+              onClick={() => openPage(item.page_id)}
+              title={item.page_id.slice(0, 8)}
+              style={{
+                width: "100%",
+                height: 18,
+                borderRadius: 2,
+                cursor: "pointer",
+                backgroundColor: `var(--mantine-color-${modelColor(item.model)}-${current?.page_id === item.page_id ? 6 : 2})`,
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+              }}
+            >
+              {item.open_flags > 0 && (
+                <Text size="xs" fw={700} c={current?.page_id === item.page_id ? "white" : undefined}>
+                  {item.open_flags}
+                </Text>
+              )}
+            </Box>
+          ))}
+        </Stack>
+
+        <Box
+          className="trx-queue-overlay"
+          pos="absolute"
+          top={0}
+          left={0}
+          w={220}
+          p="xs"
+          style={{
+            zIndex: 100,
+            backgroundColor: "var(--mantine-color-body)",
+            border: "1px solid var(--mantine-color-default-border)",
+            borderRadius: 4,
+            boxShadow: "var(--mantine-shadow-md)",
+          }}
+        >
+          <Title order={4}>Queue ({queue.length})</Title>
+          <ScrollArea.Autosize mah={600}>{queueList}</ScrollArea.Autosize>
+        </Box>
+      </Box>
 
       {current && (
         <Stack flex={1} gap="xs">
@@ -371,7 +517,7 @@ export default function TranscriptionReview() {
           <Box pos="relative" flex={1} style={{ minHeight: imgRenderedSize?.h ?? undefined }}>
             {lines.map((line, i) => {
               const lineFlags = flags.filter((f) => f.line === line.n);
-              const top = line.y !== null && scale !== null ? line.y * scale : null;
+              const top = lineTops[line.n] ?? (line.y !== null && scale !== null ? line.y * scale : null);
               const isEditing = editingLineN === line.n;
 
               let content: React.ReactNode = line.text;
@@ -409,6 +555,7 @@ export default function TranscriptionReview() {
               return (
                 <Box
                   key={line.n}
+                  ref={(el: HTMLDivElement | null) => (lineBoxRefs.current[line.n] = el)}
                   pos={top !== null ? "absolute" : "static"}
                   style={{ top: top ?? undefined, marginTop: line.new_paragraph && i > 0 ? 10 : 0, width: "100%" }}
                 >
@@ -426,13 +573,17 @@ export default function TranscriptionReview() {
                         setEditingLineN(null);
                         if (projectId && current) autosaveLines(projectId, current.page_id, lines);
                       }}
-                      size="xs"
-                      styles={{ input: { fontFamily: "monospace" } }}
+                      styles={{ input: { fontFamily: "monospace", fontSize: fontSizePx, minHeight: "unset", height: "auto" } }}
                     />
                   ) : (
                     <Text
-                      size="sm"
-                      style={{ fontFamily: "monospace", cursor: "text", minHeight: 24, paddingBlock: 2 }}
+                      style={{
+                        fontFamily: "monospace",
+                        fontSize: fontSizePx,
+                        lineHeight: LINE_HEIGHT_RATIO,
+                        cursor: "text",
+                        paddingBlock: LINE_PADDING_BLOCK,
+                      }}
                       onClick={() => setEditingLineN(line.n)}
                     >
                       {content}

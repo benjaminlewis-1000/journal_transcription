@@ -1,5 +1,5 @@
 import { MantineProvider } from "@mantine/core";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -35,6 +35,18 @@ function renderReview() {
   );
 }
 
+// The queue list is a pure-CSS hover overlay now (visually hidden via
+// `pointer-events: none` until the rail is hovered, but always present in
+// the DOM). jsdom doesn't apply real `:hover` styling, so userEvent.click
+// (which, correctly, refuses to click something with pointer-events:
+// none) can't reach it here the way a real hovering mouse would --
+// fireEvent.click bypasses that check and dispatches the click directly,
+// which is the right call for a hover-only affordance jsdom has no way to
+// actually simulate.
+async function openQueuePage(idPattern: RegExp) {
+  fireEvent.click(await screen.findByText(idPattern));
+}
+
 describe("TranscriptionReview", () => {
   it("opens a queued page and shows its lines with the flagged word highlighted", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
@@ -43,8 +55,7 @@ describe("TranscriptionReview", () => {
     const user = userEvent.setup();
     renderReview();
 
-    await waitFor(() => expect(screen.getByText(/pg1/)).toBeInTheDocument());
-    await user.click(screen.getByText(/pg1/));
+    await openQueuePage(/pg1/);
 
     expect(await screen.findByText("wrld")).toBeInTheDocument();
     expect(screen.getByText("second line")).toBeInTheDocument();
@@ -57,7 +68,7 @@ describe("TranscriptionReview", () => {
 
     const user = userEvent.setup();
     renderReview();
-    await user.click(await screen.findByText(/pg1/));
+    await openQueuePage(/pg1/);
     await user.click(await screen.findByText("wrld"));
 
     const altButton = await screen.findByRole("button", { name: "world" });
@@ -75,7 +86,7 @@ describe("TranscriptionReview", () => {
 
     const user = userEvent.setup();
     renderReview();
-    await user.click(await screen.findByText(/pg1/));
+    await openQueuePage(/pg1/);
     await user.click(await screen.findByText("second line"));
 
     const input = await screen.findByDisplayValue("second line");
@@ -98,7 +109,7 @@ describe("TranscriptionReview", () => {
 
     const user = userEvent.setup();
     renderReview();
-    await user.click(await screen.findByText(/pg1/));
+    await openQueuePage(/pg1/);
     await user.click(await screen.findByText("second line"));
 
     const input = await screen.findByDisplayValue("second line");
@@ -134,13 +145,13 @@ describe("TranscriptionReview", () => {
 
     const user = userEvent.setup();
     renderReview();
-    await user.click(await screen.findByText(/pg1/));
+    await openQueuePage(/pg1/);
     await user.click(await screen.findByText("second line"));
 
     const input = await screen.findByDisplayValue("second line");
     await user.clear(input);
     await user.type(input, "edited second line");
-    await user.click(await screen.findByText(/pg2/));  // navigate away without clicking Save
+    await openQueuePage(/pg2/); // navigate away without clicking Save
 
     await waitFor(() =>
       expect(api.updatePageText).toHaveBeenCalledWith(
@@ -167,7 +178,7 @@ describe("TranscriptionReview", () => {
 
     const user = userEvent.setup();
     const result = renderReview();
-    await user.click(await screen.findByText(/pg1/));
+    await openQueuePage(/pg1/);
     await user.click(await screen.findByText("second line"));
 
     const input = await screen.findByDisplayValue("second line");
@@ -207,7 +218,7 @@ describe("TranscriptionReview", () => {
 
     const user = userEvent.setup();
     renderReview();
-    await user.click(await screen.findByText(/pg1/));
+    await openQueuePage(/pg1/);
 
     expect(await screen.findByText("the Estrela")).toBeInTheDocument();
     expect(await screen.findByText("Syphus")).toBeInTheDocument();
