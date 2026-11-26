@@ -94,6 +94,39 @@ def test_build_review_detail_resolves_bbox_from_ocr_words(db_session, tmp_path):
     assert detail["lines"][0]["y"] == 10  # top edge of the whole line's merged bbox (y0=10, y1=30)
 
 
+def test_build_review_detail_shows_edited_line_text_not_the_original_transcription(db_session, tmp_path):
+    # Confirmed as a real bug: PUT .../text used to only update
+    # page_text.text (the paragraph-flowed version), so an edit genuinely
+    # saved but the review screen always re-read raw_json["lines"] -- the
+    # run's own, never-edited transcription -- and silently showed the
+    # original text back on the next load.
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "Original first line", "new_paragraph": True},
+            {"n": 2, "text": "Original second line", "new_paragraph": False},
+        ]
+    }
+    page = _make_page_with_run(db_session, tmp_path, raw_json)
+    page.text.lines_json = [
+        {"n": 1, "text": "Original first line", "new_paragraph": True},
+        {"n": 2, "text": "Edited second line", "new_paragraph": False},
+    ]
+    db_session.commit()
+
+    detail = build_review_detail(db_session, page)
+
+    assert [line["text"] for line in detail["lines"]] == ["Original first line", "Edited second line"]
+
+
+def test_build_review_detail_falls_back_to_raw_lines_when_never_edited(db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Never touched", "new_paragraph": True}]}
+    page = _make_page_with_run(db_session, tmp_path, raw_json)
+
+    detail = build_review_detail(db_session, page)
+
+    assert detail["lines"][0]["text"] == "Never touched"
+
+
 def test_build_review_detail_interpolates_a_line_with_no_confident_match_between_its_neighbors(db_session, tmp_path):
     """OCR exists, but reads this line's words so differently from the
     model's transcription that no text match is confident -- the line

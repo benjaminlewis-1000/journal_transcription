@@ -314,6 +314,14 @@ class PageText(Base):
     page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), primary_key=True)
     run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), nullable=False)  # the accepted run
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    # The review screen's own per-line edits, overlaid onto the accepted
+    # run's raw_json["lines"] text by line number (`n`) when building the
+    # review response -- `text` above (paragraph-flowed) is what export/
+    # stitching actually consumes and can't be used to redisplay a line's
+    # edited text verbatim. None means "never edited per-line" (predates
+    # this column, or only ever resolved via flags) -- raw_json is read
+    # as-is in that case.
+    lines_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
     edited_by_human: Mapped[bool] = mapped_column(Boolean, default=False)
     edited_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)

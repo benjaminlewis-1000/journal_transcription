@@ -102,6 +102,32 @@ def test_update_text_with_mark_reviewed_false_persists_without_leaving_the_queue
     assert page.status == "transcribed"  # unchanged -- still in the review queue
 
 
+def test_get_page_after_update_text_shows_the_edit_not_the_original_transcription(client, db_session, tmp_path):
+    # Confirmed as a real bug: saving used to only update page_text.text
+    # (the paragraph-flowed version consumed by export/stitching) -- the
+    # GET route always re-read raw_json["lines"], the run's own original
+    # transcription, so a saved edit would silently revert on reload.
+    raw_json = {"lines": [{"n": 1, "text": "original first", "new_paragraph": True}, {"n": 2, "text": "original second", "new_paragraph": False}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    client.put(
+        f"/projects/{project.id}/pages/{page.id}/text",
+        json={
+            "lines": [
+                {"n": 1, "text": "original first", "new_paragraph": True},
+                {"n": 2, "text": "edited second", "new_paragraph": False},
+            ],
+            "mark_reviewed": False,
+        },
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+
+    resp = client.get(f"/projects/{project.id}/pages/{page.id}", headers=auth_headers(AUTH_SUBJECT))
+
+    assert [line["text"] for line in resp.json()["lines"]] == ["original first", "edited second"]
+
+
 def test_resolve_flag_with_custom_text(client, db_session, tmp_path):
     raw_json = {"lines": [{"n": 1, "text": "Hello world", "new_paragraph": True}]}
     span = Span(line=1, text="Hello", alts=["Hallo"], reason="unclear", kind="uncertain")

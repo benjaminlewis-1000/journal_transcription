@@ -62,10 +62,16 @@ def get_page(project_id: str, page_id: str, current: CurrentUser = Depends(requi
 def update_text(project_id: str, page_id: str, body: PageLinesUpdate, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
     """A human edit, submitted as the per-line review state. Reassembled
     into paragraph-flowed text (assemble_paragraph_text) for
-    page_text.text, which is what export/stitching actually consumes.
-    Never overwritten by a later re-run (page.status moving back to
-    `ready` for retry attaches a *new* run; the accepted `run_id` only
-    changes here).
+    page_text.text, which is what export/stitching actually consumes --
+    also stashed verbatim as page_text.lines_json, since build_review_detail
+    needs to redisplay the *edited* line text, not the accepted run's own
+    (immutable, original-transcription) raw_json["lines"]. Confirmed as a
+    real bug without this: a plain-text edit genuinely saved to
+    page_text.text, but the review screen always re-read raw_json on the
+    next load and silently showed the original text back, looking exactly
+    like the edit had been lost. Never overwritten by a later re-run
+    (page.status moving back to `ready` for retry attaches a *new* run;
+    the accepted `run_id` only changes here).
 
     `mark_reviewed=False` (the review screen's auto-save-on-line-edit)
     persists the text without the page leaving the review queue --
@@ -82,6 +88,7 @@ def update_text(project_id: str, page_id: str, body: PageLinesUpdate, current: C
     if page.text is None:
         raise HTTPException(status_code=400, detail="page has no transcription run yet")
     page.text.text = assemble_paragraph_text([line.model_dump() for line in body.lines])
+    page.text.lines_json = [line.model_dump() for line in body.lines]
     page.text.edited_by_human = True
     page.text.edited_by_user_id = current.user.id
     if body.mark_reviewed:

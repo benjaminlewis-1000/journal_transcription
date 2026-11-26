@@ -275,8 +275,21 @@ def build_review_detail(db: Session, page: Page) -> dict:
         for s in spans
     ]
 
+    # page.text.lines_json (if any human edit has ever been saved) holds
+    # the actual edited text per line number -- raw_lines' own text is
+    # the original, immutable transcription output, never updated by an
+    # edit (see PUT .../text in app/routers/pages.py). Overlaid by `n`
+    # rather than swapped in wholesale: anchors/flags above are indexed
+    # against raw_lines' own order, which an edit never changes the
+    # shape of (same line numbers, just possibly different text).
+    edited_by_n = {line["n"]: line for line in (page.text.lines_json or [])} if page.text else {}
     lines = [
-        {"n": line["n"], "text": line["text"], "new_paragraph": line.get("new_paragraph", False), "y": anchors[i]}
+        {
+            "n": line["n"],
+            "text": edited_by_n.get(line["n"], line).get("text", line["text"]),
+            "new_paragraph": edited_by_n.get(line["n"], line).get("new_paragraph", line.get("new_paragraph", False)),
+            "y": anchors[i],
+        }
         for i, line in enumerate(raw_lines)
     ]
 
