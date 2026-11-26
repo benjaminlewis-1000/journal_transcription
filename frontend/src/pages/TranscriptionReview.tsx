@@ -155,6 +155,25 @@ export default function TranscriptionReview() {
     api.reviewQueue(projectId).then(setQueue);
   }, [projectId]);
 
+  // A one-shot measurement in onLoad used to set imgRenderedSize --
+  // confirmed wrong in practice: every flag box is scaled by whatever
+  // width/height got captured at that instant, and a dynamically-sized
+  // flex layout isn't always done settling by then, silently offsetting
+  // every overlay box by the same wrong factor (worse the further a box
+  // sits from the top-left corner, which matches what was reported). A
+  // ResizeObserver instead keeps tracking the element's *actual*
+  // rendered size for as long as the image is mounted, correcting itself
+  // if the layout shifts after the initial paint.
+  useEffect(() => {
+    const el = imgRef.current;
+    if (!el) return;
+    const observer = new ResizeObserver(() => {
+      setImgRenderedSize({ w: el.clientWidth, h: el.clientHeight });
+    });
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [current?.page_id]);
+
   // Persists line text immediately (without marking the page reviewed)
   // -- confirmed a real gap: editing a non-flagged word only updated
   // local state until the explicit "Save & mark reviewed" button was
@@ -283,7 +302,7 @@ export default function TranscriptionReview() {
               onLoad={(e) => {
                 const el = e.currentTarget;
                 setImgNaturalSize({ w: el.naturalWidth, h: el.naturalHeight });
-                setImgRenderedSize({ w: el.clientWidth, h: el.clientHeight });
+                setImgRenderedSize({ w: el.clientWidth, h: el.clientHeight }); // first paint; the ResizeObserver above corrects it afterward if the layout shifts
               }}
             />
             {scale !== null &&
