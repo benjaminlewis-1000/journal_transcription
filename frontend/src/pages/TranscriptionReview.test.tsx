@@ -127,6 +127,39 @@ describe("TranscriptionReview", () => {
     );
   });
 
+  it("auto-saves an edited line on unmount, when navigating away from the Review route entirely", async () => {
+    // Confirmed a real gap: the openPage-based autosave above only
+    // covers switching to a different page *within this same screen* --
+    // leaving the Review route for a different part of the app (and
+    // back) unmounts this component instead, with no guarantee a blur
+    // event fires in time to save first.
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    const result = renderReview();
+    await user.click(await screen.findByText(/pg1/));
+    await user.click(await screen.findByText("second line"));
+
+    const input = await screen.findByDisplayValue("second line");
+    await user.clear(input);
+    await user.type(input, "edited second line");
+    result.unmount(); // leaves the route entirely, without blurring the input first
+
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenCalledWith(
+        "p1",
+        "pg1",
+        [
+          { n: 1, text: "Hello wrld", new_paragraph: true },
+          { n: 2, text: "edited second line", new_paragraph: false },
+        ],
+        false
+      )
+    );
+  });
+
   it("highlights every matching flag on a line, and still surfaces one whose text doesn't match verbatim", async () => {
     // Confirmed happening on a real page: a line with two flagged words
     // used to only show the first, and a flag whose "text" field

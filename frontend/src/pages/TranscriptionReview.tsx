@@ -150,6 +150,22 @@ export default function TranscriptionReview() {
   const imgRef = useRef<HTMLImageElement>(null);
   useActivityHeartbeat(projectId ?? null);
 
+  // Kept current every render so the unmount effect below (whose own
+  // closure is fixed at mount time) can still see the latest values --
+  // confirmed a real gap: openPage's autosave-before-switch only covers
+  // clicking a different page *within this same screen*. Navigating away
+  // from the Review route entirely (to a different part of the app and
+  // back) unmounts this component instead, with no guarantee a blur
+  // event fires in time to save first.
+  const editingLineNRef = useRef(editingLineN);
+  const linesRef = useRef(lines);
+  const currentRef = useRef(current);
+  const projectIdRef = useRef(projectId);
+  editingLineNRef.current = editingLineN;
+  linesRef.current = lines;
+  currentRef.current = current;
+  projectIdRef.current = projectId;
+
   useEffect(() => {
     if (!projectId) return;
     api.reviewQueue(projectId).then(setQueue);
@@ -188,6 +204,15 @@ export default function TranscriptionReview() {
       false
     );
   };
+
+  useEffect(() => {
+    return () => {
+      if (editingLineNRef.current !== null && currentRef.current && projectIdRef.current) {
+        autosaveLines(projectIdRef.current, currentRef.current.page_id, linesRef.current);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const openPage = (pageId: string) => {
     if (!projectId) return;
