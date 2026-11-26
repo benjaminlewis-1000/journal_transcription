@@ -90,9 +90,17 @@ class ReviewLineUpdate(BaseModel):
 class PageLinesUpdate(BaseModel):
     """Per-line review edits -- reassembled server-side into the
     paragraph-flowed text page_text.text actually stores (see
-    app/services/pages_review.py's assemble_paragraph_text)."""
+    app/services/pages_review.py's assemble_paragraph_text).
+
+    `mark_reviewed` defaults to True (the explicit "Save & mark
+    reviewed" button's long-standing behavior) -- the review screen's
+    auto-save-on-line-edit passes False, so editing one line doesn't
+    silently pull the whole page out of the review queue before the
+    human's actually done with it.
+    """
 
     lines: list[ReviewLineUpdate]
+    mark_reviewed: bool = True
 
 
 class FlagResolve(BaseModel):

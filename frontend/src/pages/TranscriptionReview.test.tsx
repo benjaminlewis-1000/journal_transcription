@@ -91,6 +91,42 @@ describe("TranscriptionReview", () => {
     );
   });
 
+  it("auto-saves an edited line, without marking the page reviewed, when navigating away before clicking Save", async () => {
+    // Confirmed happening for real: editing a non-flagged word only
+    // updated local state until the explicit "Save & mark reviewed"
+    // button was clicked, so navigating to another page first silently
+    // discarded the edit.
+    const page2: ReviewPage = { ...PAGE, page_id: "pg2", lines: [{ n: 1, text: "a different page", new_paragraph: true, y: null }], flags: [] };
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", image_path: "/img2.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+    ]);
+    vi.mocked(api.getPage).mockImplementation((_projectId, pageId) => Promise.resolve(pageId === "pg2" ? page2 : PAGE));
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await user.click(await screen.findByText(/pg1/));
+    await user.click(await screen.findByText("second line"));
+
+    const input = await screen.findByDisplayValue("second line");
+    await user.clear(input);
+    await user.type(input, "edited second line");
+    await user.click(await screen.findByText(/pg2/));  // navigate away without clicking Save
+
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenCalledWith(
+        "p1",
+        "pg1",
+        [
+          { n: 1, text: "Hello wrld", new_paragraph: true },
+          { n: 2, text: "edited second line", new_paragraph: false },
+        ],
+        false
+      )
+    );
+  });
+
   it("highlights every matching flag on a line, and still surfaces one whose text doesn't match verbatim", async () => {
     // Confirmed happening on a real page: a line with two flagged words
     // used to only show the first, and a flag whose "text" field

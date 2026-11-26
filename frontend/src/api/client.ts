@@ -158,8 +158,12 @@ export const api = {
     `/projects/${projectId}/pages/review-queue`
   ),
   getPage: (projectId: string, pageId: string) => request<ReviewPage>(`/projects/${projectId}/pages/${pageId}`),
-  updatePageText: (projectId: string, pageId: string, lines: { n: number; text: string; new_paragraph: boolean }[]) =>
-    request(`/projects/${projectId}/pages/${pageId}/text`, { method: "PUT", body: JSON.stringify({ lines }) }),
+  updatePageText: (
+    projectId: string,
+    pageId: string,
+    lines: { n: number; text: string; new_paragraph: boolean }[],
+    markReviewed: boolean = true
+  ) => request(`/projects/${projectId}/pages/${pageId}/text`, { method: "PUT", body: JSON.stringify({ lines, mark_reviewed: markReviewed }) }),
   resolveFlag: (projectId: string, pageId: string, spanId: string, resolution: { acceptAlt?: number; customText?: string } = {}) =>
     request(`/projects/${projectId}/pages/${pageId}/flags/${spanId}/resolve`, {
       method: "POST",

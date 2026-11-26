@@ -79,6 +79,29 @@ def test_update_text_assembles_lines_into_paragraphs_and_marks_reviewed(client, 
     assert page.status == "reviewed"
 
 
+def test_update_text_with_mark_reviewed_false_persists_without_leaving_the_queue(client, db_session, tmp_path):
+    """The review screen's auto-save-on-line-edit -- persists the text
+    (so it isn't silently lost if the human navigates away before
+    clicking "Save & mark reviewed") without prematurely marking the
+    whole page reviewed over editing one line.
+    """
+    raw_json = {"lines": [{"n": 1, "text": "original", "new_paragraph": True}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    resp = client.put(
+        f"/projects/{project.id}/pages/{page.id}/text",
+        json={"lines": [{"n": 1, "text": "edited original", "new_paragraph": True}], "mark_reviewed": False},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+
+    assert resp.status_code == 200
+    db_session.refresh(page)
+    assert page.text.text == "edited original"
+    assert page.text.edited_by_human is True
+    assert page.status == "transcribed"  # unchanged -- still in the review queue
+
+
 def test_resolve_flag_with_custom_text(client, db_session, tmp_path):
     raw_json = {"lines": [{"n": 1, "text": "Hello world", "new_paragraph": True}]}
     span = Span(line=1, text="Hello", alts=["Hallo"], reason="unclear", kind="uncertain")

@@ -66,6 +66,16 @@ def update_text(project_id: str, page_id: str, body: PageLinesUpdate, current: C
     Never overwritten by a later re-run (page.status moving back to
     `ready` for retry attaches a *new* run; the accepted `run_id` only
     changes here).
+
+    `mark_reviewed=False` (the review screen's auto-save-on-line-edit)
+    persists the text without the page leaving the review queue --
+    confirmed this needed splitting out: editing a line used to only
+    update local browser state until the explicit "Save & mark
+    reviewed" button was clicked, so navigating away first silently
+    lost the edit. Auto-saving through *this same* endpoint
+    unconditionally would have fixed that but introduced a worse bug --
+    tweaking one word would have prematurely marked the whole page
+    reviewed and pulled it out of the queue.
     """
     page = _get_page_in_project(db, project_id, page_id)
 
@@ -74,7 +84,8 @@ def update_text(project_id: str, page_id: str, body: PageLinesUpdate, current: C
     page.text.text = assemble_paragraph_text([line.model_dump() for line in body.lines])
     page.text.edited_by_human = True
     page.text.edited_by_user_id = current.user.id
-    page.status = "reviewed"
+    if body.mark_reviewed:
+        page.status = "reviewed"
     db.commit()
     return {"ok": True}
 

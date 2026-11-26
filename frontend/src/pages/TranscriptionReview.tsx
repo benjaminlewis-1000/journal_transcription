@@ -155,8 +155,26 @@ export default function TranscriptionReview() {
     api.reviewQueue(projectId).then(setQueue);
   }, [projectId]);
 
+  // Persists line text immediately (without marking the page reviewed)
+  // -- confirmed a real gap: editing a non-flagged word only updated
+  // local state until the explicit "Save & mark reviewed" button was
+  // clicked, so navigating to another page first silently discarded
+  // the edit. Flagged-word edits never had this problem -- resolveFlag
+  // already persists the moment you pick a replacement.
+  const autosaveLines = (projectId: string, pageId: string, lns: typeof lines) => {
+    api.updatePageText(
+      projectId,
+      pageId,
+      lns.map((l) => ({ n: l.n, text: l.text, new_paragraph: l.new_paragraph })),
+      false
+    );
+  };
+
   const openPage = (pageId: string) => {
     if (!projectId) return;
+    if (editingLineN !== null && current) {
+      autosaveLines(projectId, current.page_id, lines);
+    }
     api.getPage(projectId, pageId).then((p) => {
       setCurrent(p);
       setLines(p.lines);
@@ -339,8 +357,15 @@ export default function TranscriptionReview() {
                       autoFocus
                       value={line.text}
                       onChange={(e) => setLineText(line.n, e.currentTarget.value)}
-                      onBlur={() => setEditingLineN(null)}
-                      onKeyDown={(e) => e.key === "Enter" && setEditingLineN(null)}
+                      onBlur={() => {
+                        setEditingLineN(null);
+                        if (projectId && current) autosaveLines(projectId, current.page_id, lines);
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key !== "Enter") return;
+                        setEditingLineN(null);
+                        if (projectId && current) autosaveLines(projectId, current.page_id, lines);
+                      }}
                       size="xs"
                       styles={{ input: { fontFamily: "monospace" } }}
                     />
