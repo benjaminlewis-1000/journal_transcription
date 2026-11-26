@@ -21,14 +21,23 @@ leave the very top/bottom lines (most likely to be the one row `cluster_
 rows` misdetects, and the easiest for a human to check against the scan)
 visibly off real alignment.
 
-**Flagged-word position** still uses the two-signal fusion documented in
+**Flagged-word position** uses the two-signal fusion documented in
 ocr_align.py -- text matching (which can surface several comparably-good
 candidates, not just one) combined with a word-count estimate via
-`fuse_location_signals` -- but scoped to just the flag's own assigned
-row's words, not the whole page. That scoping is what the two-signal
-fusion alone couldn't give on its own: searching a few words instead of
-hundreds all but eliminates the chance of locking onto the wrong
-occurrence of a short/common word elsewhere on the page.
+`fuse_location_signals` -- searched against the whole page's OCR words,
+never scoped to a row (not even loosely, via a window). This was tried
+(scoping to just a line's assigned row, then to a window of rows around
+it) and confirmed wrong both times on real pages: row assignment is a
+best-effort *position* estimate (`map_line_to_row`), not a content match,
+and a `cluster_rows` merge/split elsewhere on the page can leave a whole
+stretch of lines pointing a row (or more) off from their real content --
+anchoring the search on that row index at all, even loosely, can miss the
+real match entirely. Searching the whole page instead relies on the two
+signals' own fusion to resolve ambiguity: text+context matching (which a
+few words of real surrounding text usually disambiguates even a short or
+common word with) combined with a word-count position estimate based on
+the phrase's own position in the transcript's full word sequence --
+neither one depends on `cluster_rows`/`map_line_to_row` at all.
 
 All of this is real per-page compute -- confirmed measured at ~1s for a
 31-line, 8-flag page in an earlier version, almost all of it the edit-
@@ -195,22 +204,29 @@ def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple
 
     rows = cluster_rows(ocr_words) if ocr_words else []
     row_for_line_index = [map_line_to_row(i, len(raw_lines), len(rows)) for i in range(len(raw_lines))]
-    row_for_n = {raw_lines[i]["n"]: row_for_line_index[i] for i in range(len(raw_lines))}
 
+    # A flagged word's own position is found by searching for *it*, with
+    # its real surrounding context, directly against the whole page's OCR
+    # words -- never scoped to "this line's assigned row" (not even a
+    # window around it). The row mapping is a best-effort *position*, not
+    # a content match: confirmed on a real page that a `cluster_rows`
+    # merge/split elsewhere can leave a whole stretch of lines pointing a
+    # row (or more) off from their real content, so anchoring the search
+    # on that row index at all -- even loosely -- can miss the real match
+    # entirely. Both signals here are the same whole-page ones the "no
+    # rows detected" fallback below already uses: text+context matching
+    # across every OCR word, and a word-count position estimate based on
+    # the phrase's own position in the *transcript's* full word sequence
+    # -- neither depends on cluster_rows or map_line_to_row at all.
     flag_results: list[tuple[dict | None, bool]] = []
     for s in spans:
-        row_idx = row_for_n.get(s.line)
-        row_words = rows[row_idx].words if row_idx is not None else []
-        if not row_words:
-            flag_results.append((None, False))
-            continue
         before, after, words_before_in_line = _context_for_flag(raw_lines, s.line, s.text)
-        candidates = locate_phrase(before, s.text, after, row_words)
+        candidates = locate_phrase(before, s.text, after, ocr_words)
         word_count = len(s.text.split())
-        line_word_count = counts.get(s.line, 0)
-        expected_idx = estimate_word_index(words_before_in_line or 0, word_count, line_word_count, len(row_words))
-        approx = estimate_bbox_by_word_index(words_before_in_line or 0, word_count, line_word_count, row_words)
-        flag_results.append(fuse_location_signals(candidates, expected_idx, approx, len(row_words)))
+        start_word_index = cumulative_before.get(s.line, 0) + (words_before_in_line or 0)
+        expected_idx = estimate_word_index(start_word_index, word_count, total_words, len(ocr_words))
+        approx = estimate_bbox_by_word_index(start_word_index, word_count, total_words, ocr_words)
+        flag_results.append(fuse_location_signals(candidates, expected_idx, approx, len(ocr_words)))
 
     # A transcript line's position comes from its assigned row's own top
     # edge (`y0`, not the vertical center `(y0+y1)/2` used here

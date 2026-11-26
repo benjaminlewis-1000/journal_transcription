@@ -94,6 +94,60 @@ def test_build_review_detail_resolves_bbox_from_ocr_words(db_session, tmp_path):
     assert detail["lines"][0]["y"] == 10  # top edge of the whole line's merged bbox (y0=10, y1=30)
 
 
+def test_build_review_detail_locates_a_flag_even_when_row_and_line_counts_drift(db_session, tmp_path):
+    # Reproduces a real page: cluster_rows merged two physical lines'
+    # words into one detected row elsewhere on the page, so num_rows (4)
+    # ends up short of num_lines (5) -- map_line_to_row's purely
+    # positional, proportional mapping has no way to notice that, and
+    # ends up pointing line 3 (our flagged line) at row 2, which actually
+    # holds line 4's words ("juliet kilo lima"), not line 3's own
+    # ("golf hotel india"). A flag search that trusted that row
+    # assignment at all (even loosely, via a window around it) would
+    # miss "hotel" entirely -- it's found here because the search runs
+    # against every OCR word on the page, independent of any row mapping.
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "alpha bravo charlie", "new_paragraph": True},
+            {"n": 2, "text": "delta echo foxtrot", "new_paragraph": False},
+            {"n": 3, "text": "golf hotel india", "new_paragraph": False},
+            {"n": 4, "text": "juliet kilo lima", "new_paragraph": False},
+            {"n": 5, "text": "mike november oscar", "new_paragraph": False},
+        ]
+    }
+    span = Span(line=3, text="hotel", alts=[], reason="unclear", kind="uncertain")
+    page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db_session.add(ocr_run)
+    db_session.flush()
+    # Row 0 merges lines 1 and 2's words together (the simulated
+    # cluster_rows mistake) -- 4 detected rows for 5 real transcript lines.
+    rows = [
+        ["alpha", "bravo", "charlie", "delta", "echo", "foxtrot"],
+        ["golf", "hotel", "india"],
+        ["juliet", "kilo", "lima"],
+        ["mike", "november", "oscar"],
+    ]
+    for row_i, words in enumerate(rows):
+        y0 = row_i * 100 + 10
+        for word_i, text in enumerate(words):
+            x0 = word_i * 100
+            db_session.add(
+                OcrWord(
+                    ocr_run_id=ocr_run.id,
+                    line=0,
+                    text=text,
+                    bbox={"vertices": [{"x": x0, "y": y0}, {"x": x0 + 90, "y": y0}, {"x": x0 + 90, "y": y0 + 20}, {"x": x0, "y": y0 + 20}]},
+                )
+            )
+    db_session.commit()
+
+    detail = build_review_detail(db_session, page)
+
+    assert detail["flags"][0]["bbox"] == {"x0": 100, "y0": 110, "x1": 190, "y1": 130}  # "hotel", row 1, not row 2
+    assert detail["flags"][0]["bbox_approx"] is False
+
+
 def test_build_review_detail_shows_edited_line_text_not_the_original_transcription(db_session, tmp_path):
     # Confirmed as a real bug: PUT .../text used to only update
     # page_text.text (the paragraph-flowed version), so an edit genuinely
