@@ -90,4 +90,30 @@ describe("TranscriptionReview", () => {
       ])
     );
   });
+
+  it("highlights every matching flag on a line, and still surfaces one whose text doesn't match verbatim", async () => {
+    // Confirmed happening on a real page: a line with two flagged words
+    // used to only show the first, and a flag whose "text" field
+    // disagreed with the line's actual spelling used to vanish
+    // entirely with no indication it existed.
+    const page: ReviewPage = {
+      ...PAGE,
+      lines: [{ n: 1, text: "the Estrela. Syphus and I got ice cream", new_paragraph: true, y: null }],
+      flags: [
+        { id: "f1", line: 1, text: "the Estrela", alts: [], reason: "unclear", status: "open", kind: "uncertain", bbox: null },
+        { id: "f2", line: 1, text: "Syphus", alts: [], reason: "unclear", status: "open", kind: "uncertain", bbox: null },
+        { id: "f3", line: 1, text: "Elisabete", alts: ["Elizabete"], reason: "unclear", status: "open", kind: "uncertain", bbox: null },
+      ],
+    };
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 3, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(page);
+
+    const user = userEvent.setup();
+    renderReview();
+    await user.click(await screen.findByText(/pg1/));
+
+    expect(await screen.findByText("the Estrela")).toBeInTheDocument();
+    expect(await screen.findByText("Syphus")).toBeInTheDocument();
+    expect(await screen.findByText(/⚠.*Elisabete/)).toBeInTheDocument();
+  });
 });

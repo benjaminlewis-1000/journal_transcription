@@ -10,25 +10,79 @@ const FLAG_COLOR: Record<string, string> = {
   resolved: "green",
 };
 
-/** Finds the first occurrence of `flag.text` within `lineText` and
- * returns the three pieces around it (before/match/after) so the
- * caller can render the match highlighted -- or null if the flagged
- * text no longer appears verbatim (e.g. the line has since been
- * edited), in which case nothing is highlighted rather than guessed at.
+// Matched by substring, not exact model id -- family names stay stable
+// across dated model revisions (claude-haiku-5-5, claude-haiku-4-6, ...)
+// even though the exact id this app defaults to will keep changing.
+// Haiku gets the most visually distinct color on purpose: it's the
+// fastest/cheapest tier and needs the most scrutiny on review.
+const MODEL_FAMILY_COLOR: [RegExp, string][] = [
+  [/haiku/i, "red"],
+  [/sonnet/i, "blue"],
+  [/opus/i, "grape"],
+];
+
+function modelColor(model: string | null | undefined): string {
+  if (!model) return "gray";
+  return MODEL_FAMILY_COLOR.find(([pattern]) => pattern.test(model))?.[1] ?? "gray";
+}
+
+/** Lays out every flag on a line, not just one: finds each flag's
+ * (non-overlapping) position in `lineText` via indexOf, left to right,
+ * and returns the text split into plain/flagged segments to render in
+ * order. A flag whose text doesn't appear verbatim (e.g. the model's own
+ * flag text disagreed with its line text -- confirmed happening in
+ * practice, not hypothetical) or that overlaps an earlier match is
+ * returned separately in `unlocated` rather than silently dropped --
+ * the caller still renders it, just not inline at a text position.
  */
-function splitOnFlag(lineText: string, flagText: string): [string, string, string] | null {
-  const idx = lineText.indexOf(flagText);
-  if (idx === -1) return null;
-  return [lineText.slice(0, idx), lineText.slice(idx, idx + flagText.length), lineText.slice(idx + flagText.length)];
+function layoutLineFlags(
+  lineText: string,
+  lineFlags: ReviewFlag[]
+): { segments: { text: string; flag: ReviewFlag | null }[]; unlocated: ReviewFlag[] } {
+  const matches: { start: number; end: number; flag: ReviewFlag }[] = [];
+  const unlocated: ReviewFlag[] = [];
+  for (const flag of lineFlags) {
+    const idx = lineText.indexOf(flag.text);
+    if (idx === -1) {
+      unlocated.push(flag);
+    } else {
+      matches.push({ start: idx, end: idx + flag.text.length, flag });
+    }
+  }
+  matches.sort((a, b) => a.start - b.start);
+
+  const kept: typeof matches = [];
+  let cursor = 0;
+  for (const m of matches) {
+    if (m.start < cursor) {
+      unlocated.push(m.flag); // overlaps a match already kept -- can't render both inline
+      continue;
+    }
+    kept.push(m);
+    cursor = m.end;
+  }
+
+  const segments: { text: string; flag: ReviewFlag | null }[] = [];
+  let pos = 0;
+  for (const m of kept) {
+    if (m.start > pos) segments.push({ text: lineText.slice(pos, m.start), flag: null });
+    segments.push({ text: lineText.slice(m.start, m.end), flag: m.flag });
+    pos = m.end;
+  }
+  if (pos < lineText.length) segments.push({ text: lineText.slice(pos), flag: null });
+
+  return { segments, unlocated };
 }
 
 function FlagPopover({
   flag,
+  label,
   isOpen,
   onOpenChange,
   onResolve,
 }: {
   flag: ReviewFlag;
+  label?: React.ReactNode;
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   onResolve: (replacement: string | null) => void; // null = accept as-is
@@ -52,7 +106,7 @@ function FlagPopover({
             borderRadius: 2,
           }}
         >
-          {flag.text}
+          {label ?? flag.text}
         </Text>
       </Popover.Target>
       <Popover.Dropdown onClick={(e) => e.stopPropagation()}>
@@ -167,6 +221,7 @@ export default function TranscriptionReview() {
                 key={item.page_id}
                 label={item.page_id.slice(0, 8)}
                 description={item.model ?? undefined}
+                style={{ borderLeft: `3px solid var(--mantine-color-${modelColor(item.model)}-6)` }}
                 rightSection={
                   <Badge size="sm" color="yellow" variant="light">
                     {item.open_flags}
@@ -183,13 +238,20 @@ export default function TranscriptionReview() {
       {current && (
         <Stack flex={1} gap="xs">
           {current.model && (
-            <Badge size="sm" variant="light" color="gray" style={{ alignSelf: "flex-start" }}>
+            <Badge size="sm" variant="light" color={modelColor(current.model)} style={{ alignSelf: "flex-start" }}>
               Transcribed with {current.model}
               {current.engine ? ` (${current.engine})` : ""}
             </Badge>
           )}
           <Group align="flex-start" gap="xl" wrap="nowrap">
-          <Box pos="relative" style={{ flex: "0 0 45%" }}>
+          <Box
+            pos="relative"
+            style={{
+              flex: "0 0 45%",
+              borderLeft: `3px solid var(--mantine-color-${modelColor(current.model)}-6)`,
+              paddingLeft: 8,
+            }}
+          >
             <img
               ref={imgRef}
               src={`/api/projects/${projectId}/pages/${current.page_id}/image`}
@@ -232,26 +294,34 @@ export default function TranscriptionReview() {
 
               let content: React.ReactNode = line.text;
               if (!isEditing && lineFlags.length) {
-                // Only highlight the first matching flag per line to keep
-                // rendering simple -- multiple flags on one line still all
-                // get fixed via "whole line" editing if needed.
-                const flag = lineFlags[0];
-                const split = splitOnFlag(line.text, flag.text);
-                if (split) {
-                  const [before, match, after] = split;
-                  content = (
-                    <>
-                      {before}
+                const { segments, unlocated } = layoutLineFlags(line.text, lineFlags);
+                content = (
+                  <>
+                    {segments.map((seg, idx) =>
+                      seg.flag ? (
+                        <FlagPopover
+                          key={seg.flag.id}
+                          flag={seg.flag}
+                          isOpen={activeFlagId === seg.flag.id}
+                          onOpenChange={(open) => setActiveFlagId(open ? seg.flag!.id : null)}
+                          onResolve={(replacement) => resolveFlag(seg.flag!, replacement)}
+                        />
+                      ) : (
+                        <span key={idx}>{seg.text}</span>
+                      )
+                    )}
+                    {unlocated.map((flag) => (
                       <FlagPopover
+                        key={flag.id}
                         flag={flag}
+                        label={<>&nbsp;⚠&nbsp;{flag.text}&nbsp;</>}
                         isOpen={activeFlagId === flag.id}
                         onOpenChange={(open) => setActiveFlagId(open ? flag.id : null)}
                         onResolve={(replacement) => resolveFlag(flag, replacement)}
                       />
-                      {after}
-                    </>
-                  );
-                }
+                    ))}
+                  </>
+                );
               }
 
               return (
