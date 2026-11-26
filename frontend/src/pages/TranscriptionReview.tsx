@@ -110,12 +110,21 @@ function FlagPopover({
   isOpen,
   onOpenChange,
   onResolve,
+  fontSizePx,
 }: {
   flag: ReviewFlag;
   label?: React.ReactNode;
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
   onResolve: (replacement: string | null) => void; // null = accept as-is
+  // Matches the ambient line text's own (dynamically-shrunk) size --
+  // without this, this span renders at Mantine Text's default size
+  // instead, which is taller than a shrunk line's text and inflates just
+  // *that* line's rendered height, even though its position is still an
+  // exact multiple of the page's uniform pitch. Confirmed as exactly what
+  // was producing uneven-looking gaps that were only ever around a
+  // flagged word.
+  fontSizePx: number;
 }) {
   const [customText, setCustomText] = useState(flag.text);
   const color = flag.status !== "open" ? FLAG_COLOR.resolved : isOpen ? FLAG_COLOR.active : FLAG_COLOR.open;
@@ -134,6 +143,8 @@ function FlagPopover({
             borderBottom: `2px solid var(--mantine-color-${color}-6)`,
             cursor: "pointer",
             borderRadius: 2,
+            fontSize: fontSizePx,
+            lineHeight: LINE_HEIGHT_RATIO,
           }}
         >
           {label ?? flag.text}
@@ -511,6 +522,7 @@ export default function TranscriptionReview() {
                           isOpen={activeFlagId === seg.flag.id}
                           onOpenChange={(open) => setActiveFlagId(open ? seg.flag!.id : null)}
                           onResolve={(replacement) => resolveFlag(seg.flag!, replacement)}
+                          fontSizePx={fontSizePx}
                         />
                       ) : (
                         <span key={idx}>{seg.text}</span>
@@ -524,6 +536,7 @@ export default function TranscriptionReview() {
                         isOpen={activeFlagId === flag.id}
                         onOpenChange={(open) => setActiveFlagId(open ? flag.id : null)}
                         onResolve={(replacement) => resolveFlag(flag, replacement)}
+                        fontSizePx={fontSizePx}
                       />
                     ))}
                   </>
