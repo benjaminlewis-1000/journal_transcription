@@ -47,9 +47,49 @@ function modelColor(model: string | null | undefined): string {
  * resolving it was a no-op, since `line.split(flag.text)` never found a
  * separator to split on in the first place.
  */
+function levenshtein(a: string, b: string): number {
+  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
+  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      dp[i][j] =
+        a[i - 1] === b[j - 1]
+          ? dp[i - 1][j - 1]
+          : 1 + Math.min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1]);
+    }
+  }
+  return dp[a.length][b.length];
+}
+
+/** Exact-match fallback for when a flag's own spelling (text, or every
+ * alt) disagrees with the line's actual spelling -- confirmed on a real
+ * page: flag text "Elisabete" (alts ["Elisabete", "Elizabeth"]), line
+ * read "Elizabete" -- none of the three match verbatim. Scans the
+ * line's words for the closest one by edit distance to flag.text or any
+ * alt, within a threshold loose enough to catch a one/two-letter spelling
+ * slip but not loose enough to misfire on an unrelated short word.
+ */
+function fuzzyAnchorTextFor(lineText: string, flag: ReviewFlag): string | null {
+  const words = lineText.match(/[A-Za-zÀ-ÿ]+/g) ?? [];
+  const candidates = [flag.text, ...flag.alts];
+  let best: { word: string; dist: number } | null = null;
+  for (const word of words) {
+    for (const candidate of candidates) {
+      const dist = levenshtein(word.toLowerCase(), candidate.toLowerCase());
+      const threshold = Math.max(1, Math.floor(candidate.length * 0.3));
+      if (dist <= threshold && (best === null || dist < best.dist)) {
+        best = { word, dist };
+      }
+    }
+  }
+  return best?.word ?? null;
+}
+
 function anchorTextFor(lineText: string, flag: ReviewFlag): string | null {
   if (lineText.includes(flag.text)) return flag.text;
-  return flag.alts.find((alt) => lineText.includes(alt)) ?? null;
+  const altMatch = flag.alts.find((alt) => lineText.includes(alt));
+  if (altMatch) return altMatch;
+  return fuzzyAnchorTextFor(lineText, flag);
 }
 
 function layoutLineFlags(

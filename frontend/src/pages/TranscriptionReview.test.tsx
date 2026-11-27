@@ -272,6 +272,44 @@ describe("TranscriptionReview", () => {
     );
   });
 
+  it("locates and resolves a flag via a close spelling when neither its text nor any alt matches the line verbatim", async () => {
+    // Reproduces a real page (ecdad421): flag.text was "Elisabete" (alts
+    // ["Elisabete", "Elizabeth"]) but the line itself actually read
+    // "Elizabete" -- a one-letter spelling slip the model made between
+    // its own flag and its own transcription, so none of the three
+    // spellings are a verbatim substring match. Before this fix that
+    // meant an unlocated "⚠" badge with no way to resolve it.
+    const page: ReviewPage = {
+      ...PAGE,
+      lines: [{ n: 1, text: "After the baptism, we had a party. Elizabete had", new_paragraph: true, y: null }],
+      flags: [
+        { id: "f1", line: 1, text: "Elisabete", alts: ["Elisabete", "Elizabeth"], reason: "unclear", status: "open", kind: "uncertain", bbox: null, bbox_approx: false },
+      ],
+    };
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(page);
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    const flaggedSpan = await screen.findByText("Elizabete");
+    expect(screen.queryByText(/⚠/)).not.toBeInTheDocument();
+
+    await user.click(flaggedSpan);
+    await user.click(await screen.findByRole("button", { name: "Elizabeth" }));
+
+    await waitFor(() => expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: 1, customText: undefined }));
+    await user.click(screen.getByRole("button", { name: /save/i }));
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [
+        { n: 1, text: "After the baptism, we had a party. Elizabeth had", new_paragraph: true },
+      ])
+    );
+  });
+
   it("surfaces a struck-through word and removes it cleanly from the line", async () => {
     // TRANSCRIPTION_PROMPT has always asked the model for a
     // "strikethrough" list, but it was silently discarded -- never
