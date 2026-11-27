@@ -1,9 +1,26 @@
 import { Box, Button, Card, Group, Kbd, LoadingOverlay, Modal, SimpleGrid, Stack, Text, Title } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
+import { notifications } from "@mantine/notifications";
+import { IconCheck } from "@tabler/icons-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, SplitQueueItem } from "../api/client";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
+
+// A spine tilted more than this fraction of the image's width between
+// its top and bottom handle is almost certainly a bad drag, not a
+// deliberately-corrected un-trued-up photo -- confirmed live: an
+// accidental approval with the bottom handle dragged most of the way
+// across the image went unnoticed until someone happened to look at
+// that page much later. Warning at approve time (not drag time) is
+// deliberate: a human mid-correction drags through all sorts of
+// intermediate positions before landing on the right one.
+const EXTREME_SKEW_FRACTION = 0.05;
+
+interface RecentApproval {
+  scanId: string;
+  filename: string;
+}
 
 function scoreColor(score: number | null): string {
   if (score === null) return "gray";
@@ -179,6 +196,12 @@ export default function SplitReview() {
   const [selected, setSelected] = useState(0);
   const [expanded, setExpanded] = useState(false);
   const [rotating, setRotating] = useState(false);
+  const [skewConfirmItem, setSkewConfirmItem] = useState<SplitQueueItem | null>(null);
+  // Session-only, not persisted -- a quick way back to "undo" an
+  // approval from a few items/minutes ago, since the item itself
+  // disappears from the grid above the instant it's approved (the
+  // queue only ever lists still-pending scans).
+  const [recentApprovals, setRecentApprovals] = useState<RecentApproval[]>([]);
   const isMobile = useMediaQuery("(max-width: 48em)");
   useActivityHeartbeat(projectId ?? null);
 
@@ -232,11 +255,50 @@ export default function SplitReview() {
       .finally(() => setRotating(false));
   };
 
+  const undoApproval = (scanId: string, filename: string) => {
+    if (!projectId) return;
+    api
+      .unapproveSplit(projectId, scanId)
+      .then(() => {
+        setRecentApprovals((prev) => prev.filter((r) => r.scanId !== scanId));
+        reload();
+        notifications.show({ message: `Undid approval of ${filename}`, color: "green", icon: <IconCheck size={16} /> });
+      })
+      .catch((err: Error) => notifications.show({ message: err.message, color: "red" }));
+  };
+
+  const doApprove = (item: SplitQueueItem) => {
+    if (!projectId) return;
+    const approve = item.kind === "single" ? api.approveSingle(projectId, item.scan_id) : api.approveSplit(projectId, item.scan_id);
+    approve.then(() => {
+      setRecentApprovals((prev) => [{ scanId: item.scan_id, filename: item.filename }, ...prev].slice(0, 10));
+      notifications.show({
+        message: (
+          <Group gap="xs" justify="space-between" wrap="nowrap">
+            <Text size="sm">Approved {item.filename}</Text>
+            <Button size="compact-xs" variant="white" color="green" onClick={() => undoApproval(item.scan_id, item.filename)}>
+              Undo
+            </Button>
+          </Group>
+        ),
+        color: "green",
+        autoClose: 8000,
+      });
+      reload();
+    });
+  };
+
   const approveSelectedRow = () => {
     const item = items[selected];
-    if (!item || !projectId) return;
-    const approve = item.kind === "single" ? api.approveSingle(projectId, item.scan_id) : api.approveSplit(projectId, item.scan_id);
-    approve.then(reload);
+    if (!item) return;
+    if (item.kind === "spread" && item.split_x !== null && item.width) {
+      const skew = Math.abs((item.split_x_bottom ?? item.split_x) - item.split_x);
+      if (skew / item.width > EXTREME_SKEW_FRACTION) {
+        setSkewConfirmItem(item);
+        return;
+      }
+    }
+    doApprove(item);
   };
 
   const markNotASpread = () => {
@@ -287,6 +349,20 @@ export default function SplitReview() {
         Sorted worst score first. {isMobile ? "Tap" : "Double-click"} a page to inspect it larger.
       </Text>
       {!isMobile && HOTKEY_HINT}
+      {recentApprovals.length > 0 && (
+        <Card withBorder padding="xs">
+          <Text size="xs" c="dimmed" mb={4}>
+            Recently approved -- undo one if it was a mistake:
+          </Text>
+          <Group gap="xs" wrap="wrap">
+            {recentApprovals.map((r) => (
+              <Button key={r.scanId} size="compact-xs" variant="default" onClick={() => undoApproval(r.scanId, r.filename)}>
+                Undo {r.filename}
+              </Button>
+            ))}
+          </Group>
+        </Card>
+      )}
       <SimpleGrid cols={{ base: 2, sm: 3, md: 4, lg: 5 }} spacing="md">
         {items.map((item, i) => (
           <Card
@@ -357,6 +433,31 @@ export default function SplitReview() {
                 Actually this is a spread
               </Button>
             )}
+          </Group>
+        </Stack>
+      </Modal>
+
+      <Modal opened={skewConfirmItem !== null} onClose={() => setSkewConfirmItem(null)} title="Very skewed split line" size="sm">
+        <Stack gap="sm">
+          <Text size="sm">
+            {skewConfirmItem?.filename}'s split line is tilted more than {Math.round(EXTREME_SKEW_FRACTION * 100)}% of the
+            image's width between its top and bottom -- that usually means a handle got dragged by mistake rather than a
+            deliberately corrected photo. Approve it anyway?
+          </Text>
+          <Group gap="xs" justify="flex-end">
+            <Button variant="default" size="xs" onClick={() => setSkewConfirmItem(null)}>
+              Cancel, let me fix it
+            </Button>
+            <Button
+              color="red"
+              size="xs"
+              onClick={() => {
+                if (skewConfirmItem) doApprove(skewConfirmItem);
+                setSkewConfirmItem(null);
+              }}
+            >
+              Approve anyway
+            </Button>
           </Group>
         </Stack>
       </Modal>

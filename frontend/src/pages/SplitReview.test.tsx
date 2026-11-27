@@ -1,14 +1,16 @@
 import { MantineProvider } from "@mantine/core";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import SplitReview from "./SplitReview";
 import { api, SplitQueueItem } from "../api/client";
+import { notifications } from "@mantine/notifications";
 import { theme } from "../theme";
 
 vi.mock("../api/client");
 vi.mock("../hooks/useActivityHeartbeat", () => ({ useActivityHeartbeat: () => undefined }));
+vi.mock("@mantine/notifications", () => ({ notifications: { show: vi.fn() } }));
 
 const ITEMS: SplitQueueItem[] = [
   { scan_id: "s1", filename: "page_0001.jpg", kind: "spread", split_x: 1000, split_x_bottom: null, score: 0.9, width: 2000, rotation: 0 },
@@ -212,5 +214,108 @@ describe("SplitReview", () => {
     await user.click(within(dialog).getByRole("button", { name: /⟳ rotate/i }));
 
     expect(api.fixRotation).toHaveBeenCalledWith("p1", "s1", 90);
+  });
+
+  it("approving a normal split shows a notification and adds an undo entry", async () => {
+    vi.mocked(api.splitQueue).mockResolvedValue(ITEMS);
+    vi.mocked(api.approveSplit).mockResolvedValue(undefined);
+
+    renderSplitReview();
+    await waitFor(() => expect(screen.getByText(/page_0001.jpg/)).toBeInTheDocument());
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+
+    await waitFor(() => expect(api.approveSplit).toHaveBeenCalledWith("p1", "s1"));
+    expect(vi.mocked(notifications.show)).toHaveBeenCalled();
+    expect(await screen.findByRole("button", { name: /undo page_0001\.jpg/i })).toBeInTheDocument();
+  });
+
+  it("clicking Undo on a recently-approved entry calls unapproveSplit and refreshes the queue", async () => {
+    vi.mocked(api.splitQueue).mockResolvedValue(ITEMS);
+    vi.mocked(api.approveSplit).mockResolvedValue(undefined);
+    vi.mocked(api.unapproveSplit).mockResolvedValue({ ok: true });
+    const user = userEvent.setup();
+
+    renderSplitReview();
+    await waitFor(() => expect(screen.getByText(/page_0001.jpg/)).toBeInTheDocument());
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    const undoButton = await screen.findByRole("button", { name: /undo page_0001\.jpg/i });
+
+    await user.click(undoButton);
+
+    expect(api.unapproveSplit).toHaveBeenCalledWith("p1", "s1");
+    await waitFor(() => expect(screen.queryByRole("button", { name: /undo page_0001\.jpg/i })).not.toBeInTheDocument());
+    await waitFor(() => expect(api.splitQueue).toHaveBeenCalledTimes(3)); // initial + post-approve reload + post-undo reload
+  });
+
+  it("warns before approving a split line that's tilted more than 5% of the image width", async () => {
+    const skewedItem: SplitQueueItem = {
+      scan_id: "s5",
+      filename: "skewed.jpg",
+      kind: "spread",
+      split_x: 1000,
+      split_x_bottom: 1200, // 200/2000 = 10% of width
+      score: 0.6,
+      width: 2000,
+      rotation: 0,
+    };
+    vi.mocked(api.splitQueue).mockResolvedValue([skewedItem]);
+    vi.mocked(api.approveSplit).mockResolvedValue(undefined);
+
+    renderSplitReview();
+    await waitFor(() => expect(screen.getByText(/skewed.jpg/)).toBeInTheDocument());
+
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" })));
+
+    expect(await screen.findByText(/very skewed/i)).toBeInTheDocument();
+    expect(api.approveSplit).not.toHaveBeenCalled();
+  });
+
+  it("approves anyway once confirmed past the skew warning", async () => {
+    const skewedItem: SplitQueueItem = {
+      scan_id: "s5",
+      filename: "skewed.jpg",
+      kind: "spread",
+      split_x: 1000,
+      split_x_bottom: 1200,
+      score: 0.6,
+      width: 2000,
+      rotation: 0,
+    };
+    vi.mocked(api.splitQueue).mockResolvedValue([skewedItem]);
+    vi.mocked(api.approveSplit).mockResolvedValue(undefined);
+    const user = userEvent.setup();
+
+    renderSplitReview();
+    await waitFor(() => expect(screen.getByText(/skewed.jpg/)).toBeInTheDocument());
+    act(() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" })));
+    await screen.findByText(/very skewed/i);
+
+    await user.click(screen.getByRole("button", { name: /approve anyway/i }));
+
+    expect(api.approveSplit).toHaveBeenCalledWith("p1", "s5");
+  });
+
+  it("does not warn for a mild diagonal correction under the threshold", async () => {
+    const mildItem: SplitQueueItem = {
+      scan_id: "s6",
+      filename: "mild.jpg",
+      kind: "spread",
+      split_x: 1000,
+      split_x_bottom: 1050, // 50/2000 = 2.5%, under the 5% threshold
+      score: 0.8,
+      width: 2000,
+      rotation: 0,
+    };
+    vi.mocked(api.splitQueue).mockResolvedValue([mildItem]);
+    vi.mocked(api.approveSplit).mockResolvedValue(undefined);
+
+    renderSplitReview();
+    await waitFor(() => expect(screen.getByText(/mild.jpg/)).toBeInTheDocument());
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+
+    await waitFor(() => expect(api.approveSplit).toHaveBeenCalledWith("p1", "s6"));
+    expect(screen.queryByText(/very skewed/i)).not.toBeInTheDocument();
   });
 });

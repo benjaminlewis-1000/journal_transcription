@@ -364,6 +364,151 @@ def test_fix_layout_refuses_to_discard_a_transcribed_page(client, db_session, tm
     assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 1  # untouched
 
 
+def test_unapprove_split_puts_a_spread_scan_back_in_the_queue(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "oops_spread.jpg"
+    _spread_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="oops_spread.jpg", source_ref=str(img_path), file_hash="hundo1")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers)
+    db_session.refresh(scan)
+    assert scan.human_reviewed is True
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 2
+
+    resp = client.post(f"/projects/{project_id}/scans/{scan.id}/unapprove-split", headers=headers)
+    assert resp.status_code == 200
+
+    db_session.refresh(scan)
+    assert scan.human_reviewed is False
+    assert scan.split_status == "pending"
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 0
+    # Back in the queue, as if never approved.
+    resp = client.get(f"/projects/{project_id}/notebooks/{notebook.id}/split-queue", headers=headers)
+    assert [item["scan_id"] for item in resp.json()] == [scan.id]
+
+
+def test_unapprove_split_on_a_single_page_scan_keeps_its_page(client, db_session, tmp_path, monkeypatch):
+    """approve-single never creates a page (score_pending_scans already
+    did, with zero human involvement) -- undoing it just flips
+    human_reviewed back, it doesn't delete the page that was already
+    there before review.
+    """
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "oops_single.jpg"
+    _single_page_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="oops_single.jpg", source_ref=str(img_path), file_hash="hundo2")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+    client.post(f"/projects/{project_id}/scans/{scan.id}/approve-single", headers=headers)
+
+    resp = client.post(f"/projects/{project_id}/scans/{scan.id}/unapprove-split", headers=headers)
+    assert resp.status_code == 200
+
+    db_session.refresh(scan)
+    assert scan.human_reviewed is False
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 1
+    resp = client.get(f"/projects/{project_id}/notebooks/{notebook.id}/split-queue", headers=headers)
+    assert [item["scan_id"] for item in resp.json()] == [scan.id]
+
+
+def test_unapprove_split_refuses_once_a_page_has_been_transcribed(client, db_session, tmp_path, monkeypatch):
+    from app.models import PageText, Run
+
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "already_transcribed.jpg"
+    _spread_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="already_transcribed.jpg", source_ref=str(img_path), file_hash="hundo3")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+    client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers)
+
+    page = db_session.query(Page).filter_by(scan_id=scan.id, side="L").one()
+    page.status = "transcribed"
+    run = Run(page_id=page.id, engine="batch", model="m")
+    db_session.add(run)
+    db_session.flush()
+    db_session.add(PageText(page_id=page.id, run_id=run.id, text="hello"))
+    db_session.commit()
+
+    resp = client.post(f"/projects/{project_id}/scans/{scan.id}/unapprove-split", headers=headers)
+    assert resp.status_code == 400
+    assert "already has a page" in resp.json()["detail"]
+    db_session.refresh(scan)
+    assert scan.human_reviewed is True  # untouched
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 2
+
+
+def test_unapprove_split_refuses_a_scan_that_was_never_approved(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "never_approved.jpg"
+    _spread_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="never_approved.jpg", source_ref=str(img_path), file_hash="hundo4")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    resp = client.post(f"/projects/{project_id}/scans/{scan.id}/unapprove-split", headers=headers)
+    assert resp.status_code == 400
+
+
+def test_delete_pages_if_untouched_also_cleans_up_an_ocr_run(client, db_session, tmp_path, monkeypatch):
+    """The actual bug this guards against: a page that had already gone
+    through Vision OCR (a separate phase-2 pass that leaves status/text
+    alone, so the untouched-ness check above doesn't flag it) used to
+    hit an IntegrityError on delete (ocr_runs.page_id is NOT NULL,
+    not cascaded) instead of actually undoing the approval.
+    """
+    from app.models import OcrRun
+
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "ocrd_spread.jpg"
+    _spread_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="ocrd_spread.jpg", source_ref=str(img_path), file_hash="hundo5")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+    client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers)
+
+    page = db_session.query(Page).filter_by(scan_id=scan.id, side="L").one()
+    db_session.add(OcrRun(page_id=page.id, engine="google_vision"))
+    db_session.commit()
+
+    resp = client.post(f"/projects/{project_id}/scans/{scan.id}/unapprove-split", headers=headers)
+    assert resp.status_code == 200
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 0
+    assert db_session.query(OcrRun).filter_by(page_id=page.id).count() == 0
+
+
 def test_score_pending_scans_rescues_stale_pending_scans_on_algorithm_change(client, db_session, tmp_path, monkeypatch):
     """The actual point: a later algorithm tweak (like the _smooth()
     edge-bias fix) should get picked up automatically next time

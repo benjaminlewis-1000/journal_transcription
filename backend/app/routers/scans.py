@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, require_project_role
 from app.config import get_settings
 from app.db import get_db
-from app.models import Page, PageText, Project, Scan
+from app.models import OcrRun, OcrWord, Page, PageText, Project, Scan
 from app.schemas import LayoutFix, RotationFix, SplitFix
 from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_split, split_image
 
@@ -150,6 +150,36 @@ def approve_row(project_id: str, scan_ids: list[str], current: CurrentUser = Dep
     return {"approved": created}
 
 
+@router.post("/{scan_id}/unapprove-split")
+def unapprove_split(project_id: str, scan_id: str, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    """Undoes approve-split/approve-single/approve-row -- only while
+    every page it produced (or, for a non-spread scan, the page that
+    already existed before review) is still untouched (see
+    _ensure_pages_untouched): once transcription or review has started,
+    discarding it silently would be a real loss, not just an undo of a
+    misclick, so this refuses instead. Puts the scan right back into
+    the Split Review queue, as if it had never been approved -- the
+    split line itself (split_x/split_x_bottom) is left exactly as it
+    was, since undoing the *approval* isn't the same as discarding a
+    deliberate correction a human already made to the line.
+    """
+    scan = db.get(Scan, scan_id)
+    if scan is None or scan.notebook.project_id != project_id:
+        raise HTTPException(status_code=404)
+    if not scan.human_reviewed:
+        raise HTTPException(status_code=400, detail="This scan hasn't been approved yet")
+
+    if scan.is_spread:
+        _delete_pages_if_untouched(db, scan)
+        scan.split_status = "pending"
+    else:
+        _ensure_pages_untouched(db, scan)
+    scan.human_reviewed = False
+    scan.notebook.project.last_split_activity_at = datetime.utcnow()
+    db.commit()
+    return {"ok": True}
+
+
 @router.post("/fix-split")
 def fix_split(project_id: str, body: SplitFix, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
     scan = db.get(Scan, body.scan_id)
@@ -189,10 +219,12 @@ def fix_rotation(project_id: str, body: RotationFix, current: CurrentUser = Depe
     return {"ok": True, "split_x": scan.split_x, "score": scan.split_score, "is_spread": scan.is_spread}
 
 
-def _delete_pages_if_untouched(db: Session, scan: Scan) -> None:
+def _ensure_pages_untouched(db: Session, scan: Scan) -> list[Page]:
     """Refuses (raises) if any existing page for this scan has
     transcription or review progress -- discarding that silently would
-    be a real loss, not just an undo of an auto-guess.
+    be a real loss, not just an undo of an auto-guess. Returns the
+    pages (still `ready`, no text) for a caller that wants to act on
+    them next.
     """
     pages = db.query(Page).filter_by(scan_id=scan.id).all()
     for page in pages:
@@ -201,7 +233,20 @@ def _delete_pages_if_untouched(db: Session, scan: Scan) -> None:
                 status_code=400,
                 detail="This scan already has a page with transcription or review progress -- can't undo it automatically.",
             )
+    return pages
+
+
+def _delete_pages_if_untouched(db: Session, scan: Scan) -> None:
+    pages = _ensure_pages_untouched(db, scan)
     for page in pages:
+        # Not cascaded at the DB level (ocr_runs.page_id is NOT NULL) --
+        # confirmed live: deleting a page that had already gone through
+        # Vision OCR (a separate phase-2 pass that leaves status/text
+        # alone, so it doesn't trip the check above) without this first
+        # raised an IntegrityError instead of actually undoing anything.
+        for run in db.query(OcrRun).filter_by(page_id=page.id).all():
+            db.query(OcrWord).filter_by(ocr_run_id=run.id).delete()
+            db.delete(run)
         Path(page.image_path).unlink(missing_ok=True)
         db.delete(page)
 

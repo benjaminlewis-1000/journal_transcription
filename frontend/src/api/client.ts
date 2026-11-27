@@ -124,6 +124,8 @@ export const api = {
     request(`/projects/${projectId}/scans/${scanId}/approve-single`, { method: "POST" }),
   approveRow: (projectId: string, scanIds: string[]) =>
     request(`/projects/${projectId}/scans/approve-row`, { method: "POST", body: JSON.stringify(scanIds) }),
+  unapproveSplit: (projectId: string, scanId: string) =>
+    request(`/projects/${projectId}/scans/${scanId}/unapprove-split`, { method: "POST" }),
   fixSplit: (projectId: string, scanId: string, splitX: number, splitXBottom?: number | null) =>
     request(`/projects/${projectId}/scans/fix-split`, {
       method: "POST",
