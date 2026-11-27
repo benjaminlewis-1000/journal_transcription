@@ -26,6 +26,17 @@ secret-like patterns + `git check-ignore -v` spot-checks on
 written without verifying it against the real paths `docker-compose.yml`
 mounts.
 
+## Frontend conventions
+
+Whenever a field has a sensible way to enumerate its valid options (a
+fixed list, or one derivable at runtime like the IANA timezone database
+via `Intl.supportedValuesOf`), use a searchable Mantine `Select`/
+`MultiSelect` backed by that list instead of a free-text `TextInput` —
+see `LanguagePicker.tsx`/`constants/languages.ts` (hardcoded list) and
+`constants/timezones.ts` (runtime-enumerated) for the two shapes this
+takes. Free text invites typos a dropdown can't produce, and a
+`searchable` Select scales fine even to large lists (400+ timezones).
+
 ## Commands
 
 ### Backend (from `backend/`)

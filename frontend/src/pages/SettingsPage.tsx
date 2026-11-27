@@ -19,8 +19,11 @@ import { useEffect, useState } from "react";
 import { api } from "../api/client";
 import CredentialShareAcknowledgment from "../components/CredentialShareAcknowledgment";
 import GoogleCredentialHelpModal from "../components/GoogleCredentialHelpModal";
+import { listTimezones } from "../constants/timezones";
 import { useSetupStatus } from "../context/SetupStatusContext";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
+
+const TIMEZONE_OPTIONS = listTimezones();
 
 type SettingsState = Awaited<ReturnType<typeof api.getSettings>>;
 type ApiStatus = Awaited<ReturnType<typeof api.checkGoogleApiStatus>>;
@@ -479,13 +482,15 @@ export default function SettingsPage() {
             onBlur={(e) => e.target.value !== settings.cli_week_reset_time && save({ cli_week_reset_time: e.target.value })}
             w={140}
           />
-          <TextInput
+          <Select
             label="Time zone"
-            description="IANA name, e.g. America/New_York"
-            placeholder="UTC"
-            defaultValue={settings.cli_timezone}
-            onBlur={(e) => e.target.value !== settings.cli_timezone && save({ cli_timezone: e.target.value })}
-            w={260}
+            placeholder="Search time zones..."
+            data={TIMEZONE_OPTIONS}
+            value={settings.cli_timezone}
+            onChange={(v) => v && save({ cli_timezone: v })}
+            searchable
+            nothingFoundMessage="No matching time zone"
+            w={280}
           />
         </Group>
       </Stack>
