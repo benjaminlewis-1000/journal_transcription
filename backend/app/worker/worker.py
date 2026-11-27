@@ -195,12 +195,23 @@ def run_vision_ocr_pending(db) -> None:
 
 
 def tick() -> None:
+    """Each phase gets its own try/except -- a failure in one (even in
+    its outer query, not just per-item work) must not take down the
+    whole process. The container's entrypoint (watchfiles) only
+    respawns on a file-change event, not on process crash, so an
+    uncaught exception here used to mean automatic submission silently
+    stayed dead until someone noticed and restarted the container by
+    hand -- confirmed live: a transient schema-mismatch query error
+    during a deploy's brief pre-migration window killed the process at
+    startup and every tick after it silently never ran again.
+    """
     db = SessionLocal()
     try:
-        run_auto_discovery(db)
-        poll_batches(db)
-        run_batch_auto_submit(db)
-        run_vision_ocr_pending(db)
+        for phase in (run_auto_discovery, poll_batches, run_batch_auto_submit, run_vision_ocr_pending):
+            try:
+                phase(db)
+            except Exception:
+                log.exception("worker tick phase %s failed", phase.__name__)
     finally:
         db.close()
 
