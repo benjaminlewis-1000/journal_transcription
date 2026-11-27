@@ -156,3 +156,45 @@ def test_auto_submit_routes_to_cli_engine_and_drips_slowly_when_thats_the_defaul
     assert db_session.query(Page).filter_by(status="ready").count() == 10 - batch_submit.CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK
     # Never touched the Batch API path at all.
     assert db_session.query(Batch).count() == 0
+
+
+def test_auto_submit_withholds_batch_api_during_the_one_minute_arm_delay(db_session, tmp_path, monkeypatch):
+    """The Batch API spends real money the instant a submit fires -- an
+    admin who flips transcription_enabled on and immediately catches a
+    mistake (wrong project, wrong moment) should have a window to undo
+    it before the worker's own tick acts on it.
+    """
+    monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
+    recently_armed = datetime.utcnow().isoformat()
+    _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=20, batch_auto_submit_armed_at=recently_armed)
+    _make_project_with_ready_pages(db_session, tmp_path, count=25)
+
+    worker.run_batch_auto_submit(db_session)
+
+    assert db_session.query(Page).filter_by(status="submitted").count() == 0
+    assert db_session.query(Batch).count() == 0
+
+
+def test_auto_submit_proceeds_once_the_arm_delay_has_elapsed(db_session, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
+    armed_a_while_ago = (datetime.utcnow() - timedelta(minutes=5)).isoformat()
+    _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=20, batch_auto_submit_armed_at=armed_a_while_ago)
+    _make_project_with_ready_pages(db_session, tmp_path, count=25)
+
+    worker.run_batch_auto_submit(db_session)
+
+    assert db_session.query(Page).filter_by(status="submitted").count() == 25
+
+
+def test_auto_submit_proceeds_when_armed_at_was_never_recorded(db_session, tmp_path, monkeypatch):
+    """A project already enabled before this field existed (or never
+    toggled since) has armed_at=None -- treated as already armed, not
+    blocked forever.
+    """
+    monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
+    _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=20, batch_auto_submit_armed_at=None)
+    _make_project_with_ready_pages(db_session, tmp_path, count=25)
+
+    worker.run_batch_auto_submit(db_session)
+
+    assert db_session.query(Page).filter_by(status="submitted").count() == 25

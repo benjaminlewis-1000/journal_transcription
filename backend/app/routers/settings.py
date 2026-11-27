@@ -1,11 +1,14 @@
 import json
 import os
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_admin
 from app.config import Settings, get_settings, write_overrides
+from app.db import get_db
 from app.schemas import SettingsUpdate
 
 router = APIRouter(prefix="/admin/settings", tags=["settings"])
@@ -36,6 +39,12 @@ def _public_view(settings: Settings) -> dict:
         "google_vision_enabled": settings.google_vision_enabled,
         "transcription_enabled": settings.transcription_enabled,
         "batch_min_pages": settings.batch_min_pages,
+        "cli_max_calls_per_5h": settings.cli_max_calls_per_5h,
+        "cli_max_calls_per_day": settings.cli_max_calls_per_day,
+        "cli_max_calls_per_week": settings.cli_max_calls_per_week,
+        "cli_week_reset_day": settings.cli_week_reset_day,
+        "cli_week_reset_time": settings.cli_week_reset_time,
+        "cli_timezone": settings.cli_timezone,
     }
 
 
@@ -50,7 +59,7 @@ def get_settings_view(current: CurrentUser = Depends(require_admin)):
 
 
 @router.put("")
-def update_settings(body: SettingsUpdate, current: CurrentUser = Depends(require_admin)):
+def update_settings(body: SettingsUpdate, current: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
     updates = body.model_dump(exclude_unset=True)
 
     # Validate a newly-entered Anthropic key immediately -- a free
@@ -64,8 +73,27 @@ def update_settings(body: SettingsUpdate, current: CurrentUser = Depends(require
         if not result["valid"]:
             raise HTTPException(status_code=400, detail=f"This key doesn't look valid: {result['detail']}")
 
+    # transcription_enabled's edge, not just its new value, drives two
+    # Batch-API-specific safety behaviors (see BATCH_AUTO_SUBMIT_ARM_DELAY_
+    # SECONDS and cancel_in_flight_batches in batch_submit.py) -- claude -p
+    # doesn't need either: it's already throttled to a slow drip and only
+    # spends Pro/Max plan usage, not a live API bill.
+    canceled_batches: list[str] = []
+    if "transcription_enabled" in updates:
+        was_enabled = get_settings(current.user.id).transcription_enabled
+        now_enabled = updates["transcription_enabled"]
+        if now_enabled and not was_enabled:
+            updates["batch_auto_submit_armed_at"] = datetime.utcnow().isoformat()
+        elif was_enabled and not now_enabled:
+            from app.services.batch_submit import cancel_in_flight_batches
+
+            canceled_batches = cancel_in_flight_batches(db, current.user.id)
+
     new_settings = write_overrides(updates, current.user.id)
-    return _public_view(new_settings)
+    view = _public_view(new_settings)
+    if canceled_batches:
+        view["canceled_batches"] = canceled_batches
+    return view
 
 
 _CREDENTIAL_TARGETS = {

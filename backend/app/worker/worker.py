@@ -78,8 +78,11 @@ def run_batch_auto_submit(db) -> None:
     admin hasn't opted in yet, so it's skipped quietly rather than
     logged as a failure every tick.
     """
+    from datetime import datetime
+
     from app.config import get_settings
     from app.services.batch_submit import (
+        BATCH_AUTO_SUBMIT_ARM_DELAY_SECONDS,
         CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK,
         submit_ready_pages,
         submit_ready_pages_via_cli,
@@ -118,7 +121,21 @@ def run_batch_auto_submit(db) -> None:
                         project.name,
                         result["credential_error"],
                     )
+                if result.get("cap_hit"):
+                    log.info("claude -p call cap reached for project %s: %s", project.name, result["cap_hit"])
             else:
+                # The Batch API is the engine that actually spends money
+                # the instant a submit fires -- give an admin a window to
+                # catch and undo an accidental enable before anything's
+                # billed. armed_at is None for a project that was already
+                # enabled before this field existed, or has never been
+                # toggled since -- treated as already armed, not blocked
+                # forever.
+                armed_at = settings.batch_auto_submit_armed_at
+                if armed_at is not None:
+                    seconds_armed = (datetime.utcnow() - datetime.fromisoformat(armed_at)).total_seconds()
+                    if seconds_armed < BATCH_AUTO_SUBMIT_ARM_DELAY_SECONDS:
+                        continue
                 result = submit_ready_pages(db, project)
                 if result["pages"] and not result.get("held"):
                     log.info("auto-submitted %d pages for project %s (batches=%s)", result["pages"], project.name, result["batches"])

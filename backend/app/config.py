@@ -63,6 +63,32 @@ class Settings(BaseSettings):
     # Batch API overhead as a well-sized one. Callers can still force
     # a submit below this (e.g. for a deliberate small test batch).
     batch_min_pages: int = 20
+    # Written by the settings PUT route on transcription_enabled's
+    # False->True edge (an ISO datetime string), never set directly by
+    # an admin -- see BATCH_AUTO_SUBMIT_ARM_DELAY_SECONDS in
+    # batch_submit.py for why: the one-minute delay it gates only
+    # matters for the Batch API, which is the engine that actually
+    # spends money the instant a submit fires. None means either never
+    # toggled since this field existed, or already on before it did --
+    # both treated as "already armed" rather than blocked.
+    batch_auto_submit_armed_at: str | None = None
+
+    # Hard caps on real claude -p calls, tracked (not estimated) via
+    # CliCallLog -- see app/services/cli_usage.py. None means uncapped
+    # for that window. These exist because claude -p rides on a Pro/Max
+    # plan's own 5-hour-session/weekly usage limits, which this app has
+    # no API visibility into -- these are this app's own, separately
+    # tracked ceilings, not a read of Anthropic's actual counters.
+    cli_max_calls_per_5h: int | None = None
+    cli_max_calls_per_day: int | None = None
+    cli_max_calls_per_week: int | None = None
+    # Daily resets at local midnight, five-hour resets on a fixed grid
+    # from local midnight (00:00, 05:00, ...) -- both in cli_timezone,
+    # neither configurable beyond that since only the weekly boundary
+    # was asked to be adjustable.
+    cli_week_reset_day: str = "monday"  # monday..sunday
+    cli_week_reset_time: str = "00:00"  # "HH:MM", local to cli_timezone
+    cli_timezone: str = "UTC"  # IANA name, e.g. "America/New_York"
 
     # Reuses whichever Drive credential is configured above (service
     # account or OAuth) -- see drive_client.get_shared_credentials -- not
@@ -109,6 +135,13 @@ PER_ADMIN_FIELDS = {
     "google_vision_enabled",
     "transcription_enabled",
     "batch_min_pages",
+    "batch_auto_submit_armed_at",
+    "cli_max_calls_per_5h",
+    "cli_max_calls_per_day",
+    "cli_max_calls_per_week",
+    "cli_week_reset_day",
+    "cli_week_reset_time",
+    "cli_timezone",
 }
 
 # Combined whitelist, kept for anything that just wants to validate a key

@@ -161,6 +161,12 @@ class SettingsUpdate(BaseModel):
     google_vision_enabled: bool | None = None
     transcription_enabled: bool | None = None
     batch_min_pages: int | None = None
+    cli_max_calls_per_5h: int | None = None
+    cli_max_calls_per_day: int | None = None
+    cli_max_calls_per_week: int | None = None
+    cli_week_reset_day: str | None = None
+    cli_week_reset_time: str | None = None
+    cli_timezone: str | None = None
 
 
 class UsageOut(BaseModel):

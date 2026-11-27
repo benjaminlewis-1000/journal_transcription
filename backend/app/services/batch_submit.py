@@ -21,12 +21,14 @@ function directly instead.
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import Batch, Page, Project, Run, Scan
+from app.services.cli_usage import check_cli_usage_caps, record_cli_call
 from app.services.transcribe import (
     BatchEngine,
     CliEngine,
@@ -35,6 +37,8 @@ from app.services.transcribe import (
     require_transcription_enabled,
     split_into_batches,
 )
+
+log = logging.getLogger("journal.batch_submit")
 
 # A ready page waiting this long gets submitted regardless of
 # batch_min_pages -- a small/slow project shouldn't hold its pages
@@ -53,6 +57,55 @@ MAX_HOLD_HOURS = 24
 # --engine cli` already means "process everything, I'll watch for the
 # usage-limit stop").
 CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK = 3
+
+# The Batch API is the one that spends real API credit the instant it's
+# submitted (claude -p rides on a Pro/Max plan's flat-rate usage instead,
+# and is already throttled by CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK) -- so
+# this is the engine the "accidental checkbox click" guard is for.
+# run_batch_auto_submit waits this long after transcription_enabled's
+# False->True edge (see Settings.batch_auto_submit_armed_at, set by the
+# settings PUT route) before actually submitting anything, giving an
+# admin a window to catch and undo an accidental enable before it costs
+# anything. Doesn't apply to a human explicitly clicking "Submit batch"
+# or running `submit` -- that's already a deliberate, one-off action.
+BATCH_AUTO_SUBMIT_ARM_DELAY_SECONDS = 60
+
+
+def cancel_in_flight_batches(db: Session, user_id: str) -> list[str]:
+    """Called when an admin unchecks "transcription enabled" -- without
+    this, a Batch API job already submitted keeps running (and being
+    billed for whatever it still processes) with no way to tell from the
+    toggle alone that anything is still in flight. Scoped to this admin's
+    own projects (Project.credential_owner_id) and to batches this app
+    hasn't already collected locally.
+
+    Only *asks* Anthropic to stop each one -- doesn't touch Batch.status
+    itself. Whatever had already completed by the moment of cancellation
+    is still billed and still gets collected normally by the worker's
+    existing poll/collect loop once the batch's processing_status
+    reaches "ended" (see collect_batch_results); skipping that step here
+    would leave those pages' Runs stuck unresolved. A batch that's
+    already ended/expired on Anthropic's side just 400s on cancel, which
+    this treats the same as success -- nothing left to stop.
+    """
+    project_ids = [p.id for p in db.query(Project).filter_by(credential_owner_id=user_id).all()]
+    if not project_ids:
+        return []
+    batches = db.query(Batch).filter(Batch.project_id.in_(project_ids), Batch.status == "submitted").all()
+    if not batches:
+        return []
+
+    engine = BatchEngine(user_id)
+    canceled = []
+    for batch in batches:
+        if not batch.api_batch_id:
+            continue
+        try:
+            engine.cancel(batch.api_batch_id)
+            canceled.append(batch.id)
+        except Exception:
+            log.exception("failed to cancel in-flight batch %s", batch.id)
+    return canceled
 
 
 def _gather_submittable_pages(
@@ -205,7 +258,11 @@ def submit_ready_pages_via_cli(
     skipped = 0
     usage_limit_hit = False
     credential_error = None
+    cap_hit = None
     for page in pages:
+        cap_hit = check_cli_usage_caps(db, project.credential_owner_id, settings)
+        if cap_hit:
+            break
         try:
             result = cli_engine.transcribe_one(
                 PageInput(page_id=page.id, image_path=page.image_path, languages=project.languages), model=model
@@ -229,6 +286,13 @@ def submit_ready_pages_via_cli(
         except (json.JSONDecodeError, KeyError):
             skipped += 1
             continue
+        finally:
+            # Every attempt counts against the caps below, success or
+            # not -- a failed/skipped call still used a real turn
+            # against the admin's Pro/Max plan. Runs even on the break/
+            # continue above (finally always does), just not on the
+            # cap_hit check itself, which never called out at all.
+            record_cli_call(db, project.credential_owner_id)
 
         # Imported here, not at module level: both pull in app.models
         # (Span, PageText, ...) and app.services.pages_review pulls in
@@ -255,6 +319,7 @@ def submit_ready_pages_via_cli(
         "skipped": skipped,
         "usage_limit_hit": usage_limit_hit,
         "credential_error": credential_error,
+        "cap_hit": cap_hit,
         "truncated": truncated,
         "missing_scan_ids": missing_scan_ids,
     }

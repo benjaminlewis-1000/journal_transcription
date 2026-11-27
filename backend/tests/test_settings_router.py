@@ -183,3 +183,65 @@ def test_anthropic_api_status_with_no_key_set(client, db_session, monkeypatch, t
     resp = client.get("/admin/settings/anthropic-api-status", headers=headers)
     assert resp.status_code == 200
     assert resp.json()["valid"] is False
+
+
+def test_enabling_transcription_records_an_arm_timestamp(client, db_session, monkeypatch, tmp_path):
+    """Drives the Batch API's one-minute arm delay (see
+    BATCH_AUTO_SUBMIT_ARM_DELAY_SECONDS) -- an accidental checkbox click
+    that's quickly undone should never let an auto-submit tick slip
+    through.
+    """
+    from app.config import Settings
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    headers = auth_headers("root", "journal-admins")
+
+    resp = client.put("/admin/settings", json={"transcription_enabled": True}, headers=headers)
+    assert resp.status_code == 200
+
+    armed_at = None
+    import json as _json
+
+    settings_dir = tmp_path / "settings"
+    for f in settings_dir.glob("*.json"):
+        data = _json.loads(f.read_text())
+        if data.get("transcription_enabled"):
+            armed_at = data.get("batch_auto_submit_armed_at")
+    assert armed_at is not None
+
+
+def test_disabling_transcription_cancels_in_flight_batches(client, db_session, monkeypatch, tmp_path):
+    from app.config import Settings
+    from app.models import Batch, Project
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    headers = auth_headers("root", "journal-admins")
+    client.put("/admin/settings", json={"transcription_enabled": True}, headers=headers)
+
+    # Resolve "root"'s actual user id, needed to scope the fake Batch
+    # row to the right admin (Project.credential_owner_id).
+    me = client.get("/me", headers=headers).json()
+    owner_id = me["id"]
+
+    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=owner_id)
+    db_session.add(project)
+    db_session.flush()
+    batch = Batch(project_id=project.id, api_batch_id="msgbatch_abc", model="claude-sonnet-5-5", status="submitted")
+    db_session.add(batch)
+    db_session.commit()
+
+    canceled_ids = []
+    monkeypatch.setattr(
+        "app.services.transcribe.BatchEngine.cancel",
+        lambda self, api_batch_id: canceled_ids.append(api_batch_id),
+    )
+
+    resp = client.put("/admin/settings", json={"transcription_enabled": False}, headers=headers)
+    assert resp.status_code == 200
+    assert canceled_ids == ["msgbatch_abc"]
+    assert resp.json()["canceled_batches"] == [batch.id]
+
+    # Only asked Anthropic to stop it -- doesn't mark it locally
+    # terminal, so the normal poll/collect loop still finishes the job.
+    db_session.refresh(batch)
+    assert batch.status == "submitted"

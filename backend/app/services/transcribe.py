@@ -175,6 +175,15 @@ class BatchEngine:
         batch = self._client.messages.batches.retrieve(api_batch_id)
         return batch.processing_status  # in_progress | ended | canceling | ...
 
+    def cancel(self, api_batch_id: str) -> None:
+        """Stops any request in this batch that hasn't started yet --
+        whatever had already completed by this moment is still billed and
+        still shows up normally through poll/collect once the batch's
+        processing_status reaches 'ended' (cancellation doesn't make it
+        skip that transition, just stops it from doing more work first).
+        """
+        self._client.messages.batches.cancel(api_batch_id)
+
     def collect(self, api_batch_id: str) -> list[dict]:
         """Returns [{"custom_id", "status", "transcription", "tokens_in",
         "tokens_out"}] for each finished request. Results are
