@@ -31,6 +31,10 @@ export default function App() {
   const [timezone, setTimezone] = useState<string | null>(null);
   const location = useLocation();
   const [navOpened, { toggle: toggleNav, close: closeNav }] = useDisclosure();
+  // The review screen's image/text/queue columns are tight on horizontal
+  // space even on desktop, so the nav collapses to hamburger-only there
+  // too instead of permanently reserving 240px the way it does elsewhere.
+  const isReviewPage = /^\/projects\/[^/]+\/review$/.test(location.pathname);
 
   // A route change means the user just navigated -- on mobile the navbar
   // is an overlay drawer (see breakpoint/collapsed below), and leaving it
@@ -55,14 +59,14 @@ export default function App() {
 
   return (
     <AppShell
-      navbar={{ width: 240, breakpoint: "sm", collapsed: { mobile: !navOpened } }}
+      navbar={{ width: 240, breakpoint: "sm", collapsed: { mobile: !navOpened, desktop: isReviewPage ? !navOpened : false } }}
       header={{ height: 56 }}
       padding="lg"
     >
       <AppShell.Header>
         <Group h="100%" px="md" justify="space-between">
           <Group gap="xs">
-            <Burger opened={navOpened} onClick={toggleNav} hiddenFrom="sm" size="sm" />
+            <Burger opened={navOpened} onClick={toggleNav} hiddenFrom={isReviewPage ? undefined : "sm"} size="sm" />
             <img src="/favicon.svg" alt="" width={24} height={24} />
             <Text fw={600}>Journal Transcription</Text>
           </Group>

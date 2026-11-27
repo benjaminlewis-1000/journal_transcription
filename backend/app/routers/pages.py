@@ -24,7 +24,16 @@ def _get_page_in_project(db: Session, project_id: str, page_id: str) -> Page:
 
 @router.get("/review-queue")
 def review_queue(project_id: str, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
-    """Pages with open flags, for the transcription review screen."""
+    """Every page not yet explicitly marked reviewed, for the transcription
+    review screen -- not just pages with open flags. A page must stay
+    visible here until the human explicitly marks it reviewed (via
+    `mark_reviewed` on the text-update route, or bulk-approve); it must
+    never silently drop out just because its flag count happened to hit
+    zero, since that count can reach zero without the page's text
+    actually having been looked over (e.g. a flag resolved in a stale
+    client, or a resolve whose replacement never actually matched the
+    line -- see the backfill in git history for a real instance of this).
+    """
     pages = (
         db.query(Page)
         .filter(Page.notebook.has(project_id=project_id), Page.status == "transcribed")
@@ -35,14 +44,13 @@ def review_queue(project_id: str, current: CurrentUser = Depends(require_project
         open_spans = [
             s for run in page.runs for s in run.spans if s.review_status == "open"
         ]
-        if open_spans:
-            accepted_run = next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
-            out.append({
-                "page_id": page.id,
-                "image_path": page.image_path,
-                "open_flags": len(open_spans),
-                "model": accepted_run.model if accepted_run else None,
-            })
+        accepted_run = next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
+        out.append({
+            "page_id": page.id,
+            "image_path": page.image_path,
+            "open_flags": len(open_spans),
+            "model": accepted_run.model if accepted_run else None,
+        })
     return out
 
 

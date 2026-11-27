@@ -443,70 +443,9 @@ export default function TranscriptionReview() {
 
   return (
     <Group align="flex-start" gap="xl" wrap="nowrap">
-      <Box className="trx-queue-rail" pos="relative" style={{ flexShrink: 0 }} data-testid="queue-rail">
-        {/* Pure CSS hover (no React state): the overlay is always in the
-            DOM, just visually hidden until the rail is hovered (or the
-            overlay itself has focus-within, for keyboard users tabbing to
-            a page link inside it) -- avoids depending on mouseenter/leave
-            event ordering around a click, which real browsers get right
-            but jsdom/userEvent doesn't reliably simulate. */}
-        <style>{`
-          .trx-queue-overlay { opacity: 0; pointer-events: none; transition: opacity 0.1s ease; }
-          .trx-queue-rail:hover .trx-queue-overlay,
-          .trx-queue-rail:focus-within .trx-queue-overlay { opacity: 1; pointer-events: auto; }
-        `}</style>
-        {/* Collapsed rail: just enough to scan at a glance (model color +
-            open-flag count) and jump straight to a page without waiting
-            for the hover reveal. The full list below opens as an overlay
-            on hover instead of permanently reserving ~200px -- that's the
-            width the image/text columns get back. */}
-        <Stack w={48} gap={2} align="center" py="xs">
-          <Title order={6} size="xs">
-            {queue.length}
-          </Title>
-          {queue.map((item) => (
-            <Box
-              key={item.page_id}
-              onClick={() => openPage(item.page_id)}
-              title={item.page_id.slice(0, 8)}
-              style={{
-                width: "100%",
-                height: 18,
-                borderRadius: 2,
-                cursor: "pointer",
-                backgroundColor: `var(--mantine-color-${modelColor(item.model)}-${current?.page_id === item.page_id ? 6 : 2})`,
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "center",
-              }}
-            >
-              {item.open_flags > 0 && (
-                <Text size="xs" fw={700} c={current?.page_id === item.page_id ? "white" : undefined}>
-                  {item.open_flags}
-                </Text>
-              )}
-            </Box>
-          ))}
-        </Stack>
-
-        <Box
-          className="trx-queue-overlay"
-          pos="absolute"
-          top={0}
-          left={0}
-          w={220}
-          p="xs"
-          style={{
-            zIndex: 100,
-            backgroundColor: "var(--mantine-color-body)",
-            border: "1px solid var(--mantine-color-default-border)",
-            borderRadius: 4,
-            boxShadow: "var(--mantine-shadow-md)",
-          }}
-        >
-          <Title order={4}>Queue ({queue.length})</Title>
-          <ScrollArea.Autosize mah={600}>{queueList}</ScrollArea.Autosize>
-        </Box>
+      <Box w={220} style={{ flexShrink: 0 }} data-testid="queue-rail">
+        <Title order={4}>Queue ({queue.length})</Title>
+        <ScrollArea.Autosize mah={600}>{queueList}</ScrollArea.Autosize>
       </Box>
 
       {current && (
@@ -659,7 +598,17 @@ export default function TranscriptionReview() {
                   // own text instead -- a width:100% box can't be scrolled
                   // into by the ancestor's overflow-x, since nothing about
                   // it would ever report being wider than the column.
-                  style={{ top: top ?? undefined, width: "max-content", minWidth: "100%" }}
+                  style={{
+                    top: top ?? undefined,
+                    width: "max-content",
+                    minWidth: "100%",
+                    // Visual cue only (doesn't shift the line's own anchor
+                    // position, since that has to stay an exact multiple of
+                    // the page's uniform pitch) -- lets a reviewer confirm
+                    // at a glance whether a paragraph break the model
+                    // detected actually lines up with one on the page.
+                    paddingLeft: line.new_paragraph ? 20 : 0,
+                  }}
                 >
                   {isEditing ? (
                     <TextInput

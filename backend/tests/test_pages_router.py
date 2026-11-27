@@ -128,6 +128,26 @@ def test_get_page_after_update_text_shows_the_edit_not_the_original_transcriptio
     assert [line["text"] for line in resp.json()["lines"]] == ["original first", "edited second"]
 
 
+def test_review_queue_keeps_a_page_with_zero_open_flags_until_explicitly_marked_reviewed(client, db_session, tmp_path):
+    # A page must not silently drop out of the queue just because every
+    # flag happened to reach a non-"open" status -- the human may not
+    # have actually looked the page over yet (and a resolve's replacement
+    # text can silently fail to match the line, which used to make a
+    # flag count as "handled" with nothing actually fixed). Only an
+    # explicit mark-reviewed action should remove a page from here.
+    raw_json = {"lines": [{"n": 1, "text": "Hello world", "new_paragraph": True}]}
+    span = Span(line=1, text="Hello", alts=["Hallo"], reason="unclear", kind="uncertain", review_status="accepted")
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    resp = client.get(f"/projects/{project.id}/pages/review-queue", headers=auth_headers(AUTH_SUBJECT))
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert [item["page_id"] for item in body] == [page.id]
+    assert body[0]["open_flags"] == 0
+
+
 def test_resolve_flag_with_custom_text(client, db_session, tmp_path):
     raw_json = {"lines": [{"n": 1, "text": "Hello world", "new_paragraph": True}]}
     span = Span(line=1, text="Hello", alts=["Hallo"], reason="unclear", kind="uncertain")
