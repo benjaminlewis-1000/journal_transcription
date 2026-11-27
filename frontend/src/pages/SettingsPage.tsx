@@ -102,6 +102,13 @@ export default function SettingsPage() {
       .updateSettings(updates)
       .then((updated) => {
         setSettings(updated as SettingsState);
+        if (updated.canceled_batches?.length) {
+          notifications.show({
+            message: `Asked Anthropic to cancel ${updated.canceled_batches.length} in-flight batch${updated.canceled_batches.length === 1 ? "" : "es"} -- anything already completed is still billed and will still be collected normally.`,
+            color: "yellow",
+            icon: <IconCheck size={16} />,
+          });
+        }
         notifications.show({
           message: "Saved — takes effect immediately, no restart needed.",
           color: "green",
@@ -407,6 +414,75 @@ export default function SettingsPage() {
           min={1}
           w={320}
         />
+        <Text size="xs" c="dimmed">
+          Two safety guards apply only to the Batch API, since that's the engine that spends real API credit the instant a
+          submit fires: turning "Transcription enabled" on doesn't let the worker actually submit for a full minute
+          afterward (an accidental click can be caught and undone first), and turning it back off asks Anthropic to
+          cancel any batch still in flight -- whatever had already completed by then is still billed and still
+          collected normally.
+        </Text>
+      </Stack>
+
+      <Stack gap="sm">
+        <Title order={4}>claude -p usage caps</Title>
+        <Text size="sm" c="dimmed">
+          Hard ceilings this app tracks and enforces itself on real claude -p calls -- not a read of your actual Pro/Max
+          plan limits (there's no API for that), just a separate, self-imposed stop so this app can't run past a number
+          you've set. Leave a field blank for no cap on that window.
+        </Text>
+        <Group gap="md">
+          <NumberInput
+            label="Max calls per 5-hour window"
+            description="Fixed blocks from local midnight (00:00, 05:00, ...), not a rolling window."
+            value={settings.cli_max_calls_per_5h ?? ""}
+            onChange={(v) => save({ cli_max_calls_per_5h: typeof v === "number" ? v : null })}
+            min={0}
+            w={260}
+          />
+          <NumberInput
+            label="Max calls per day"
+            description="Resets at local midnight."
+            value={settings.cli_max_calls_per_day ?? ""}
+            onChange={(v) => save({ cli_max_calls_per_day: typeof v === "number" ? v : null })}
+            min={0}
+            w={220}
+          />
+          <NumberInput
+            label="Max calls per week"
+            description="Resets at the day/time below."
+            value={settings.cli_max_calls_per_week ?? ""}
+            onChange={(v) => save({ cli_max_calls_per_week: typeof v === "number" ? v : null })}
+            min={0}
+            w={220}
+          />
+        </Group>
+        <Group gap="md">
+          <Select
+            label="Week resets on"
+            value={settings.cli_week_reset_day}
+            onChange={(v) => v && save({ cli_week_reset_day: v })}
+            data={["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"].map((d) => ({
+              value: d,
+              label: d[0].toUpperCase() + d.slice(1),
+            }))}
+            w={180}
+          />
+          <TextInput
+            label="Reset time"
+            placeholder="00:00"
+            defaultValue={settings.cli_week_reset_time}
+            onBlur={(e) => e.target.value !== settings.cli_week_reset_time && save({ cli_week_reset_time: e.target.value })}
+            w={140}
+          />
+          <TextInput
+            label="Time zone"
+            description="IANA name, e.g. America/New_York"
+            placeholder="UTC"
+            defaultValue={settings.cli_timezone}
+            onBlur={(e) => e.target.value !== settings.cli_timezone && save({ cli_timezone: e.target.value })}
+            w={260}
+          />
+        </Group>
       </Stack>
 
       <Stack gap="sm">

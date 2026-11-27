@@ -33,6 +33,12 @@ const BASE_SETTINGS = {
   google_vision_enabled: false,
   transcription_enabled: false,
   batch_min_pages: 20,
+  cli_max_calls_per_5h: null,
+  cli_max_calls_per_day: null,
+  cli_max_calls_per_week: null,
+  cli_week_reset_day: "monday",
+  cli_week_reset_time: "00:00",
+  cli_timezone: "UTC",
 };
 
 describe("SettingsPage", () => {

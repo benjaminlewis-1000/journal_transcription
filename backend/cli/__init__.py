@@ -162,6 +162,8 @@ def submit(
                         typer.echo(f"Transcribed {result['done']}/{result['pages']} pages via claude -p{suffix} -- hit Pro usage limit, resume later with the same command")
                     elif result.get("credential_error"):
                         typer.echo(f"Transcribed {result['done']}/{result['pages']} pages via claude -p{suffix} -- then: {result['credential_error']}")
+                    elif result.get("cap_hit"):
+                        typer.echo(f"Transcribed {result['done']}/{result['pages']} pages via claude -p{suffix} -- stopped early: {result['cap_hit']}")
                     else:
                         typer.echo(f"Transcribed {result['done']}/{result['pages']} pages via claude -p{suffix}")
                 return

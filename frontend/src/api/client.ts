@@ -300,10 +300,43 @@ export const api = {
       google_vision_enabled: boolean;
       transcription_enabled: boolean;
       batch_min_pages: number;
+      cli_max_calls_per_5h: number | null;
+      cli_max_calls_per_day: number | null;
+      cli_max_calls_per_week: number | null;
+      cli_week_reset_day: string;
+      cli_week_reset_time: string;
+      cli_timezone: string;
     }>("/admin/settings"),
 
   updateSettings: (updates: Record<string, unknown>) =>
-    request("/admin/settings", { method: "PUT", body: JSON.stringify(updates) }),
+    request<{
+      authelia_user_header: string;
+      authelia_groups_header: string;
+      authelia_email_header: string;
+      journal_admin_group: string;
+      google_auth_mode: "service_account" | "oauth";
+      google_service_account_file: string;
+      google_service_account_present: boolean;
+      google_oauth_client_secret_file: string;
+      google_oauth_client_secret_present: boolean;
+      google_oauth_token_cache: string;
+      google_oauth_token_present: boolean;
+      anthropic_api_key_set: boolean;
+      anthropic_api_key_last4: string | null;
+      claude_credentials_present: boolean;
+      journal_default_engine: "batch" | "cli";
+      journal_default_model: string;
+      google_vision_enabled: boolean;
+      transcription_enabled: boolean;
+      batch_min_pages: number;
+      cli_max_calls_per_5h: number | null;
+      cli_max_calls_per_day: number | null;
+      cli_max_calls_per_week: number | null;
+      cli_week_reset_day: string;
+      cli_week_reset_time: string;
+      cli_timezone: string;
+      canceled_batches?: string[];
+    }>("/admin/settings", { method: "PUT", body: JSON.stringify(updates) }),
 
   checkGoogleApiStatus: () =>
     request<{

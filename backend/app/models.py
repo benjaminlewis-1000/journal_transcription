@@ -411,6 +411,25 @@ class AuditLog(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
 
 
+class CliCallLog(Base):
+    """One row per real `claude -p` invocation attempt (success, skip, or
+    failure alike -- a bad-credential or malformed-response call still
+    used a real turn against the admin's Pro/Max plan, same as a
+    successful one) -- see app/services/cli_usage.py, which is the only
+    writer and reader. Append-only and owner-scoped (Project.
+    credential_owner_id, same meaning as everywhere else multi-admin);
+    deliberately not a mutable running counter, so the 5h/day/week
+    windows are each just a range query over called_at rather than
+    needing their own separate reset bookkeeping.
+    """
+
+    __tablename__ = "cli_call_log"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    owner_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    called_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+
+
 class IngestRun(Base):
     """One row per ingest attempt (manually triggered from the UI, or the
     worker's auto-discovery tick), updated incrementally as it runs so
