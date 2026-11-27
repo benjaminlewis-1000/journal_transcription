@@ -1,4 +1,5 @@
 import io
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -9,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, require_project_role
 from app.config import get_settings
 from app.db import get_db
-from app.models import Page, PageText, Scan
+from app.models import Page, PageText, Project, Scan
 from app.schemas import LayoutFix, RotationFix, SplitFix
 from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_split, split_image
 
@@ -108,6 +109,7 @@ def approve_split(project_id: str, scan_id: str, current: CurrentUser = Depends(
     pages = _split_and_create_pages(db, scan, scan.split_x)
     scan.split_status = "reviewed"
     scan.human_reviewed = True
+    scan.notebook.project.last_split_activity_at = datetime.utcnow()
     db.commit()
     return {"pages": [p.id for p in pages]}
 
@@ -125,6 +127,7 @@ def approve_single(project_id: str, scan_id: str, current: CurrentUser = Depends
     if scan.is_spread:
         raise HTTPException(status_code=400, detail="scan is a spread -- use approve-split instead")
     scan.human_reviewed = True
+    scan.notebook.project.last_split_activity_at = datetime.utcnow()
     db.commit()
     return {"ok": True}
 
@@ -140,6 +143,9 @@ def approve_row(project_id: str, scan_ids: list[str], current: CurrentUser = Dep
         scan.split_status = "reviewed"
         scan.human_reviewed = True
         created += 1
+    if created:
+        project = db.get(Project, project_id)
+        project.last_split_activity_at = datetime.utcnow()
     db.commit()
     return {"approved": created}
 
@@ -151,6 +157,7 @@ def fix_split(project_id: str, body: SplitFix, current: CurrentUser = Depends(re
         raise HTTPException(status_code=404)
     scan.split_x = body.split_x
     scan.split_x_bottom = body.split_x_bottom
+    scan.notebook.project.last_split_activity_at = datetime.utcnow()
     db.commit()
     return {"ok": True}
 
@@ -177,6 +184,7 @@ def fix_rotation(project_id: str, body: RotationFix, current: CurrentUser = Depe
     scan.width = result.width
     scan.split_algorithm_version = SPLIT_ALGORITHM_VERSION
     scan.split_status = "pending"
+    scan.notebook.project.last_split_activity_at = datetime.utcnow()
     db.commit()
     return {"ok": True, "split_x": scan.split_x, "score": scan.split_score, "is_spread": scan.is_spread}
 

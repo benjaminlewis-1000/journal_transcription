@@ -52,6 +52,18 @@ class Project(Base):
     credential_owner_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     credential_owner: Mapped["User"] = relationship(foreign_keys=[credential_owner_id])
 
+    # Bumped by app/routers/scans.py's split-approval/fix endpoints
+    # whenever a human actually touches a split in this project --
+    # Batch-API-only auto-submit (see BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_
+    # COOLDOWN_SECONDS in batch_submit.py) holds off while this is
+    # recent, even above batch_min_pages, so an active split-review
+    # session doesn't get sliced into several small, separately-
+    # cache-written batches. Never checked for the CLI engine (it
+    # already fires continuously/for free, nothing to protect) or for
+    # an explicit human-triggered submit (web button or `cli submit`),
+    # only the worker's own automatic tick.
+    last_split_activity_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
     notebooks: Mapped[list["Notebook"]] = relationship(back_populates="project")
     members: Mapped[list["ProjectMember"]] = relationship(back_populates="project")
     people: Mapped[list["Person"]] = relationship(back_populates="project")

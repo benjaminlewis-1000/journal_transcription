@@ -70,6 +70,18 @@ CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK = 3
 # or running `submit` -- that's already a deliberate, one-off action.
 BATCH_AUTO_SUBMIT_ARM_DELAY_SECONDS = 60
 
+# Also Batch-only, also only the worker's automatic tick (never a human
+# explicitly clicking "Submit batch" or running `submit`, same carve-out
+# as BATCH_AUTO_SUBMIT_ARM_DELAY_SECONDS above). While an admin is
+# actively working through Split Review (Project.last_split_activity_at,
+# bumped by app/routers/scans.py's approve-split/approve-single/
+# approve-row/fix-split/fix-rotation), hold off even once above
+# batch_min_pages -- otherwise an active review session gets sliced into
+# several separately-submitted batches instead of one, each paying its
+# own cache-write cost, right as more pages are about to become eligible
+# anyway.
+BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_COOLDOWN_SECONDS = 300
+
 
 def cancel_in_flight_batches(db: Session, user_id: str) -> list[str]:
     """Called when an admin unchecks "transcription enabled" -- without

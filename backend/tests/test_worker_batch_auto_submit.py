@@ -186,6 +186,45 @@ def test_auto_submit_proceeds_once_the_arm_delay_has_elapsed(db_session, tmp_pat
     assert db_session.query(Page).filter_by(status="submitted").count() == 25
 
 
+def test_auto_submit_withholds_batch_api_while_split_review_is_active(db_session, tmp_path, monkeypatch):
+    """Even above batch_min_pages, an active split-review session
+    shouldn't get sliced into multiple separately-submitted batches.
+    """
+    monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
+    _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=20)
+    project = _make_project_with_ready_pages(db_session, tmp_path, count=25)
+    project.last_split_activity_at = datetime.utcnow()
+    db_session.commit()
+
+    worker.run_batch_auto_submit(db_session)
+
+    assert db_session.query(Page).filter_by(status="submitted").count() == 0
+    assert db_session.query(Batch).count() == 0
+
+
+def test_auto_submit_proceeds_once_split_activity_has_cooled_down(db_session, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
+    _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=20)
+    project = _make_project_with_ready_pages(db_session, tmp_path, count=25)
+    project.last_split_activity_at = datetime.utcnow() - timedelta(minutes=10)
+    db_session.commit()
+
+    worker.run_batch_auto_submit(db_session)
+
+    assert db_session.query(Page).filter_by(status="submitted").count() == 25
+
+
+def test_auto_submit_proceeds_when_split_activity_was_never_recorded(db_session, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
+    _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=20)
+    project = _make_project_with_ready_pages(db_session, tmp_path, count=25)
+    assert project.last_split_activity_at is None
+
+    worker.run_batch_auto_submit(db_session)
+
+    assert db_session.query(Page).filter_by(status="submitted").count() == 25
+
+
 def test_auto_submit_proceeds_when_armed_at_was_never_recorded(db_session, tmp_path, monkeypatch):
     """A project already enabled before this field existed (or never
     toggled since) has armed_at=None -- treated as already armed, not

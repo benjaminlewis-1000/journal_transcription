@@ -83,6 +83,7 @@ def run_batch_auto_submit(db) -> None:
     from app.config import get_settings
     from app.services.batch_submit import (
         BATCH_AUTO_SUBMIT_ARM_DELAY_SECONDS,
+        BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_COOLDOWN_SECONDS,
         CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK,
         submit_ready_pages,
         submit_ready_pages_via_cli,
@@ -135,6 +136,13 @@ def run_batch_auto_submit(db) -> None:
                 if armed_at is not None:
                     seconds_armed = (datetime.utcnow() - datetime.fromisoformat(armed_at)).total_seconds()
                     if seconds_armed < BATCH_AUTO_SUBMIT_ARM_DELAY_SECONDS:
+                        continue
+                # Also hold off while a human is actively working through
+                # Split Review for this project -- see
+                # BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_COOLDOWN_SECONDS.
+                if project.last_split_activity_at is not None:
+                    seconds_idle = (datetime.utcnow() - project.last_split_activity_at).total_seconds()
+                    if seconds_idle < BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_COOLDOWN_SECONDS:
                         continue
                 result = submit_ready_pages(db, project)
                 if result["pages"] and not result.get("held"):

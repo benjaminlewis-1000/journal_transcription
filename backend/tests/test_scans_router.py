@@ -151,6 +151,45 @@ def test_approve_split_creates_left_and_right_pages(client, db_session, tmp_path
     assert scan.human_reviewed is True
 
 
+def test_approve_split_and_fix_split_bump_the_projects_split_activity_timestamp(client, db_session, tmp_path, monkeypatch):
+    """Drives the Batch API's split-activity cooldown (see
+    BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_COOLDOWN_SECONDS) -- the worker's
+    automatic tick checks this to avoid slicing an active split-review
+    session into several separately-submitted batches.
+    """
+    from app.models import Project
+
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    project = db_session.get(Project, project_id)
+    assert project.last_split_activity_at is None
+
+    img_path = tmp_path / "spread3.jpg"
+    _spread_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="spread3.jpg", source_ref=str(img_path), file_hash="h4")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    client.post(
+        f"/projects/{project_id}/scans/fix-split",
+        json={"scan_id": scan.id, "split_x": scan.split_x + 5, "split_x_bottom": None},
+        headers=headers,
+    )
+    db_session.refresh(project)
+    after_fix = project.last_split_activity_at
+    assert after_fix is not None
+
+    client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers)
+    db_session.refresh(project)
+    assert project.last_split_activity_at is not None
+    assert project.last_split_activity_at >= after_fix
+
+
 def test_fix_rotation_resets_an_already_reviewed_scan_back_to_pending(client, db_session, tmp_path, monkeypatch):
     """The old split coordinates are meaningless once the image is
     rotated -- even an already-approved scan has to go through review
