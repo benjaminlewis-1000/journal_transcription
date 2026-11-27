@@ -180,6 +180,13 @@ async def upload_claude_credential(file: UploadFile = File(...), current: Curren
     target = Path(get_settings(current.user.id).claude_credentials_file)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(contents)
+    # Optimistic: a fresh upload is the admin's own fix for exactly the
+    # "inactive" state this field records, so clear it immediately
+    # rather than leaving the setup banner red until the next heartbeat
+    # (up to cli_heartbeat_interval_hours away) or real cli attempt
+    # happens to run. If it's somehow still bad, the next heartbeat or
+    # attempt sets it again.
+    write_overrides({"cli_credential_error": None}, current.user.id)
     return {"ok": True}
 
 
@@ -201,7 +208,13 @@ def claude_cli_check(current: CurrentUser = Depends(require_admin)):
         resp.raise_for_status()
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Couldn't reach the claude_cli service: {exc}")
-    return resp.json()
+    body = resp.json()
+    # Same real check the heartbeat phase runs on its own schedule --
+    # clearing/recording cli_credential_error here too means clicking
+    # "Check it works" after a fix doesn't have to wait for the next
+    # heartbeat to clear the setup banner.
+    write_overrides({"cli_credential_error": None if body.get("ok") else body.get("detail")}, current.user.id)
+    return body
 
 
 @router.get("/cli-usage")

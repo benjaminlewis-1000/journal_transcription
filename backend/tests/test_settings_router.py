@@ -281,3 +281,81 @@ def test_cli_usage_endpoint_reports_live_counts_and_resets(client, db_session, m
     assert windows["week"]["max"] is None
     for w in windows.values():
         assert w["resets_at"]
+
+
+def test_uploading_a_fresh_claude_credential_clears_a_previously_recorded_error(client, db_session, monkeypatch, tmp_path):
+    """The setup banner's cli_credential_error shouldn't linger until the
+    next heartbeat (up to cli_heartbeat_interval_hours away) once an
+    admin has already fixed it by re-uploading -- see the worker's
+    run_cli_credential_heartbeat for the other place this gets cleared.
+    """
+    from app.config import Settings, write_overrides
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    monkeypatch.setattr("app.config.per_admin_secrets_dir", lambda user_id: tmp_path / "secrets" / user_id)
+    headers = auth_headers("root", "journal-admins")
+    owner_id = client.get("/me", headers=headers).json()["id"]
+    write_overrides({"cli_credential_error": "Not logged in · Please run /login"}, owner_id)
+    assert client.get("/admin/settings", headers=headers).json()["cli_credential_error"] is not None
+
+    fake_cred = b'{"claudeAiOauth": {"accessToken": "x"}}'
+    resp = client.post(
+        "/admin/settings/claude-credential",
+        files={"file": ("creds.json", io.BytesIO(fake_cred), "application/json")},
+        headers=headers,
+    )
+    assert resp.status_code == 200
+
+    assert client.get("/admin/settings", headers=headers).json()["cli_credential_error"] is None
+
+
+def test_claude_cli_check_clears_credential_error_on_success(client, db_session, monkeypatch, tmp_path):
+    from app.config import Settings, write_overrides
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    headers = auth_headers("root", "journal-admins")
+    owner_id = client.get("/me", headers=headers).json()["id"]
+    cred_file = tmp_path / "claude_creds.json"
+    cred_file.write_text("{}")
+    write_overrides(
+        {"cli_credential_error": "Not logged in · Please run /login", "claude_credentials_file": str(cred_file)}, owner_id
+    )
+
+    class _FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"ok": True, "detail": None}
+
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse())
+
+    resp = client.post("/admin/settings/claude-cli/check", headers=headers)
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is True
+    assert client.get("/admin/settings", headers=headers).json()["cli_credential_error"] is None
+
+
+def test_claude_cli_check_records_credential_error_on_failure(client, db_session, monkeypatch, tmp_path):
+    from app.config import Settings, write_overrides
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    headers = auth_headers("root", "journal-admins")
+    owner_id = client.get("/me", headers=headers).json()["id"]
+    cred_file = tmp_path / "claude_creds.json"
+    cred_file.write_text("{}")
+    write_overrides({"claude_credentials_file": str(cred_file)}, owner_id)
+
+    class _FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"ok": False, "detail": "Not logged in · Please run /login"}
+
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse())
+
+    resp = client.post("/admin/settings/claude-cli/check", headers=headers)
+    assert resp.status_code == 200
+    assert resp.json()["ok"] is False
+    assert client.get("/admin/settings", headers=headers).json()["cli_credential_error"] == "Not logged in · Please run /login"
