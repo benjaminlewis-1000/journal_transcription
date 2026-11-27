@@ -4,7 +4,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_project_role
 from app.db import get_db
-from app.models import Page, PageText, Run, Span
+from app.models import Notebook, Page, PageText, Run, Span
 from app.schemas import FlagResolve, NonEnglishFlagCreate, PageLinesUpdate
 from app.services.pages_review import assemble_paragraph_text, build_review_detail, ensure_review_cache
 
@@ -23,7 +23,12 @@ def _get_page_in_project(db: Session, project_id: str, page_id: str) -> Page:
 
 
 @router.get("/review-queue")
-def review_queue(project_id: str, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+def review_queue(
+    project_id: str,
+    notebook_id: str | None = None,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    db: Session = Depends(get_db),
+):
     """Every page not yet explicitly marked reviewed, for the transcription
     review screen -- not just pages with open flags. A page must stay
     visible here until the human explicitly marks it reviewed (via
@@ -33,12 +38,20 @@ def review_queue(project_id: str, current: CurrentUser = Depends(require_project
     actually having been looked over (e.g. a flag resolved in a stale
     client, or a resolve whose replacement never actually matched the
     line -- see the backfill in git history for a real instance of this).
+
+    `notebook_id` narrows to one journal (and orders by the notebook's
+    own page sequence, so a scoped review runs through a journal in the
+    order it was actually written) -- omitted, every notebook in the
+    project is included, ordered notebook-then-seq so the overall order
+    still stays deterministic rather than whatever the query planner
+    happens to return.
     """
-    pages = (
-        db.query(Page)
-        .filter(Page.notebook.has(project_id=project_id), Page.status == "transcribed")
-        .all()
+    query = db.query(Page).join(Notebook, Page.notebook_id == Notebook.id).filter(
+        Notebook.project_id == project_id, Page.status == "transcribed"
     )
+    if notebook_id:
+        query = query.filter(Page.notebook_id == notebook_id)
+    pages = query.order_by(Notebook.sort_key, Page.seq).all()
     out = []
     for page in pages:
         open_spans = [

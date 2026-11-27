@@ -148,6 +148,47 @@ def test_review_queue_keeps_a_page_with_zero_open_flags_until_explicitly_marked_
     assert body[0]["open_flags"] == 0
 
 
+def test_review_queue_orders_by_notebook_then_seq_and_can_be_scoped_to_one(client, db_session, tmp_path):
+    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path))
+    db_session.add(project)
+    db_session.flush()
+    nb_a = Notebook(project_id=project.id, label="Journal A", sort_key="a")
+    nb_b = Notebook(project_id=project.id, label="Journal B", sort_key="b")
+    db_session.add_all([nb_a, nb_b])
+    db_session.flush()
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    def add_page(notebook, seq):
+        img_path = tmp_path / f"{notebook.id}-{seq}.jpg"
+        img_path.write_bytes(b"fake-jpeg-bytes")
+        scan = Scan(notebook_id=notebook.id, filename=img_path.name, source_ref=str(img_path), file_hash=f"h{notebook.id}{seq}")
+        db_session.add(scan)
+        db_session.flush()
+        page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, side="single", image_path=str(img_path), status="transcribed")
+        db_session.add(page)
+        db_session.flush()
+        run = Run(page_id=page.id, engine="cli", model="claude-sonnet-5-5", raw_json={"lines": []})
+        db_session.add(run)
+        db_session.flush()
+        db_session.add(PageText(page_id=page.id, run_id=run.id, text=""))
+        db_session.commit()
+        return page
+
+    # Pages added out of seq order on purpose -- the response must still
+    # come back seq-ordered within each notebook, not insertion order.
+    a1 = add_page(nb_a, seq=1)
+    b0 = add_page(nb_b, seq=0)
+    a0 = add_page(nb_a, seq=0)
+
+    resp = client.get(f"/projects/{project.id}/pages/review-queue", headers=auth_headers(AUTH_SUBJECT))
+    assert [item["page_id"] for item in resp.json()] == [a0.id, a1.id, b0.id]
+
+    scoped = client.get(
+        f"/projects/{project.id}/pages/review-queue", params={"notebook_id": nb_b.id}, headers=auth_headers(AUTH_SUBJECT)
+    )
+    assert [item["page_id"] for item in scoped.json()] == [b0.id]
+
+
 def test_resolve_flag_with_custom_text(client, db_session, tmp_path):
     raw_json = {"lines": [{"n": 1, "text": "Hello world", "new_paragraph": True}]}
     span = Span(line=1, text="Hello", alts=["Hallo"], reason="unclear", kind="uncertain")
