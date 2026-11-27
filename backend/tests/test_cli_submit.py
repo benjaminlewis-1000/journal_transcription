@@ -64,7 +64,7 @@ def test_submit_cli_engine_writes_page_text_and_spans(db_session, tmp_path, monk
     monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
     (tmp_path / "claude_creds.json").write_text("{}")
     fake_settings = lambda user_id=None: Settings(transcription_enabled=True, batch_min_pages=1, claude_credentials_file=str(tmp_path / "claude_creds.json"))  # noqa: E731
-    monkeypatch.setattr("app.config.get_settings", fake_settings)
+    monkeypatch.setattr("app.services.batch_submit.get_settings", fake_settings)
     monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
     monkeypatch.setattr(
         "app.services.transcribe.CliEngine.transcribe_one",
@@ -111,7 +111,7 @@ def test_submit_cli_engine_scan_scoping_limits_to_named_scans(db_session, tmp_pa
     monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
     (tmp_path / "claude_creds.json").write_text("{}")
     fake_settings = lambda user_id=None: Settings(transcription_enabled=True, batch_min_pages=1, claude_credentials_file=str(tmp_path / "claude_creds.json"))  # noqa: E731
-    monkeypatch.setattr("app.config.get_settings", fake_settings)
+    monkeypatch.setattr("app.services.batch_submit.get_settings", fake_settings)
     monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
     monkeypatch.setattr(
         "app.services.transcribe.CliEngine.transcribe_one",
@@ -142,7 +142,7 @@ def test_submit_cli_engine_ignore_enabled_gate_bypasses_disabled_transcription(d
     # transcription_enabled=False -- would normally raise TranscriptionDisabledError.
     (tmp_path / "claude_creds.json").write_text("{}")
     fake_settings = lambda user_id=None: Settings(transcription_enabled=False, batch_min_pages=1, claude_credentials_file=str(tmp_path / "claude_creds.json"))  # noqa: E731
-    monkeypatch.setattr("app.config.get_settings", fake_settings)
+    monkeypatch.setattr("app.services.batch_submit.get_settings", fake_settings)
     monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
     monkeypatch.setattr(
         "app.services.transcribe.CliEngine.transcribe_one",
@@ -204,7 +204,7 @@ def test_submit_cli_engine_skips_a_page_with_unparseable_response_and_continues(
     monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
     (tmp_path / "claude_creds.json").write_text("{}")
     fake_settings = lambda user_id=None: Settings(transcription_enabled=True, batch_min_pages=1, claude_credentials_file=str(tmp_path / "claude_creds.json"))  # noqa: E731
-    monkeypatch.setattr("app.config.get_settings", fake_settings)
+    monkeypatch.setattr("app.services.batch_submit.get_settings", fake_settings)
     monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
 
     def fake_transcribe_one(self, page_input, model=None):

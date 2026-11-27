@@ -359,13 +359,14 @@ export default function SettingsPage() {
         <Title order={4}>Transcription defaults</Title>
         <Select
           label="Default engine"
+          description="Controls manual submits (the Submit button below, and `cli submit`) and the automatic background worker once Transcription enabled is on below -- both actually read this now, not just the UI."
           value={settings.journal_default_engine}
           onChange={(v) => v && save({ journal_default_engine: v })}
           data={[
             { value: "batch", label: "Batch API" },
             { value: "cli", label: "claude -p (Pro plan)" },
           ]}
-          w={260}
+          w={420}
         />
         <Select
           label="Default model"
@@ -390,8 +391,10 @@ export default function SettingsPage() {
           label="Transcription enabled"
           description={
             settings.transcription_enabled
-              ? "On -- submitting a batch will spend real API credit."
-              : "Off -- submitting a batch is blocked server-side (not just hidden in the UI) until you turn this on."
+              ? settings.journal_default_engine === "cli"
+                ? "On -- not a one-time action: the background worker automatically submits a few reviewed+ready pages to claude -p every minute, on its own, for as long as this stays on -- spending your Pro/Max plan usage as it goes. (\"Reviewed+ready\" means a human approved that page's split in Split Review -- a page can show as ready without being eligible yet.)"
+                : "On -- not a one-time action: the background worker automatically submits every reviewed+ready page to the Batch API the moment enough accumulate (see the threshold below), on its own, for as long as this stays on -- spending real API credit. (\"Reviewed+ready\" means a human approved that page's split in Split Review -- a page can show as ready without being eligible yet.)"
+              : "Off -- submitting is blocked server-side (not just hidden in the UI) until you turn this on."
           }
           checked={settings.transcription_enabled}
           onChange={(e) => save({ transcription_enabled: e.target.checked })}

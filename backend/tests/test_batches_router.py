@@ -11,8 +11,17 @@ class _FakeBatchEngine:
         return "fake-batch-id"
 
 
+class _FakeCliEngine:
+    def __init__(self, owner_id=None):
+        pass
+
+    def transcribe_one(self, page, model=None):
+        return {"lines": [{"n": 1, "text": "ok", "new_paragraph": True}], "uncertain": []}
+
+
 def _patch_engine(monkeypatch, tmp_path):
     monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
+    monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngine)
     monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
 
 
@@ -66,6 +75,27 @@ def test_submit_holds_a_batch_below_the_minimum_page_threshold(client, db_sessio
     assert body["pages"] == 3
     assert body["min_pages"] == 20
     assert db_session.query(Page).filter_by(status="submitted").count() == 0
+
+
+def test_submit_routes_to_cli_engine_when_thats_the_configured_default(client, db_session, tmp_path, monkeypatch):
+    # The actual bug: this route used to always use the Batch API
+    # regardless of journal_default_engine, so an admin who'd chosen
+    # "claude -p" still got real Batch API spend via this button.
+    _patch_engine(monkeypatch, tmp_path)
+    headers = auth_headers("root", "journal-admins")
+    _enable_transcription(client, headers)
+    client.put("/admin/settings", json={"journal_default_engine": "cli", "batch_min_pages": 1}, headers=headers)
+    project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=3)
+
+    resp = client.post(f"/projects/{project_id}/batches/submit", headers=headers)
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["done"] == 3
+    assert "batches" not in body
+    assert db_session.query(Page).filter_by(status="transcribed").count() == 3
+    from app.models import Batch
+
+    assert db_session.query(Batch).count() == 0
 
 
 def test_submit_force_overrides_the_holding_threshold(client, db_session, tmp_path, monkeypatch):

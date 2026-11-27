@@ -15,6 +15,14 @@ class _FakeBatchEngine:
         return "fake-batch-id"
 
 
+class _FakeCliEngine:
+    def __init__(self, owner_id=None):
+        pass
+
+    def transcribe_one(self, page, model=None):
+        return {"lines": [{"n": 1, "text": "ok", "new_paragraph": True}], "uncertain": []}
+
+
 def _make_project_with_ready_pages(db, tmp_path, count, created_at=None, human_reviewed=True):
     project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=OWNER)
     db.add(project)
@@ -39,6 +47,9 @@ def _make_project_with_ready_pages(db, tmp_path, count, created_at=None, human_r
 def _mock_settings(monkeypatch, **overrides):
     monkeypatch.setattr("app.services.batch_submit.get_settings", lambda user_id=None: Settings(**overrides))
     monkeypatch.setattr("app.services.transcribe.get_settings", lambda user_id=None: Settings(**overrides))
+    # run_batch_auto_submit's own engine-selection read (distinct from the
+    # two above, which the functions it calls use internally).
+    monkeypatch.setattr("app.config.get_settings", lambda user_id=None: Settings(**overrides))
 
 
 def test_auto_submit_is_silently_skipped_while_transcription_is_disabled(db_session, tmp_path, monkeypatch):
@@ -122,3 +133,26 @@ def test_auto_submit_only_touches_the_reviewed_subset_in_a_mixed_project(db_sess
 
     assert db_session.query(Page).filter_by(status="submitted").count() == 5
     assert db_session.query(Page).filter_by(status="ready").count() == 5
+
+
+def test_auto_submit_routes_to_cli_engine_and_drips_slowly_when_thats_the_default(db_session, tmp_path, monkeypatch):
+    # The actual bug this guards against: an admin's "claude -p" default
+    # engine setting used to be completely ignored here -- this tick
+    # always used the Batch API regardless, spending real API credit an
+    # admin had explicitly chosen not to spend (see commit history/the
+    # session that found this live). Also covers the "slow, steady
+    # drip" requirement: claude -p rides on a Pro/Max usage budget much
+    # smaller than real API rate limits, so one tick must not try to
+    # process the whole backlog at once.
+    from app.services import batch_submit
+
+    monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngine)
+    _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=1, journal_default_engine="cli")
+    _make_project_with_ready_pages(db_session, tmp_path, count=10)
+
+    worker.run_batch_auto_submit(db_session)
+
+    assert db_session.query(Page).filter_by(status="transcribed").count() == batch_submit.CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK
+    assert db_session.query(Page).filter_by(status="ready").count() == 10 - batch_submit.CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK
+    # Never touched the Batch API path at all.
+    assert db_session.query(Batch).count() == 0

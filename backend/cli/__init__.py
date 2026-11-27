@@ -8,8 +8,6 @@ container's venv, `journal <command>` if installed as a console script.
 """
 from __future__ import annotations
 
-import json
-
 import typer
 
 from app.db import SessionLocal
@@ -75,7 +73,7 @@ def split(project: str, notebook: str):
 def submit(
     project: str,
     notebook: str = None,
-    engine: str = "batch",
+    engine: str = None,
     model: str = None,
     # Explicit typer.Option, not a bare `= False` -- click 8.1.x's parameter
     # validation throws "Secondary flag is not valid for non-boolean flag"
@@ -100,122 +98,80 @@ def submit(
     ),
 ):
     from app.config import get_settings
-    from app.models import Page, Run
-    from app.services.batch_submit import submit_ready_pages
-    from app.services.transcribe import (
-        CliEngine,
-        PageInput,
-        TranscriptionDisabledError,
-        UsageLimitError,
-        require_transcription_enabled,
-    )
-    from app.services.pages_review import ensure_review_cache
-    from app.services.transcription_results import attach_transcription
-
-    if ignore_enabled_gate and engine != "cli":
-        typer.echo("--ignore-enabled-gate is only valid with --engine cli", err=True)
-        raise typer.Exit(1)
-    if scan and engine != "cli":
-        typer.echo("--scan is only valid with --engine cli", err=True)
-        raise typer.Exit(1)
+    from app.services.batch_submit import submit_ready_pages, submit_ready_pages_via_cli
 
     db = SessionLocal()
     try:
         project_row = _get_project(db, project)
         settings = get_settings(project_row.credential_owner_id)
-        if not (engine == "cli" and ignore_enabled_gate):
-            try:
-                require_transcription_enabled(project_row.credential_owner_id)
-            except TranscriptionDisabledError as exc:
-                typer.echo(str(exc), err=True)
-                raise typer.Exit(1)
-        model = model or settings.journal_default_model
+        # No --engine passed: honor the admin's own configured default
+        # rather than silently always meaning the Batch API -- that
+        # mismatch (this used to just hardcode "batch" here) is exactly
+        # what let an admin's "claude -p" choice go unused everywhere
+        # that reads this default.
+        engine = engine or settings.journal_default_engine
 
+        if ignore_enabled_gate and engine != "cli":
+            typer.echo("--ignore-enabled-gate is only valid with --engine cli", err=True)
+            raise typer.Exit(1)
+        if scan and engine != "cli":
+            typer.echo("--scan is only valid with --engine cli", err=True)
+            raise typer.Exit(1)
+
+        model = model or settings.journal_default_model
         notebook_row = _get_notebook(db, project_row, notebook) if notebook else None
 
-        if engine == "batch":
-            # The gate/threshold/actual-submit logic lives in
-            # submit_ready_pages, shared with the HTTP route and the
-            # worker's auto-submit tick.
-            result = submit_ready_pages(db, project_row, notebook_id=notebook_row.id if notebook_row else None, model=model, force=force)
-            if result.get("held"):
-                typer.echo(f"Only {result['pages']} page(s) ready, below the {result['min_pages']}-page holding threshold -- pass --force to submit anyway")
-            elif result["pages"] == 0:
-                typer.echo("No pages ready to submit")
-            else:
-                typer.echo(f"Submitted {result['pages']} pages across {len(result['batches'])} batch(es)")
-            return
+        try:
+            if engine == "batch":
+                # The gate/threshold/actual-submit logic lives in
+                # submit_ready_pages, shared with the HTTP route and the
+                # worker's auto-submit tick.
+                result = submit_ready_pages(db, project_row, notebook_id=notebook_row.id if notebook_row else None, model=model, force=force)
+                if result.get("held"):
+                    typer.echo(f"Only {result['pages']} page(s) ready, below the {result['min_pages']}-page holding threshold -- pass --force to submit anyway")
+                elif result["pages"] == 0:
+                    typer.echo("No pages ready to submit")
+                else:
+                    typer.echo(f"Submitted {result['pages']} pages across {len(result['batches'])} batch(es)")
+                return
 
-        # Same human_reviewed gate as submit_ready_pages's batch path --
-        # the CLI engine still spends real (Pro-plan) compute on
-        # whatever it's given, so an unreviewed scan is no safer here.
-        from app.models import Scan
-
-        query = (
-            db.query(Page)
-            .join(Scan, Page.scan_id == Scan.id)
-            .filter(Page.notebook.has(project_id=project_row.id), Page.status == "ready", Scan.human_reviewed.is_(True))
-        )
-        if notebook_row:
-            query = query.filter(Page.notebook_id == notebook_row.id)
-        if scan:
-            query = query.filter(Scan.id.in_(scan))
-        pages = query.all()
-        if not pages:
-            typer.echo("No pages ready to submit")
-            return
-        if scan:
-            missing = set(scan) - {p.scan_id for p in pages}
-            if missing:
-                typer.echo(
-                    f"Warning: no ready+human_reviewed page found for scan id(s): {', '.join(sorted(missing))}",
-                    err=True,
+            if engine == "cli":
+                # max_pages=None: a human explicitly ran this command, so
+                # "process everything, I'll see the usage-limit stop if
+                # it happens" -- not the worker auto-submit tick's own
+                # slow, bounded drip. check_enabled is the only thing
+                # --ignore-enabled-gate actually controls.
+                result = submit_ready_pages_via_cli(
+                    db,
+                    project_row,
+                    notebook_id=notebook_row.id if notebook_row else None,
+                    model=model,
+                    force=force,
+                    scan_ids=list(scan) if scan else None,
+                    check_enabled=not ignore_enabled_gate,
                 )
-        if len(pages) < settings.batch_min_pages and not force:
-            typer.echo(f"Only {len(pages)} page(s) ready, below the {settings.batch_min_pages}-page holding threshold -- pass --force to submit anyway")
-            return
+                for missing_id in result.get("missing_scan_ids", []):
+                    typer.echo(f"Warning: no ready+human_reviewed page found for scan id: {missing_id}", err=True)
+                if result.get("held"):
+                    typer.echo(f"Only {result['pages']} page(s) ready, below the {result['min_pages']}-page holding threshold -- pass --force to submit anyway")
+                elif result["pages"] == 0:
+                    typer.echo("No pages ready to submit")
+                else:
+                    suffix = f", {result['skipped']} skipped (malformed response -- retry later)" if result["skipped"] else ""
+                    if result["usage_limit_hit"]:
+                        typer.echo(f"Transcribed {result['done']}/{result['pages']} pages via claude -p{suffix} -- hit Pro usage limit, resume later with the same command")
+                    else:
+                        typer.echo(f"Transcribed {result['done']}/{result['pages']} pages via claude -p{suffix}")
+                return
 
-        if engine == "cli":
-            try:
-                cli_engine = CliEngine(project_row.credential_owner_id)
-            except RuntimeError as exc:
-                typer.echo(str(exc), err=True)
-                raise typer.Exit(1)
-            done = 0
-            skipped = 0
-            for page in pages:
-                try:
-                    result = cli_engine.transcribe_one(
-                        PageInput(page_id=page.id, image_path=page.image_path, languages=project_row.languages),
-                        model=model,
-                    )
-                except UsageLimitError:
-                    typer.echo(f"Hit Pro usage limit after {done} pages; resume later with the same command")
-                    break
-                except (json.JSONDecodeError, KeyError) as exc:
-                    # An occasional malformed/unparseable response from the
-                    # model itself (confirmed live: an unescaped quote in
-                    # transcribed text broke JSON parsing) -- one bad page
-                    # shouldn't crash the whole batch and lose track of
-                    # every page already committed before it. Left `ready`
-                    # (nothing was written for it), so a later run just
-                    # retries it like any other not-yet-done page.
-                    typer.echo(f"Skipping page {page.id}: couldn't parse claude's response ({exc})", err=True)
-                    skipped += 1
-                    continue
-                run = Run(page_id=page.id, engine="cli", model=model or "default", raw_json=result)
-                db.add(run)
-                db.flush()
-                attach_transcription(db, page, run, result)
-                done += 1
-                db.commit()
-                # Only safe once the transcription is actually committed
-                # -- see app/services/pages_review.py's module docstring.
-                ensure_review_cache(db, page)
-            suffix = f", {skipped} skipped (malformed response -- retry later)" if skipped else ""
-            typer.echo(f"Transcribed {done}/{len(pages)} pages via claude -p{suffix}")
-        else:
             typer.echo(f"Unknown engine '{engine}'", err=True)
+            raise typer.Exit(1)
+        except RuntimeError as exc:
+            # Covers both TranscriptionDisabledError (a RuntimeError
+            # subclass -- see require_transcription_enabled) and
+            # CliEngine's own "no credential uploaded" failure; str(exc)
+            # already has the right message for either case.
+            typer.echo(str(exc), err=True)
             raise typer.Exit(1)
     finally:
         db.close()

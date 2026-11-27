@@ -61,20 +61,56 @@ def run_auto_discovery(db) -> None:
 
 def run_batch_auto_submit(db) -> None:
     """Automatic side of the holding/batching policy: submit_ready_pages
-    itself decides whether to actually submit (size threshold or the
-    24h age override -- see app/services/batch_submit.py) or hold.
+    (Batch API) or submit_ready_pages_via_cli (claude -p) itself decides
+    whether to actually submit (size threshold or the 24h age override
+    -- see app/services/batch_submit.py) or hold. Which one runs is each
+    project's *own* admin's `journal_default_engine` setting -- read per
+    project, not once globally, since different projects can have
+    different credential_owner_id admins with different choices (see
+    the multi-admin design in CLAUDE.md). Confirmed as a real bug before
+    this: this tick used to call submit_ready_pages (Batch API)
+    unconditionally, completely ignoring that setting -- an admin who'd
+    chosen "claude -p" still got real Batch API spend the moment
+    transcription_enabled went on, with no way to tell from the setting
+    alone that it wasn't actually being honored.
+
     TranscriptionDisabledError is the common, expected case while an
     admin hasn't opted in yet, so it's skipped quietly rather than
     logged as a failure every tick.
     """
-    from app.services.batch_submit import submit_ready_pages
+    from app.config import get_settings
+    from app.services.batch_submit import (
+        CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK,
+        submit_ready_pages,
+        submit_ready_pages_via_cli,
+    )
     from app.services.transcribe import TranscriptionDisabledError
 
     for project in db.query(Project).filter_by(archived=False).all():
         try:
-            result = submit_ready_pages(db, project)
-            if result["pages"] and not result.get("held"):
-                log.info("auto-submitted %d pages for project %s (batches=%s)", result["pages"], project.name, result["batches"])
+            settings = get_settings(project.credential_owner_id)
+            if settings.journal_default_engine == "cli":
+                # A slow, steady drip, not "process the whole backlog" --
+                # claude -p rides on the admin's own Pro/Max plan usage,
+                # a much smaller budget than the Batch API's real rate
+                # limits, and this is a synchronous call per page (unlike
+                # the Batch API's "fire off an async job" below), so an
+                # unbounded run here could blow through a usage window in
+                # one tick and then block this same tick from reaching
+                # any other project.
+                result = submit_ready_pages_via_cli(db, project, max_pages=CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK)
+                if result.get("done"):
+                    log.info(
+                        "auto-submitted %d page(s) via claude -p for project %s (%d skipped, usage_limit_hit=%s)",
+                        result["done"],
+                        project.name,
+                        result["skipped"],
+                        result["usage_limit_hit"],
+                    )
+            else:
+                result = submit_ready_pages(db, project)
+                if result["pages"] and not result.get("held"):
+                    log.info("auto-submitted %d pages for project %s (batches=%s)", result["pages"], project.name, result["batches"])
         except TranscriptionDisabledError:
             continue
         except Exception:

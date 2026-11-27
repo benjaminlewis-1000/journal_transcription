@@ -144,20 +144,26 @@ export const api = {
     request<{ ready: number; reviewed_ready: number; min_pages: number; transcription_enabled: boolean }>(
       `/projects/${projectId}/batches/ready-count${notebookId ? `?notebook_id=${notebookId}` : ""}`
     ),
+  // Two distinct response shapes, depending on the project's configured
+  // engine (journal_default_engine) -- a batch submit (async: "batches"
+  // ids, nothing transcribed yet) or a claude -p submit (synchronous:
+  // "done"/"skipped" pages, already transcribed by the time this
+  // resolves). `held` is common to both -- neither shape's gate was met.
   submitBatch: (projectId: string, options: { notebookId?: string; force?: boolean } = {}) => {
     const params = new URLSearchParams();
     if (options.notebookId) params.set("notebook_id", options.notebookId);
     if (options.force) params.set("force", "true");
     const qs = params.toString();
-    return request<{ batches: string[]; pages: number; held?: boolean; min_pages?: number; auto_aged?: boolean }>(
-      `/projects/${projectId}/batches/submit${qs ? `?${qs}` : ""}`,
-      { method: "POST" }
-    );
+    return request<
+      | { batches: string[]; pages: number; held?: boolean; min_pages?: number; auto_aged?: boolean }
+      | { done: number; skipped: number; pages: number; held?: boolean; min_pages?: number; usage_limit_hit?: boolean }
+    >(`/projects/${projectId}/batches/submit${qs ? `?${qs}` : ""}`, { method: "POST" });
   },
 
-  reviewQueue: (projectId: string) => request<{ page_id: string; image_path: string; open_flags: number; model: string | null }[]>(
-    `/projects/${projectId}/pages/review-queue`
-  ),
+  reviewQueue: (projectId: string, notebookId?: string) =>
+    request<{ page_id: string; image_path: string; open_flags: number; model: string | null }[]>(
+      `/projects/${projectId}/pages/review-queue${notebookId ? `?notebook_id=${notebookId}` : ""}`
+    ),
   getPage: (projectId: string, pageId: string) => request<ReviewPage>(`/projects/${projectId}/pages/${pageId}`),
   updatePageText: (
     projectId: string,

@@ -6,7 +6,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import Batch, Page, Project, Scan
 from app.services.batch_collect import collect_batch_results
-from app.services.batch_submit import submit_ready_pages
+from app.services.batch_submit import submit_ready_pages, submit_ready_pages_via_cli
 from app.services.transcribe import TranscriptionDisabledError
 
 router = APIRouter(prefix="/projects/{project_id}/batches", tags=["batches"])
@@ -48,18 +48,25 @@ def submit_batch(
     current: CurrentUser = Depends(require_project_role("owner")),
     db: Session = Depends(get_db),
 ):
-    """Submits all `ready` pages (optionally scoped to one notebook) to the
-    Batch API, splitting into multiple batches if the 256MB payload cap
-    requires it. The `claude -p` engine is driven from the CLI instead,
-    since it's an interactive/cron flow, not a fire-and-forget API call.
+    """Submits all `ready` pages (optionally scoped to one notebook), via
+    whichever engine the project's admin has configured
+    (`journal_default_engine`) -- the Batch API (async, splitting into
+    multiple batches if the 256MB payload cap requires it) or claude -p
+    (synchronous, one real call per page, same as an explicit `cli
+    submit --engine cli` invocation -- no per-call page limit here the
+    way the worker's own automatic tick has, since a human clicking this
+    button is already an explicit, one-off action).
 
     The actual gate/threshold/submit logic lives in
-    app.services.batch_submit.submit_ready_pages, shared with the CLI
-    and the worker's auto-submit tick -- see there for the two guards
+    app.services.batch_submit, shared with the CLI and the worker's
+    auto-submit tick -- see there for the two guards
     (transcription_enabled, batch_min_pages unless force/aged-out).
     """
     project = db.get(Project, project_id)
+    settings = get_settings(project.credential_owner_id)
     try:
+        if settings.journal_default_engine == "cli":
+            return submit_ready_pages_via_cli(db, project, notebook_id=notebook_id, model=model, force=force)
         return submit_ready_pages(db, project, notebook_id=notebook_id, model=model, force=force)
     except TranscriptionDisabledError as exc:
         raise HTTPException(status_code=403, detail=str(exc))

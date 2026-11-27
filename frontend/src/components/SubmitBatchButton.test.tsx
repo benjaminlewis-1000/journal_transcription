@@ -9,13 +9,18 @@ vi.mock("../api/client");
 vi.mock("@mantine/notifications", () => ({ notifications: { show: vi.fn() } }));
 
 describe("SubmitBatchButton", () => {
-  it("renders nothing while transcription is disabled", async () => {
+  it("shows the counts and a disabled button while transcription is disabled, instead of vanishing entirely", async () => {
+    // Confirmed as a real gap: this used to render nothing at all while
+    // disabled, which hid exactly the information an admin needs to see
+    // *before* flipping transcription on (how many pages are actually
+    // sitting there ready to go).
     vi.mocked(api.readyCount).mockResolvedValue({ ready: 25, reviewed_ready: 25, min_pages: 20, transcription_enabled: false });
 
     renderWithProviders(<SubmitBatchButton projectId="p1" />);
 
-    await waitFor(() => expect(api.readyCount).toHaveBeenCalled());
-    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    expect(await screen.findByText(/25 pages reviewed/)).toBeInTheDocument();
+    expect(await screen.findByText(/won't submit until it's on/i)).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /submit batch/i })).toBeDisabled();
   });
 
   it("renders nothing when there are no ready pages", async () => {
@@ -48,6 +53,24 @@ describe("SubmitBatchButton", () => {
 
     await waitFor(() => expect(api.submitBatch).toHaveBeenCalledWith("p1", { force: false }));
     expect(screen.queryByText(/may not be an efficient batch/)).not.toBeInTheDocument();
+  });
+
+  it("shows the claude -p response shape distinctly from a batch submit", async () => {
+    vi.mocked(api.readyCount).mockResolvedValue({ ready: 3, reviewed_ready: 3, min_pages: 20, transcription_enabled: true });
+    vi.mocked(api.submitBatch).mockResolvedValue({ done: 2, skipped: 1, pages: 3, usage_limit_hit: true });
+    const { notifications } = await import("@mantine/notifications");
+
+    const user = userEvent.setup();
+    renderWithProviders(<SubmitBatchButton projectId="p1" />);
+
+    await screen.findByText(/3 pages reviewed/);
+    await user.click(screen.getByRole("button", { name: /submit batch/i }));
+
+    await waitFor(() =>
+      expect(notifications.show).toHaveBeenCalledWith(
+        expect.objectContaining({ message: expect.stringContaining("Transcribed 2/3 pages via claude -p, 1 skipped (stopped early: hit Pro usage limit)") })
+      )
+    );
   });
 
   it("shows a warning and a force option when the batch is held", async () => {

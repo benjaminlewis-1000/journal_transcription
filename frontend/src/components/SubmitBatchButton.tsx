@@ -4,13 +4,16 @@ import { IconAlertTriangle, IconSend } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 
-/** Submits whatever's `reviewed_ready` for a project to the Batch API --
- * holds below the admin's configured minimum (unless forced), and is a
- * no-op entirely while transcription_enabled is off, matching the
- * backend's own gate (not just hidden here, since the server enforces
- * it too). `ready` alone is never enough to submit on -- only pages
- * whose scan a human has actually reviewed count (see
- * Scan.human_reviewed / submit_ready_pages), so a project can show
+/** Submits whatever's `reviewed_ready` for a project, via whichever
+ * engine the admin has configured (journal_default_engine) -- the Batch
+ * API or claude -p, each with its own response shape (see
+ * api.submitBatch). Holds below the admin's configured minimum (unless
+ * forced); the button itself still renders while transcription_enabled
+ * is off (so the counts stay visible -- they used to vanish entirely,
+ * which hid exactly the information an admin needs before flipping that
+ * switch on), it just can't be clicked. `ready` alone is never enough to
+ * submit on -- only pages whose scan a human has actually reviewed count
+ * (see Scan.human_reviewed / submit_ready_pages), so a project can show
  * pages "ready" with nothing yet submittable.
  */
 export default function SubmitBatchButton({ projectId }: { projectId: string }) {
@@ -26,7 +29,7 @@ export default function SubmitBatchButton({ projectId }: { projectId: string }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
-  if (!ready || !ready.transcription_enabled || ready.ready === 0) return null;
+  if (!ready || ready.ready === 0) return null;
 
   if (ready.reviewed_ready === 0) {
     return (
@@ -46,10 +49,14 @@ export default function SubmitBatchButton({ projectId }: { projectId: string }) 
           return;
         }
         setHeld(null);
-        notifications.show({
-          message: `Submitted ${result.pages} page${result.pages === 1 ? "" : "s"} across ${result.batches.length} batch${result.batches.length === 1 ? "" : "es"}`,
-          color: "green",
-        });
+        // Two distinct response shapes depending on the engine actually
+        // used -- "batches" (Batch API, async) vs "done"/"skipped"
+        // (claude -p, already transcribed by the time this resolves).
+        const message =
+          "batches" in result
+            ? `Submitted ${result.pages} page${result.pages === 1 ? "" : "s"} across ${result.batches.length} batch${result.batches.length === 1 ? "" : "es"}`
+            : `Transcribed ${result.done}/${result.pages} page${result.pages === 1 ? "" : "s"} via claude -p${result.skipped ? `, ${result.skipped} skipped` : ""}${result.usage_limit_hit ? " (stopped early: hit Pro usage limit)" : ""}`;
+        notifications.show({ message, color: "green" });
         reload();
       })
       .catch((err: Error) => notifications.show({ message: err.message, color: "red", icon: <IconAlertTriangle size={16} /> }))
@@ -60,8 +67,16 @@ export default function SubmitBatchButton({ projectId }: { projectId: string }) 
     <Group gap="xs" align="center">
       <Text size="xs" c="dimmed">
         {ready.reviewed_ready} page{ready.reviewed_ready === 1 ? "" : "s"} reviewed &amp; ready
+        {!ready.transcription_enabled && " (transcription is turned off in Settings -- won't submit until it's on)"}
       </Text>
-      <Button size="xs" variant="light" leftSection={<IconSend size={14} />} onClick={() => submit(false)} loading={submitting}>
+      <Button
+        size="xs"
+        variant="light"
+        leftSection={<IconSend size={14} />}
+        onClick={() => submit(false)}
+        loading={submitting}
+        disabled={!ready.transcription_enabled}
+      >
         Submit batch
       </Button>
       {held && (

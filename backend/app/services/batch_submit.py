@@ -1,11 +1,26 @@
 """Central "should we submit ready pages right now" logic -- the batches
 router, the CLI's `submit` command, and the worker's auto-submit tick
-all call this one function, so the gate (transcription_enabled), the
-size threshold (batch_min_pages), and the time-based override live in
-exactly one place instead of being duplicated three ways.
+all call these functions, so the gate (transcription_enabled), the
+human_reviewed requirement, the size threshold (batch_min_pages), and
+the time-based override live in exactly one place instead of being
+duplicated three ways.
+
+Two engines, two submit functions: `submit_ready_pages` (Batch API,
+async -- submits a job and returns immediately, actual results land
+later via poll_batches) and `submit_ready_pages_via_cli` (claude -p,
+synchronous -- transcribes each page in the same call, one at a time).
+They share the same gate/threshold logic (`_gather_submittable_pages`)
+but can't share the submit loop itself: fundamentally different
+execution models. Which one actually runs for a given project is the
+admin's own `journal_default_engine` setting -- see callers (the
+batches router and the worker's run_batch_auto_submit) for where that
+gets read. A caller that wants to force one engine regardless of the
+setting (the CLI command's own `--engine` flag) calls the matching
+function directly instead.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
@@ -14,7 +29,9 @@ from app.config import get_settings
 from app.models import Batch, Page, Project, Run, Scan
 from app.services.transcribe import (
     BatchEngine,
+    CliEngine,
     PageInput,
+    UsageLimitError,
     require_transcription_enabled,
     split_into_batches,
 )
@@ -24,6 +41,62 @@ from app.services.transcribe import (
 # forever just because it never reaches the efficient-batch-size
 # threshold on its own.
 MAX_HOLD_HOURS = 24
+
+# claude -p rides on the admin's own Pro/Max plan usage, a much smaller
+# budget than real API rate limits -- auto-submitting everything eligible
+# in one worker tick (the Batch API's "fire the whole thing off async"
+# model doesn't apply here; this is synchronous, one real `claude -p`
+# call per page) would blow through a usage window in minutes. A small,
+# steady drip every tick instead, same reasoning as VISION_OCR_BATCH_SIZE
+# in worker.py -- deliberately conservative; the CLI command itself
+# doesn't use this limit at all (a human explicitly running `submit
+# --engine cli` already means "process everything, I'll watch for the
+# usage-limit stop").
+CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK = 3
+
+
+def _gather_submittable_pages(
+    db: Session,
+    project: Project,
+    settings,
+    notebook_id: str | None = None,
+    scan_ids: list[str] | None = None,
+    force: bool = False,
+) -> tuple[list[Page], dict | None, list[str]]:
+    """The shared gate: every `ready` page whose scan a human has
+    actually reviewed (never skipped, `force` included -- see the
+    module docstring on why that's a separate question from whether the
+    API gets used at all), then the batch_min_pages/24h-hold threshold.
+    Returns `(pages, held, missing_scan_ids)`: `held` is `None` when
+    submission should proceed, otherwise a dict a caller hands back
+    as-is (merged with whatever else it adds) -- "no pages at all" and
+    "held below threshold" both look the same shape to every caller.
+    `missing_scan_ids` (only meaningful when `scan_ids` was passed) is
+    computed regardless of whether the gate held, same as it always was
+    when this lived inline in the CLI command.
+    """
+    query = (
+        db.query(Page)
+        .join(Scan, Page.scan_id == Scan.id)
+        .filter(Page.notebook.has(project_id=project.id), Page.status == "ready", Scan.human_reviewed.is_(True))
+    )
+    if notebook_id:
+        query = query.filter(Page.notebook_id == notebook_id)
+    if scan_ids:
+        query = query.filter(Scan.id.in_(scan_ids))
+    pages = query.order_by(Page.created_at.asc()).all()
+    missing_scan_ids = sorted(set(scan_ids) - {p.scan_id for p in pages}) if scan_ids else []
+    if not pages:
+        return [], {"pages": 0}, missing_scan_ids
+
+    oldest_age = datetime.utcnow() - pages[0].created_at
+    aged_past_hold = oldest_age >= timedelta(hours=MAX_HOLD_HOURS)
+    below_threshold = len(pages) < settings.batch_min_pages
+
+    if below_threshold and not force and not aged_past_hold:
+        return [], {"pages": len(pages), "held": True, "min_pages": settings.batch_min_pages}, missing_scan_ids
+
+    return pages, None, missing_scan_ids
 
 
 def submit_ready_pages(
@@ -38,39 +111,22 @@ def submit_ready_pages(
     whatever's appropriate for their surface (HTTP 403, a CLI error
     message, or the worker tick just logging and moving on).
 
-    Submits immediately if: `force` is set, there are at least
-    `batch_min_pages` ready pages, or the oldest ready page has been
-    waiting more than MAX_HOLD_HOURS. Otherwise holds (returns without
-    submitting) and says so in the response.
-
-    A `ready` page whose scan hasn't been human_reviewed is never
-    included here, `force` included -- transcription_enabled gates
-    whether the API is used at all, not which specific pages are
-    trustworthy enough to spend it on; those are two different
-    questions and only a human reviewing the actual scan answers the
-    second one. See Scan.human_reviewed.
+    Submits every eligible page at once via the Batch API (see
+    `_gather_submittable_pages` for the gate/threshold) -- an async job,
+    not a synchronous transcription, so there's no per-call page limit
+    the way `submit_ready_pages_via_cli` needs.
     """
     settings = get_settings(project.credential_owner_id)
     require_transcription_enabled(project.credential_owner_id)
     model = model or settings.journal_default_model
 
-    query = (
-        db.query(Page)
-        .join(Scan, Page.scan_id == Scan.id)
-        .filter(Page.notebook.has(project_id=project.id), Page.status == "ready", Scan.human_reviewed.is_(True))
-    )
-    if notebook_id:
-        query = query.filter(Page.notebook_id == notebook_id)
-    pages = query.order_by(Page.created_at.asc()).all()
-    if not pages:
-        return {"batches": [], "pages": 0}
+    pages, held, _ = _gather_submittable_pages(db, project, settings, notebook_id=notebook_id, force=force)
+    if held is not None:
+        return {"batches": [], **held}
 
     oldest_age = datetime.utcnow() - pages[0].created_at
     aged_past_hold = oldest_age >= timedelta(hours=MAX_HOLD_HOURS)
     below_threshold = len(pages) < settings.batch_min_pages
-
-    if below_threshold and not force and not aged_past_hold:
-        return {"batches": [], "pages": len(pages), "held": True, "min_pages": settings.batch_min_pages}
 
     page_inputs = [PageInput(page_id=p.id, image_path=p.image_path, languages=project.languages) for p in pages]
     chunks = split_into_batches(page_inputs, model)
@@ -93,4 +149,97 @@ def submit_ready_pages(
         "batches": created,
         "pages": len(pages),
         "auto_aged": aged_past_hold and below_threshold and not force,
+    }
+
+
+def submit_ready_pages_via_cli(
+    db: Session,
+    project: Project,
+    notebook_id: str | None = None,
+    model: str | None = None,
+    force: bool = False,
+    scan_ids: list[str] | None = None,
+    max_pages: int | None = None,
+    check_enabled: bool = True,
+) -> dict:
+    """claude -p twin of submit_ready_pages -- same gate, but processes
+    pages synchronously, one real `claude -p` call at a time, instead of
+    submitting an async Batch API job. `max_pages` bounds how many pages
+    one call actually processes: the worker's auto-submit tick passes
+    `CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK` so a large backlog can't blow
+    through a Pro-plan usage window in one tick, or block the worker's
+    periodic loop for however long the whole backlog would take; the CLI
+    command passes None (process everything until done, or a
+    usage-limit error -- a human explicitly running `submit --engine
+    cli` already means "go until you can't").
+
+    Stops early (without error) on the first UsageLimitError -- every
+    page up to that point is already committed, and whatever's left over
+    stays `ready` for the next call (or the next tick) to pick up, same
+    resume-cleanly behavior the CLI command has always had. A page whose
+    response fails to parse is skipped (left `ready`, not failed) rather
+    than aborting the rest of the run.
+
+    `check_enabled=False` skips the transcription_enabled gate entirely
+    -- only the CLI command's own `--ignore-enabled-gate` (one explicit,
+    human-typed `--engine cli` invocation) ever passes this; the web
+    route and the worker's auto-submit tick always leave it enforced.
+    """
+    settings = get_settings(project.credential_owner_id)
+    if check_enabled:
+        require_transcription_enabled(project.credential_owner_id)
+    model = model or settings.journal_default_model
+
+    pages, held, missing_scan_ids = _gather_submittable_pages(
+        db, project, settings, notebook_id=notebook_id, scan_ids=scan_ids, force=force
+    )
+    if held is not None:
+        return {"done": 0, "skipped": 0, "missing_scan_ids": missing_scan_ids, **held}
+
+    truncated = max_pages is not None and len(pages) > max_pages
+    if max_pages is not None:
+        pages = pages[:max_pages]
+
+    cli_engine = CliEngine(project.credential_owner_id)
+    done = 0
+    skipped = 0
+    usage_limit_hit = False
+    for page in pages:
+        try:
+            result = cli_engine.transcribe_one(
+                PageInput(page_id=page.id, image_path=page.image_path, languages=project.languages), model=model
+            )
+        except UsageLimitError:
+            usage_limit_hit = True
+            break
+        except (json.JSONDecodeError, KeyError):
+            skipped += 1
+            continue
+
+        # Imported here, not at module level: both pull in app.models
+        # (Span, PageText, ...) and app.services.pages_review pulls in
+        # app.models.OcrRun -- fine as ordinary top-level imports from
+        # most callers, but batch_submit is itself imported very early
+        # (the batches router, the worker, the CLI), so keeping these
+        # two lazy avoids having to reason about exact import order.
+        from app.services.pages_review import ensure_review_cache
+        from app.services.transcription_results import attach_transcription
+
+        run = Run(page_id=page.id, engine="cli", model=model or "default", raw_json=result)
+        db.add(run)
+        db.flush()
+        attach_transcription(db, page, run, result)
+        done += 1
+        db.commit()
+        # Only safe once the transcription is actually committed -- see
+        # app/services/pages_review.py's module docstring.
+        ensure_review_cache(db, page)
+
+    return {
+        "pages": len(pages),
+        "done": done,
+        "skipped": skipped,
+        "usage_limit_hit": usage_limit_hit,
+        "truncated": truncated,
+        "missing_scan_ids": missing_scan_ids,
     }
