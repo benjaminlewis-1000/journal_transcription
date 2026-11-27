@@ -193,8 +193,8 @@ def test_cluster_rows_collapses_on_a_densely_written_page_without_expected_rows(
 def test_cluster_rows_recovers_real_rows_when_given_the_expected_count():
     # Same densely-packed page as above -- but now told (from the
     # transcript's own line count, ground truth independent of this
-    # function) how many rows to expect. Binary-searches for a tighter
-    # tolerance instead of trusting the word-height guess.
+    # function) how many rows to expect. Runs 1-D k-means instead of
+    # trusting the word-height-based tolerance at all.
     rows = cluster_rows(_densely_written_page_words(), expected_rows=10)
     assert len(rows) == 10
     assert [w.text for w in rows[0].words][:3] == ["l0w0", "l0w1", "l0w2"]

@@ -121,54 +121,86 @@ def _chain_into_groups(items: list[OcrWordLike], tolerance: float) -> list[list[
     return groups
 
 
-def cluster_rows(ocr_words: list[OcrWordLike], tolerance_fraction: float = 0.4, expected_rows: int | None = None) -> list[Row]:
-    """Groups OCR words into physical rows by vertical proximity alone,
-    sorted top-to-bottom (each row's words left-to-right) -- see the
-    module docstring for why Vision's own per-word "line" grouping isn't
-    used instead. Words are sorted by vertical center and then
-    chained: a word joins the current row if its center is within
-    `tolerance_fraction` of the page's own median word height of the
-    previous word added to that row -- scales with this page's actual
-    handwriting size/image resolution rather than a fixed pixel count.
+def _kmeans_groups_by_y(items: list[OcrWordLike], k: int, iterations: int = 100) -> list[list[OcrWordLike]]:
+    """Plain 1-D k-means on y-center alone, `k` clusters. Unlike a single
+    global distance threshold (see `cluster_rows`'s docstring), this
+    assigns each word to whichever of `k` cluster centers it's actually
+    closest to -- so a locally denser or sparser stretch of the page
+    doesn't need the same gap-size to separate correctly, it just needs
+    to be nearer its own row's center than its neighbors'. Confirmed on a
+    real page to recover all rows with much tighter internal spread (max
+    ~99px) than a threshold search tuned to hit the same row *count*
+    (which still left several rows internally spanning 100-270px -- the
+    right total, but wrong at several individual boundaries).
+    """
+    ys = [_y_center(w) for w in items]
+    lo, hi = min(ys), max(ys)
+    if hi == lo or k <= 1:
+        return [items]
+    k = min(k, len(items))
+    centers = [lo + (hi - lo) * i / (k - 1) for i in range(k)]
+    groups: list[list[OcrWordLike]] = [[] for _ in range(k)]
+    for _ in range(iterations):
+        new_groups: list[list[OcrWordLike]] = [[] for _ in range(k)]
+        for w, y in zip(items, ys):
+            idx = min(range(k), key=lambda i: abs(y - centers[i]))
+            new_groups[idx].append(w)
+        new_centers = [
+            (sum(_y_center(w) for w in g) / len(g)) if g else centers[i] for i, g in enumerate(new_groups)
+        ]
+        if new_centers == centers and new_groups == groups:
+            break
+        centers, groups = new_centers, new_groups
+    return [g for g in groups if g]
 
-    That word-height-based tolerance collapses on a densely-written page,
-    confirmed on a real one: ~11 words per line across 29 lines packed
-    into a tall image means the words' y-centers, once flattened into one
-    sorted sequence across the *whole page*, almost never have a gap
-    bigger than one word's height -- word density alone fills in the
-    vertical space almost continuously, regardless of which real row a
-    word is on. That collapsed 29 real rows into 2 giant ones there, which
-    then rendered as a severely compacted line layout (every line's
-    position interpolated between just those 2 points) and most of the
-    page missing any flagged-word box at all. `expected_rows` (the
-    transcript's own line count -- ground truth independent of this
-    function) is the fix: if the word-height tolerance yields noticeably
-    fewer rows than that, the real per-page line pitch is a much better
-    signal than word height, so this binary-searches for the largest
-    tolerance that still yields at least `expected_rows` rows, rather than
-    trusting the word-height guess at all. A normal, not-as-densely-packed
-    page is unaffected -- the search only ever runs when the plain
-    word-height tolerance already undershoots.
+
+def cluster_rows(ocr_words: list[OcrWordLike], tolerance_fraction: float = 0.4, expected_rows: int | None = None) -> list[Row]:
+    """Groups OCR words into physical rows, sorted top-to-bottom (each
+    row's words left-to-right) -- see the module docstring for why
+    Vision's own per-word "line" grouping isn't used instead.
+
+    Without `expected_rows`: words are sorted by vertical center and
+    chained -- a word joins the current row if its center is within
+    `tolerance_fraction` of the page's own median word height of the
+    previous word added to that row. This can collapse badly on a
+    densely-written page, confirmed on a real one: ~11 words per line
+    across 29 lines packed into a tall image means the words' y-centers,
+    once flattened into one sorted sequence across the *whole page*,
+    almost never have a gap bigger than one word's height -- word density
+    alone fills in the vertical space almost continuously, regardless of
+    which real row a word is on. That collapsed 29 real rows into 2 giant
+    ones there, which rendered as a severely compacted line layout (every
+    line's position interpolated between just those 2 points) and most
+    of the page missing any flagged-word box at all.
+
+    With `expected_rows` (the transcript's own line count -- ground
+    truth independent of this function): 1-D k-means on y-center with
+    k=`expected_rows`, which recovers real rows correctly even on a
+    densely-written page -- a global *count* match from the threshold
+    approach above turned out not to guarantee every individual row was
+    actually right (several could still each span 100+ px, i.e. still be
+    multiple real lines merged, balanced out by some other line being
+    split). It's not about handwriting slant (measured and ruled out on
+    the real page this was confirmed against: under 0.01 px of drift per
+    horizontal px, which is maybe 20px of slant across the whole page
+    width -- real, but far too small relative to a roughly 100+px line
+    pitch to be what was causing this) -- it's that one global tolerance
+    can't adapt to locally varying word density the way comparing against
+    every row's own center can.
     """
     if not ocr_words:
         return []
 
-    items = sorted(ocr_words, key=_y_center)
-    heights = sorted(_height(w) for w in items)
-    median_height = heights[len(heights) // 2]
-    tolerance = max(1.0, median_height * tolerance_fraction)
+    if expected_rows and expected_rows > 0:
+        groups = _kmeans_groups_by_y(ocr_words, expected_rows)
+    else:
+        items = sorted(ocr_words, key=_y_center)
+        heights = sorted(_height(w) for w in items)
+        median_height = heights[len(heights) // 2]
+        tolerance = max(1.0, median_height * tolerance_fraction)
+        groups = _chain_into_groups(items, tolerance)
 
-    groups = _chain_into_groups(items, tolerance)
-    if expected_rows and expected_rows > 0 and len(groups) < expected_rows:
-        lo, hi = 0.0, tolerance
-        for _ in range(40):
-            mid = (lo + hi) / 2
-            if len(_chain_into_groups(items, mid)) >= expected_rows:
-                lo = mid
-            else:
-                hi = mid
-        groups = _chain_into_groups(items, lo)
-
+    groups.sort(key=lambda g: sum(_y_center(w) for w in g) / len(g))
     return [Row(words=sorted(g, key=lambda w: min(v["x"] for v in w.bbox.get("vertices", [{"x": 0}])))) for g in groups]
 
 
