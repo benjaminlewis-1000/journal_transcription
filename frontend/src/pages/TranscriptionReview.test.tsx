@@ -35,14 +35,6 @@ function renderReview() {
   );
 }
 
-// The queue list is a pure-CSS hover overlay now (visually hidden via
-// `pointer-events: none` until the rail is hovered, but always present in
-// the DOM). jsdom doesn't apply real `:hover` styling, so userEvent.click
-// (which, correctly, refuses to click something with pointer-events:
-// none) can't reach it here the way a real hovering mouse would --
-// fireEvent.click bypasses that check and dispatches the click directly,
-// which is the right call for a hover-only affordance jsdom has no way to
-// actually simulate.
 async function openQueuePage(idPattern: RegExp) {
   fireEvent.click(await screen.findByText(idPattern));
 }
@@ -268,6 +260,57 @@ describe("TranscriptionReview", () => {
     await waitFor(() =>
       expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [
         { n: 1, text: "L.D! It was still difficult to get up.", new_paragraph: true },
+      ])
+    );
+  });
+
+  it("merges two flags sharing the same bbox into one popover and resolves both with one click", async () => {
+    // Reproduces a real page (95ed77af): an "uncertain spelling" flag
+    // ("Tunnel Singing", already resolved to that spelling) and a
+    // separate "reads awkwardly" flag ("Funnel Singing" -- the pre-edit
+    // wording) both pointed at the exact same bbox. Before merging,
+    // resolving the first stranded the second forever: its own text
+    // described wording that no longer existed anywhere in the line once
+    // the first flag's resolution changed it.
+    const sharedBbox = { x0: 822, y0: 316, x1: 1439, y1: 447 };
+    const page: ReviewPage = {
+      ...PAGE,
+      lines: [{ n: 1, text: "met a guy at Tunnel Singing who came back", new_paragraph: true, y: null }],
+      flags: [
+        { id: "f1", line: 1, text: "Tunnel Singing", alts: ["Funnel Singing", "Fennel Singing"], reason: "unclear spelling", status: "edited", kind: "uncertain", bbox: sharedBbox, bbox_approx: false },
+        { id: "f2", line: 1, text: "Funnel Singing", alts: ["Fennel Singing", "Funnel Sing-ing"], reason: "odd phrase for this context", status: "open", kind: "awkward", bbox: sharedBbox, bbox_approx: false },
+      ],
+    };
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(page);
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    // Only ONE highlighted span for the shared phrase, not two, and no
+    // stranded "⚠" badge for the second flag.
+    const flaggedSpan = await screen.findByText("Tunnel Singing");
+    expect(screen.queryByText(/⚠/)).not.toBeInTheDocument();
+
+    await user.click(flaggedSpan);
+    // Both flags' reasons are visible in the one popover.
+    expect(await screen.findByText(/unclear spelling/)).toBeInTheDocument();
+    expect(screen.getByText(/odd phrase for this context/)).toBeInTheDocument();
+
+    await user.click(await screen.findByRole("button", { name: "Fennel Singing" }));
+
+    await waitFor(() => {
+      expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: 1, customText: undefined });
+      expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f2", { acceptAlt: 0, customText: undefined });
+    });
+
+    await user.click(screen.getByRole("button", { name: /save/i }));
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [
+        { n: 1, text: "met a guy at Fennel Singing who came back", new_paragraph: true },
       ])
     );
   });

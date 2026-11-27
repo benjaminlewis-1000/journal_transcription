@@ -39,6 +39,9 @@ def test_flags_from_model_output_reads_strikethrough_list():
     # TRANSCRIPTION_PROMPT has always asked for this, but it was
     # silently discarded here -- never turned into a span, so a
     # struck-through word never surfaced anywhere in the review UI.
+    # No "lines" in page_json here, so there's no inline placeholder to
+    # find -- falls back to the description itself, same as before this
+    # anchor fix existed.
     page_json = {"strikethrough": [{"line": 7, "text": "went to the store"}]}
     flags = flags_from_model_output(page_json)
     assert len(flags) == 1
@@ -46,6 +49,53 @@ def test_flags_from_model_output_reads_strikethrough_list():
     assert flags[0].text == "went to the store"
     assert flags[0].kind == "struck"
     assert flags[0].alts == []
+
+
+def test_flags_from_model_output_anchors_struck_flag_to_the_inline_placeholder():
+    # Reproduces a real page (7fff4d83): the model writes a literal
+    # "[struck]" token inline in the line's own text to mark *where* the
+    # strikethrough is, but describes *what it probably said* separately
+    # in strikethrough[].text -- these were never meant to be the same
+    # string. Using the description as the span's anchor meant it could
+    # never be found in the line, so "Remove" was a silent no-op.
+    page_json = {
+        "lines": [{"n": 14, "text": "and I glory in it. I [struck] do not glory", "new_paragraph": True}],
+        "strikethrough": [{"line": 14, "text": '[illegible word, possibly "glory"]'}],
+    }
+    flags = flags_from_model_output(page_json)
+    assert len(flags) == 1
+    assert flags[0].text == "[struck]"
+    assert "glory" in flags[0].reason
+
+
+def test_flags_from_model_output_anchors_to_a_scribbled_out_placeholder_too():
+    page_json = {
+        "lines": [{"n": 5, "text": "it was 2 for [scribbled out]", "new_paragraph": False}],
+        "strikethrough": [{"line": 5, "text": "something else entirely"}],
+    }
+    flags = flags_from_model_output(page_json)
+    assert flags[0].text == "[scribbled out]"
+
+
+def test_flags_from_model_output_matches_multiple_strikethroughs_on_one_line_in_order():
+    page_json = {
+        "lines": [{"n": 1, "text": "the [struck] fox [struck word] jumped", "new_paragraph": True}],
+        "strikethrough": [
+            {"line": 1, "text": "[illegible]"},
+            {"line": 1, "text": "[short illegible word]"},
+        ],
+    }
+    flags = flags_from_model_output(page_json)
+    assert [f.text for f in flags] == ["[struck]", "[struck word]"]
+
+
+def test_flags_from_model_output_falls_back_to_the_description_when_no_placeholder_is_found():
+    page_json = {
+        "lines": [{"n": 1, "text": "no bracketed marker here at all", "new_paragraph": True}],
+        "strikethrough": [{"line": 1, "text": "some struck phrase"}],
+    }
+    flags = flags_from_model_output(page_json)
+    assert flags[0].text == "some struck phrase"
 
 
 def test_flags_from_disagreement_catches_differing_lines():

@@ -9,10 +9,28 @@ from __future__ import annotations
 
 import calendar
 import difflib
+import re
 from dataclasses import dataclass, field
 from datetime import date
 
 VISION_CONFIDENCE_THRESHOLD = 0.75
+
+# The model marks a strikethrough's location inline in the line's own text
+# with a bracketed placeholder -- confirmed variants across real pages:
+# "[struck]", "[struck word]", "[scribbled out]", "[scribbled out word]" --
+# but `strikethrough[].text` is a *separate*, more descriptive guess at what
+# the struck word actually said (e.g. '[illegible word, possibly "glory"]'),
+# never meant to equal that inline token. Confirmed on a real page: using
+# the description as the span's own anchor text meant it could never
+# literally be found in the line, so "Remove" was a silent no-op -- the
+# placeholder that's actually there has to be found and matched instead.
+# Not every strikethrough entry has one of these, though -- a single
+# overwritten/scribbled-over letter *within* an otherwise normal word (e.g.
+# "e (final letter of 'fireside', scribbled over)") has no separate bracket
+# token at all, since there's nothing to cut out of the line; those
+# correctly fall through to the description-text fallback below, which
+# stays unlocatable (nothing to actually remove).
+STRUCK_PLACEHOLDER_RE = re.compile(r"\[[^\]]*(?:struck|scribbled)[^\]]*\]", re.IGNORECASE)
 
 
 @dataclass
@@ -48,11 +66,32 @@ def flags_from_model_output(page_json: dict) -> list[FlaggedSpan]:
         FlaggedSpan(line=a["line"], text=a["text"], reason=a.get("reason", "reads awkwardly"), alts=a.get("alts", []), kind="awkward")
         for a in page_json.get("awkward", [])
     ]
-    flags += [
-        FlaggedSpan(line=s["line"], text=s["text"], reason="struck through in the handwriting", kind="struck")
-        for s in page_json.get("strikethrough", [])
-    ]
+    flags += _struck_flags(page_json)
     return flags
+
+
+def _struck_flags(page_json: dict) -> list[FlaggedSpan]:
+    lines_by_n = {l["n"]: l["text"] for l in page_json.get("lines", [])}
+    # A line can have more than one strikethrough -- matched to that line's
+    # placeholders in order, same order the model presumably listed them.
+    next_placeholder_idx: dict[int, int] = {}
+    spans = []
+    for s in page_json.get("strikethrough", []):
+        line_text = lines_by_n.get(s["line"], "")
+        placeholders = STRUCK_PLACEHOLDER_RE.findall(line_text)
+        idx = next_placeholder_idx.get(s["line"], 0)
+        next_placeholder_idx[s["line"]] = idx + 1
+        if idx < len(placeholders):
+            anchor_text = placeholders[idx]
+            reason = f'struck through in the handwriting (likely "{s["text"]}")'
+        else:
+            # No inline placeholder found for this entry (unexpected, but
+            # don't just drop the flag) -- fall back to the description
+            # itself, same as before this fix.
+            anchor_text = s["text"]
+            reason = "struck through in the handwriting"
+        spans.append(FlaggedSpan(line=s["line"], text=anchor_text, reason=reason, kind="struck"))
+    return spans
 
 
 def flags_from_disagreement(lines_a: list[dict], lines_b: list[dict]) -> list[FlaggedSpan]:

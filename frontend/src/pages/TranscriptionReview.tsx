@@ -85,26 +85,79 @@ function fuzzyAnchorTextFor(lineText: string, flag: ReviewFlag): string | null {
   return best?.word ?? null;
 }
 
-function anchorTextFor(lineText: string, flag: ReviewFlag): string | null {
-  if (lineText.includes(flag.text)) return flag.text;
-  const altMatch = flag.alts.find((alt) => lineText.includes(alt));
-  if (altMatch) return altMatch;
-  return fuzzyAnchorTextFor(lineText, flag);
+function anchorTextForCandidates(lineText: string, candidates: string[]): string | null {
+  const exact = candidates.find((c) => lineText.includes(c));
+  if (exact) return exact;
+  return fuzzyAnchorTextForCandidates(lineText, candidates);
+}
+
+function fuzzyAnchorTextForCandidates(lineText: string, candidates: string[]): string | null {
+  const words = lineText.match(/[A-Za-zÀ-ÿ]+/g) ?? [];
+  let best: { word: string; dist: number } | null = null;
+  for (const word of words) {
+    for (const candidate of candidates) {
+      const dist = levenshtein(word.toLowerCase(), candidate.toLowerCase());
+      const threshold = Math.max(1, Math.floor(candidate.length * 0.3));
+      if (dist <= threshold && (best === null || dist < best.dist)) {
+        best = { word, dist };
+      }
+    }
+  }
+  return best?.word ?? null;
+}
+
+function bboxesOverlap(
+  a: { x0: number; y0: number; x1: number; y1: number },
+  b: { x0: number; y0: number; x1: number; y1: number }
+): boolean {
+  return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+}
+
+/** Two independent flags (e.g. an "uncertain spelling" flag and a
+ * separate "reads awkwardly" flag from the disagreement pass) can both
+ * point at the very same word or phrase -- confirmed on a real page,
+ * "Funnel Singing" flagged twice over for two different reasons, with
+ * the same bbox. Resolving one used to leave the other stranded: its own
+ * text/alts described the *pre-edit* wording, which no longer existed
+ * anywhere in the line once the first flag's resolution changed it, so
+ * it could never be located (or resolved) again. Grouping by bbox overlap
+ * lets one popover show every reason and resolve every flag in the group
+ * with a single chosen replacement.
+ */
+function groupOverlappingFlags(lineFlags: ReviewFlag[]): ReviewFlag[][] {
+  const groups: ReviewFlag[][] = [];
+  for (const flag of lineFlags) {
+    const match = flag.bbox
+      ? groups.find((g) => g.some((other) => other.bbox && bboxesOverlap(flag.bbox!, other.bbox!)))
+      : undefined;
+    if (match) {
+      match.push(flag);
+    } else {
+      groups.push([flag]);
+    }
+  }
+  return groups;
+}
+
+function groupKey(group: ReviewFlag[]): string {
+  return group.map((f) => f.id).join("+");
 }
 
 function layoutLineFlags(
   lineText: string,
   lineFlags: ReviewFlag[]
-): { segments: { text: string; flag: ReviewFlag | null }[]; unlocated: ReviewFlag[] } {
-  const matches: { start: number; end: number; flag: ReviewFlag }[] = [];
-  const unlocated: ReviewFlag[] = [];
-  for (const flag of lineFlags) {
-    const anchor = anchorTextFor(lineText, flag);
+): { segments: { text: string; group: ReviewFlag[] | null }[]; unlocated: ReviewFlag[][] } {
+  const groups = groupOverlappingFlags(lineFlags);
+  const matches: { start: number; end: number; group: ReviewFlag[] }[] = [];
+  const unlocated: ReviewFlag[][] = [];
+  for (const group of groups) {
+    const candidates = Array.from(new Set(group.flatMap((f) => [f.text, ...f.alts])));
+    const anchor = anchorTextForCandidates(lineText, candidates);
     const idx = anchor !== null ? lineText.indexOf(anchor) : -1;
     if (idx === -1) {
-      unlocated.push(flag);
+      unlocated.push(group);
     } else {
-      matches.push({ start: idx, end: idx + anchor!.length, flag });
+      matches.push({ start: idx, end: idx + anchor!.length, group });
     }
   }
   matches.sort((a, b) => a.start - b.start);
@@ -113,21 +166,21 @@ function layoutLineFlags(
   let cursor = 0;
   for (const m of matches) {
     if (m.start < cursor) {
-      unlocated.push(m.flag); // overlaps a match already kept -- can't render both inline
+      unlocated.push(m.group); // overlaps a match already kept -- can't render both inline
       continue;
     }
     kept.push(m);
     cursor = m.end;
   }
 
-  const segments: { text: string; flag: ReviewFlag | null }[] = [];
+  const segments: { text: string; group: ReviewFlag[] | null }[] = [];
   let pos = 0;
   for (const m of kept) {
-    if (m.start > pos) segments.push({ text: lineText.slice(pos, m.start), flag: null });
-    segments.push({ text: lineText.slice(m.start, m.end), flag: m.flag });
+    if (m.start > pos) segments.push({ text: lineText.slice(pos, m.start), group: null });
+    segments.push({ text: lineText.slice(m.start, m.end), group: m.group });
     pos = m.end;
   }
-  if (pos < lineText.length) segments.push({ text: lineText.slice(pos), flag: null });
+  if (pos < lineText.length) segments.push({ text: lineText.slice(pos), group: null });
 
   return { segments, unlocated };
 }
@@ -162,15 +215,26 @@ function medianGap(values: number[]): number | null {
   return diffs.length % 2 ? diffs[mid] : (diffs[mid - 1] + diffs[mid]) / 2;
 }
 
+function flagKindLabel(kind: string): string {
+  return kind === "struck" ? "Struck through: " : kind === "awkward" ? "Reads awkwardly: " : "Uncertain: ";
+}
+
 function FlagPopover({
-  flag,
+  flags,
   label,
   isOpen,
   onOpenChange,
   onResolve,
   fontSizePx,
 }: {
-  flag: ReviewFlag;
+  // Two or more independent flags can land on the very same word/phrase
+  // (an "uncertain spelling" flag and a separate "reads awkwardly" flag,
+  // say) -- grouped by their overlapping bbox (see groupOverlappingFlags),
+  // so one popover shows every reason and one chosen replacement resolves
+  // all of them at once, instead of the second flag being stranded
+  // (unable to ever locate its own now-superseded wording) once the first
+  // one's resolution changes the line.
+  flags: ReviewFlag[];
   label?: React.ReactNode;
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
@@ -184,9 +248,16 @@ function FlagPopover({
   // flagged word.
   fontSizePx: number;
 }) {
-  const [customText, setCustomText] = useState(flag.text);
-  const isStruck = flag.kind === "struck";
-  const color = flag.status !== "open" ? FLAG_COLOR.resolved : isOpen ? FLAG_COLOR.active : isStruck ? FLAG_COLOR.struck : FLAG_COLOR.open;
+  const [customText, setCustomText] = useState(flags[0].text);
+  const isStruck = flags.every((f) => f.kind === "struck");
+  const allResolved = flags.every((f) => f.status !== "open");
+  const color = allResolved ? FLAG_COLOR.resolved : isOpen ? FLAG_COLOR.active : isStruck ? FLAG_COLOR.struck : FLAG_COLOR.open;
+  // A single flag's own options are unchanged from before grouping existed
+  // (just its own alts). A merged group also offers each member's own
+  // `text` as an option -- e.g. "Funnel Singing" (one member's reading)
+  // sits alongside "Fennel Singing" (another member's alt) as equally
+  // valid choices for the one shared replacement.
+  const altOptions = flags.length === 1 ? flags[0].alts : Array.from(new Set(flags.flatMap((f) => [f.text, ...f.alts])));
 
   return (
     <Popover opened={isOpen} onChange={onOpenChange} withArrow shadow="md" position="bottom-start">
@@ -211,15 +282,17 @@ function FlagPopover({
             lineHeight: LINE_HEIGHT_RATIO,
           }}
         >
-          {label ?? flag.text}
+          {label ?? flags[0].text}
         </Text>
       </Popover.Target>
       <Popover.Dropdown onClick={(e) => e.stopPropagation()}>
         <Stack gap="xs" w={260}>
-          <Text size="xs" c="dimmed">
-            {isStruck ? "Struck through: " : flag.kind === "awkward" ? "Reads awkwardly: " : "Uncertain: "}
-            {flag.reason}
-          </Text>
+          {flags.map((f) => (
+            <Text key={f.id} size="xs" c="dimmed">
+              {flagKindLabel(f.kind)}
+              {f.reason}
+            </Text>
+          ))}
           {isStruck ? (
             <Group gap="xs">
               <Button size="xs" color={FLAG_COLOR.struck} onClick={() => onResolve("")}>
@@ -235,7 +308,7 @@ function FlagPopover({
                 <Button size="xs" variant="light" onClick={() => onResolve(null)}>
                   Accept as-is
                 </Button>
-                {flag.alts.map((alt) => (
+                {altOptions.map((alt) => (
                   <Button key={alt} size="xs" variant="outline" onClick={() => onResolve(alt)}>
                     {alt}
                   </Button>
@@ -366,39 +439,49 @@ export default function TranscriptionReview() {
     setLines((prev) => prev.map((l) => (l.n === n ? { ...l, text } : l)));
   };
 
-  const resolveFlag = (flag: ReviewFlag, replacement: string | null) => {
+  const resolveFlagGroup = (group: ReviewFlag[], replacement: string | null) => {
     if (!projectId || !current) return;
-    const isCustom = replacement !== null && !flag.alts.includes(replacement);
-    api
-      .resolveFlag(projectId, current.page_id, flag.id, {
-        acceptAlt: replacement !== null && !isCustom ? flag.alts.indexOf(replacement) : undefined,
-        customText: isCustom ? replacement : undefined,
+    const candidates = Array.from(new Set(group.flatMap((f) => [f.text, ...f.alts])));
+    // One resolve call per underlying flag (each is its own Span server-
+    // side, with its own alts to index into), but a single shared
+    // replacement and a single text splice -- that's what actually fixes
+    // the "second flag on the same word is stranded" problem: both spans
+    // get marked resolved by the same human decision, instead of only
+    // the one the human happened to click.
+    Promise.all(
+      group.map((f) => {
+        const isCustom = replacement !== null && !f.alts.includes(replacement);
+        return api.resolveFlag(projectId, current.page_id, f.id, {
+          acceptAlt: replacement !== null && !isCustom ? f.alts.indexOf(replacement) : undefined,
+          customText: isCustom ? replacement : undefined,
+        });
       })
-      .then(() => {
-        if (replacement !== null) {
-          setLines((prev) =>
-            prev.map((l) => {
-              if (l.n !== flag.line) return l;
-              // Same fallback-through-alts lookup as the inline
-              // highlighting -- otherwise resolving a flag whose own
-              // `text` doesn't literally appear in the line (but one of
-              // its alts does) was a silent no-op: split() never found
-              // flag.text to split on in the first place.
-              const anchor = anchorTextFor(l.text, flag);
-              if (anchor === null) return l;
-              // Collapsing repeated spaces (and trimming the ends) matters
-              // specifically for "Remove" on a struck-through word -- an
-              // empty replacement otherwise leaves a double space (or a
-              // stray leading/trailing one) right where the word used to
-              // be.
-              const text = l.text.split(anchor).join(replacement).replace(/ {2,}/g, " ").trim();
-              return { ...l, text };
-            })
-          );
-        }
-        setFlags((prev) => prev.map((f) => (f.id === flag.id ? { ...f, status: "edited", text: replacement ?? f.text } : f)));
-        setActiveFlagId(null);
-      });
+    ).then(() => {
+      if (replacement !== null) {
+        setLines((prev) =>
+          prev.map((l) => {
+            if (l.n !== group[0].line) return l;
+            // Same fallback-through-candidates lookup as the inline
+            // highlighting -- otherwise resolving a group whose anchor
+            // came from one member's alt (not literally any member's own
+            // `text`) was a silent no-op: split() never found a separator
+            // to split on in the first place.
+            const anchor = anchorTextForCandidates(l.text, candidates);
+            if (anchor === null) return l;
+            // Collapsing repeated spaces (and trimming the ends) matters
+            // specifically for "Remove" on a struck-through word -- an
+            // empty replacement otherwise leaves a double space (or a
+            // stray leading/trailing one) right where the word used to
+            // be.
+            const text = l.text.split(anchor).join(replacement).replace(/ {2,}/g, " ").trim();
+            return { ...l, text };
+          })
+        );
+      }
+      const groupIds = new Set(group.map((f) => f.id));
+      setFlags((prev) => prev.map((f) => (groupIds.has(f.id) ? { ...f, status: "edited", text: replacement ?? f.text } : f)));
+      setActiveFlagId(null);
+    });
   };
 
   // Ordinary responsive sizing, same as the image always had: the <img>
@@ -529,10 +612,10 @@ export default function TranscriptionReview() {
           <Box pos="relative" flex={1} style={{ minHeight: imgRenderedSize?.h ?? undefined, overflowX: "auto" }}>
             {lines.map((line) => {
               // A removed struck-through flag ends up with text === "" --
-              // nothing left to highlight (and anchorTextFor would
-              // otherwise treat an empty string as trivially matching at
-              // the very start of every line, which it technically does,
-              // but there's nothing there to show).
+              // nothing left to highlight (and anchorTextForCandidates
+              // would otherwise treat an empty string as trivially
+              // matching at the very start of every line, which it
+              // technically does, but there's nothing there to show).
               const lineFlags = flags.filter((f) => f.line === line.n && f.text !== "");
               // Exactly the scaled anchor, nothing else added -- the
               // backend already guarantees every gap between lines is
@@ -552,35 +635,39 @@ export default function TranscriptionReview() {
                 content = (
                   <>
                     {segments.map((seg, idx) =>
-                      seg.flag ? (
+                      seg.group ? (
                         <FlagPopover
-                          key={seg.flag.id}
-                          flag={seg.flag}
-                          // The matched text (seg.text), not flag.text --
-                          // the two can genuinely differ (see
-                          // anchorTextFor: a flag can be located via one
-                          // of its own alts instead of its own text), and
-                          // what's shown inline has to be what's really
-                          // in the line, not necessarily what the model
-                          // originally flagged.
+                          key={groupKey(seg.group)}
+                          flags={seg.group}
+                          // The matched text (seg.text), not any one
+                          // member's own text -- they can genuinely differ
+                          // (see anchorTextForCandidates: a group can be
+                          // located via one member's alt instead of any
+                          // member's own text), and what's shown inline
+                          // has to be what's really in the line, not
+                          // necessarily what the model originally flagged.
                           label={seg.text}
-                          isOpen={activeFlagId === seg.flag.id}
-                          onOpenChange={(open) => setActiveFlagId(open ? seg.flag!.id : null)}
-                          onResolve={(replacement) => resolveFlag(seg.flag!, replacement)}
+                          isOpen={activeFlagId === groupKey(seg.group)}
+                          onOpenChange={(open) => setActiveFlagId(open ? groupKey(seg.group!) : null)}
+                          onResolve={(replacement) => resolveFlagGroup(seg.group!, replacement)}
                           fontSizePx={fontSizePx}
                         />
                       ) : (
                         <span key={idx}>{seg.text}</span>
                       )
                     )}
-                    {unlocated.map((flag) => (
+                    {unlocated.map((group) => (
                       <FlagPopover
-                        key={flag.id}
-                        flag={flag}
-                        label={<>&nbsp;⚠&nbsp;{flag.text}&nbsp;</>}
-                        isOpen={activeFlagId === flag.id}
-                        onOpenChange={(open) => setActiveFlagId(open ? flag.id : null)}
-                        onResolve={(replacement) => resolveFlag(flag, replacement)}
+                        key={groupKey(group)}
+                        flags={group}
+                        label={
+                          <>
+                            &nbsp;⚠&nbsp;{Array.from(new Set(group.map((f) => f.text))).join(" / ")}&nbsp;
+                          </>
+                        }
+                        isOpen={activeFlagId === groupKey(group)}
+                        onOpenChange={(open) => setActiveFlagId(open ? groupKey(group) : null)}
+                        onResolve={(replacement) => resolveFlagGroup(group, replacement)}
                         fontSizePx={fontSizePx}
                       />
                     ))}
