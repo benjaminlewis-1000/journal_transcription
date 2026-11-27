@@ -205,6 +205,21 @@ def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple
     rows = cluster_rows(ocr_words) if ocr_words else []
     row_for_line_index = [map_line_to_row(i, len(raw_lines), len(rows)) for i in range(len(raw_lines))]
 
+    # `ocr_words` in its raw, as-stored order is *not* reliably reading
+    # order -- confirmed on a real page: Vision's own internal block
+    # grouping put a handful of words from a much lower physical row in
+    # the middle of a sequence of words from a row near the top, with
+    # nothing to do with any text ambiguity. `locate_phrase` and the
+    # word-count position estimates below both implicitly assume reading
+    # order (the whole point of the word-count signal is that transcript
+    # position and OCR position agree on "how many words came before"),
+    # so a position-only fallback bbox ended up spanning from one row
+    # down to a much later one whenever the jumbled stretch fell inside
+    # its estimated word range. `cluster_rows` already recovers real
+    # reading order once, by y-proximity, for row detection -- reusing
+    # that ordering here instead of the raw list fixes both.
+    ocr_words = [w for row in rows for w in row.words] if rows else ocr_words
+
     # A flagged word's own position is found by searching for *it*, with
     # its real surrounding context, directly against the whole page's OCR
     # words -- never scoped to "this line's assigned row" (not even a

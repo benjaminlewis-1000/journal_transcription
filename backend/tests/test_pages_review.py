@@ -148,6 +148,63 @@ def test_build_review_detail_locates_a_flag_even_when_row_and_line_counts_drift(
     assert detail["flags"][0]["bbox_approx"] is False
 
 
+def test_build_review_detail_word_count_fallback_uses_reading_order_not_storage_order(db_session, tmp_path):
+    # Reproduces a real page: the OCR words came back from storage in an
+    # order that is *not* reading order (Vision's own internal block
+    # grouping interleaved a later row's words with an earlier row's),
+    # confirmed on a real page where this put several words from one row
+    # in the middle of another row's words with nothing to do with text
+    # ambiguity. The word-count position estimate (the fallback used when
+    # no text candidate is found at all) implicitly assumes the OCR word
+    # list it's given is already in reading order -- fed the raw storage
+    # order, it picked out the wrong row's words entirely.
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "ignored ignored", "new_paragraph": True},
+            {"n": 2, "text": "also ignored", "new_paragraph": False},
+        ]
+    }
+    # "zzzz" doesn't appear verbatim in line 2's own text, and shares no
+    # vocabulary with any OCR word below -- locate_phrase finds nothing,
+    # forcing this flag down the word-count-only fallback path.
+    span = Span(line=2, text="zzzz", alts=[], reason="unclear", kind="uncertain")
+    page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db_session.add(ocr_run)
+    db_session.flush()
+
+    def add_word(text, x0, y0):
+        db_session.add(
+            OcrWord(
+                ocr_run_id=ocr_run.id,
+                line=0,
+                text=text,
+                bbox={"vertices": [{"x": x0, "y": y0}, {"x": x0 + 90, "y": y0}, {"x": x0 + 90, "y": y0 + 20}, {"x": x0, "y": y0 + 20}]},
+            )
+        )
+
+    # Row 0 (y=10): aaa, bbb, ccc, ddd. Row 1 (y=110): eee, fff, ggg, hhh.
+    # Stored (insertion) order deliberately interleaves the two rows --
+    # simulating Vision's own non-reading-order block grouping -- so a
+    # naive "4th/5th word in storage order" read ends up at row 0's
+    # "ccc"/"ddd" even though the flag is on line 2, which belongs to row 1.
+    add_word("aaa", 0, 10)
+    add_word("bbb", 100, 10)
+    add_word("eee", 0, 110)
+    add_word("fff", 100, 110)
+    add_word("ccc", 200, 10)
+    add_word("ddd", 300, 10)
+    add_word("ggg", 200, 110)
+    add_word("hhh", 300, 110)
+    db_session.commit()
+
+    detail = build_review_detail(db_session, page)
+
+    assert detail["flags"][0]["bbox"] == {"x0": 0, "y0": 110, "x1": 190, "y1": 130}  # row 1's "eee fff", not row 0's "ccc ddd"
+    assert detail["flags"][0]["bbox_approx"] is True
+
+
 def test_build_review_detail_shows_edited_line_text_not_the_original_transcription(db_session, tmp_path):
     # Confirmed as a real bug: PUT .../text used to only update
     # page_text.text (the paragraph-flowed version), so an edit genuinely
