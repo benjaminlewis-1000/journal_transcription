@@ -9,6 +9,12 @@ const FLAG_COLOR: Record<string, string> = {
   active: "blue",
   resolved: "green",
   struck: "red",
+  // A resolved flag that's also tagged with a language reads differently
+  // from an ordinary spelling confirmation -- distinct on purpose so a
+  // reviewer can tell "this was non-English on purpose" apart from "this
+  // spelling was just confirmed/corrected" at a glance, without opening
+  // the popover.
+  resolvedNonEnglish: "grape",
 };
 
 // Matched by substring, not exact model id -- family names stay stable
@@ -374,7 +380,16 @@ function FlagPopover({
   const [langValue, setLangValue] = useState<string | null>(flags.find((f) => f.lang)?.lang ?? null);
   const isStruck = flags.every((f) => f.kind === "struck");
   const allResolved = flags.every((f) => f.status !== "open");
-  const color = allResolved ? FLAG_COLOR.resolved : isOpen ? FLAG_COLOR.active : isStruck ? FLAG_COLOR.struck : FLAG_COLOR.open;
+  const isTaggedNonEnglish = flags.some((f) => f.lang);
+  const color = allResolved
+    ? isTaggedNonEnglish
+      ? FLAG_COLOR.resolvedNonEnglish
+      : FLAG_COLOR.resolved
+    : isOpen
+      ? FLAG_COLOR.active
+      : isStruck
+        ? FLAG_COLOR.struck
+        : FLAG_COLOR.open;
   // A single flag's own options are unchanged from before grouping existed
   // (just its own alts). A merged group also offers each member's own
   // `text` as an option -- e.g. "Funnel Singing" (one member's reading)
@@ -740,7 +755,13 @@ export default function TranscriptionReview() {
                         width: (f.bbox.x1 - f.bbox.x0) * scaleX,
                         height: (f.bbox.y1 - f.bbox.y0) * scale,
                         border: `2px ${f.bbox_approx ? "dashed" : "solid"} var(--mantine-color-${
-                          f.status !== "open" ? FLAG_COLOR.resolved : activeFlagId === f.id ? FLAG_COLOR.active : FLAG_COLOR.open
+                          f.status !== "open"
+                            ? f.lang
+                              ? FLAG_COLOR.resolvedNonEnglish
+                              : FLAG_COLOR.resolved
+                            : activeFlagId === f.id
+                              ? FLAG_COLOR.active
+                              : FLAG_COLOR.open
                         }-6)`,
                         opacity: f.bbox_approx ? 0.6 : 1,
                         borderRadius: 2,

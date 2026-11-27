@@ -173,6 +173,47 @@ def test_cluster_rows_returns_empty_without_words():
     assert cluster_rows([]) == []
 
 
+def _densely_written_page_words():
+    # 10 rows of 20 words each, with enough within-row vertical jitter
+    # (realistic -- individual handwritten words on the same line don't
+    # share one exact y-center) that adjacent rows' spreads overlap once
+    # everything is flattened into one globally sorted-by-y-center
+    # sequence. Reproduces a real page: 29 real lines collapsed into just
+    # 2 detected rows this way, since word density alone (here 20
+    # words/row) fills in the vertical gaps almost continuously,
+    # regardless of which row a word is really on.
+    return [_word_at(f"l{i}w{j}", j * 50, i * 50 + (j % 20) * 2, h=40) for i in range(10) for j in range(20)]
+
+
+def test_cluster_rows_collapses_on_a_densely_written_page_without_expected_rows():
+    rows = cluster_rows(_densely_written_page_words())
+    assert len(rows) < 10
+
+
+def test_cluster_rows_recovers_real_rows_when_given_the_expected_count():
+    # Same densely-packed page as above -- but now told (from the
+    # transcript's own line count, ground truth independent of this
+    # function) how many rows to expect. Binary-searches for a tighter
+    # tolerance instead of trusting the word-height guess.
+    rows = cluster_rows(_densely_written_page_words(), expected_rows=10)
+    assert len(rows) == 10
+    assert [w.text for w in rows[0].words][:3] == ["l0w0", "l0w1", "l0w2"]
+    assert [w.text for w in rows[-1].words][:3] == ["l9w0", "l9w1", "l9w2"]
+
+
+def test_cluster_rows_ignores_expected_rows_when_already_met():
+    # A normal, not-densely-packed page already yields the right row
+    # count without any search -- expected_rows must not change anything
+    # in that ordinary case.
+    words = [
+        _word_at("world", 100, 10),
+        _word_at("second", 0, 200),
+        _word_at("hello", 0, 10),
+        _word_at("line", 100, 200),
+    ]
+    assert cluster_rows(words, expected_rows=2) == cluster_rows(words)
+
+
 def test_row_bbox_merges_a_rows_words():
     row = cluster_rows([_word_at("a", 0, 10), _word_at("b", 100, 10)])[0]
     assert row_bbox(row) == {"x0": 0, "y0": 10, "x1": 190, "y1": 90}

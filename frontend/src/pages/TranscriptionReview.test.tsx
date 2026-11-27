@@ -417,7 +417,12 @@ describe("TranscriptionReview", () => {
       expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: undefined, customText: undefined, lang: "pt" })
     );
     // Text unchanged -- this was never a spelling correction.
-    expect(screen.getByText("mole")).toBeInTheDocument();
+    const resolvedSpan = screen.getByText("mole");
+    expect(resolvedSpan).toBeInTheDocument();
+    // Distinct from an ordinary resolved (green) flag -- confirming a
+    // language tag is a different kind of "resolved" than confirming a
+    // spelling, and should read differently at a glance.
+    expect(resolvedSpan.style.backgroundColor).toBe("var(--mantine-color-grape-2)");
   });
 
   it("tags an arbitrary selected word as non-English, independent of any existing flag", async () => {

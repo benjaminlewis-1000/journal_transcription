@@ -202,7 +202,7 @@ def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple
     spans = accepted_run.spans
     counts, cumulative_before, total_words = _line_word_counts(raw_lines)
 
-    rows = cluster_rows(ocr_words) if ocr_words else []
+    rows = cluster_rows(ocr_words, expected_rows=len(raw_lines)) if ocr_words else []
     row_for_line_index = [map_line_to_row(i, len(raw_lines), len(rows)) for i in range(len(raw_lines))]
 
     # `ocr_words` in its raw, as-stored order is *not* reliably reading

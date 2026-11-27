@@ -111,7 +111,17 @@ def _height(w: OcrWordLike) -> float:
     return (max(ys) - min(ys)) if ys else 0.0
 
 
-def cluster_rows(ocr_words: list[OcrWordLike], tolerance_fraction: float = 0.4) -> list[Row]:
+def _chain_into_groups(items: list[OcrWordLike], tolerance: float) -> list[list[OcrWordLike]]:
+    groups: list[list[OcrWordLike]] = [[items[0]]]
+    for w in items[1:]:
+        if _y_center(w) - _y_center(groups[-1][-1]) <= tolerance:
+            groups[-1].append(w)
+        else:
+            groups.append([w])
+    return groups
+
+
+def cluster_rows(ocr_words: list[OcrWordLike], tolerance_fraction: float = 0.4, expected_rows: int | None = None) -> list[Row]:
     """Groups OCR words into physical rows by vertical proximity alone,
     sorted top-to-bottom (each row's words left-to-right) -- see the
     module docstring for why Vision's own per-word "line" grouping isn't
@@ -120,6 +130,25 @@ def cluster_rows(ocr_words: list[OcrWordLike], tolerance_fraction: float = 0.4) 
     `tolerance_fraction` of the page's own median word height of the
     previous word added to that row -- scales with this page's actual
     handwriting size/image resolution rather than a fixed pixel count.
+
+    That word-height-based tolerance collapses on a densely-written page,
+    confirmed on a real one: ~11 words per line across 29 lines packed
+    into a tall image means the words' y-centers, once flattened into one
+    sorted sequence across the *whole page*, almost never have a gap
+    bigger than one word's height -- word density alone fills in the
+    vertical space almost continuously, regardless of which real row a
+    word is on. That collapsed 29 real rows into 2 giant ones there, which
+    then rendered as a severely compacted line layout (every line's
+    position interpolated between just those 2 points) and most of the
+    page missing any flagged-word box at all. `expected_rows` (the
+    transcript's own line count -- ground truth independent of this
+    function) is the fix: if the word-height tolerance yields noticeably
+    fewer rows than that, the real per-page line pitch is a much better
+    signal than word height, so this binary-searches for the largest
+    tolerance that still yields at least `expected_rows` rows, rather than
+    trusting the word-height guess at all. A normal, not-as-densely-packed
+    page is unaffected -- the search only ever runs when the plain
+    word-height tolerance already undershoots.
     """
     if not ocr_words:
         return []
@@ -129,12 +158,16 @@ def cluster_rows(ocr_words: list[OcrWordLike], tolerance_fraction: float = 0.4) 
     median_height = heights[len(heights) // 2]
     tolerance = max(1.0, median_height * tolerance_fraction)
 
-    groups: list[list[OcrWordLike]] = [[items[0]]]
-    for w in items[1:]:
-        if _y_center(w) - _y_center(groups[-1][-1]) <= tolerance:
-            groups[-1].append(w)
-        else:
-            groups.append([w])
+    groups = _chain_into_groups(items, tolerance)
+    if expected_rows and expected_rows > 0 and len(groups) < expected_rows:
+        lo, hi = 0.0, tolerance
+        for _ in range(40):
+            mid = (lo + hi) / 2
+            if len(_chain_into_groups(items, mid)) >= expected_rows:
+                lo = mid
+            else:
+                hi = mid
+        groups = _chain_into_groups(items, lo)
 
     return [Row(words=sorted(g, key=lambda w: min(v["x"] for v in w.bbox.get("vertices", [{"x": 0}])))) for g in groups]
 
