@@ -94,6 +94,35 @@ def test_submit_cli_engine_writes_page_text_and_spans(db_session, tmp_path, monk
     assert spans[0].alts == ["Deer"]
 
 
+def test_submit_cli_engine_fires_even_below_the_batch_min_pages_threshold(db_session, tmp_path, monkeypatch):
+    """Confirmed live (2026-11-27): an admin with 16 ready+reviewed pages
+    and the default batch_min_pages=20 saw the CLI engine never fire at
+    all, even with a valid credential and transcription_enabled on --
+    the Batch-API-only "don't submit an inefficiently small job"
+    threshold was wrongly gating claude -p too, which submits one page
+    at a time regardless of how many are ready.
+    """
+    import cli
+
+    project, page = _make_project_with_ready_page(db_session, tmp_path)
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+    (tmp_path / "claude_creds.json").write_text("{}")
+    fake_settings = lambda user_id=None: Settings(  # noqa: E731
+        transcription_enabled=True, batch_min_pages=20, claude_credentials_file=str(tmp_path / "claude_creds.json")
+    )
+    monkeypatch.setattr("app.services.batch_submit.get_settings", fake_settings)
+    monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
+    monkeypatch.setattr(
+        "app.services.transcribe.CliEngine.transcribe_one",
+        lambda self, page_input, model=None: {"lines": [{"n": 1, "text": "x", "new_paragraph": True}], "uncertain": []},
+    )
+
+    cli.submit(project=project.id, notebook=None, engine="cli", model="claude-sonnet-5-5", force=False, scan=None, ignore_enabled_gate=False)
+
+    db_session.refresh(page)
+    assert page.status == "transcribed"  # not held, despite being the only ready page against a min of 20
+
+
 def test_submit_cli_engine_scan_scoping_limits_to_named_scans(db_session, tmp_path, monkeypatch):
     import cli
 

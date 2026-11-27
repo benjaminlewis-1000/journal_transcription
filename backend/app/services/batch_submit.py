@@ -115,6 +115,7 @@ def _gather_submittable_pages(
     notebook_id: str | None = None,
     scan_ids: list[str] | None = None,
     force: bool = False,
+    enforce_min_pages: bool = True,
 ) -> tuple[list[Page], dict | None, list[str]]:
     """The shared gate: every `ready` page whose scan a human has
     actually reviewed (never skipped, `force` included -- see the
@@ -127,6 +128,17 @@ def _gather_submittable_pages(
     `missing_scan_ids` (only meaningful when `scan_ids` was passed) is
     computed regardless of whether the gate held, same as it always was
     when this lived inline in the CLI command.
+
+    `enforce_min_pages=False` (submit_ready_pages_via_cli's own default
+    -- see that function) skips the threshold/24h-hold logic entirely,
+    always proceeding with whatever's ready. batch_min_pages exists to
+    avoid an inefficiently small *Batch API* job -- there's no such
+    concept for claude -p, which already submits one page at a time
+    synchronously regardless of how many are ready. Confirmed live
+    (2026-11-27): a fresh admin with 16 ready+reviewed pages and the
+    default batch_min_pages=20 saw the CLI engine never fire at all,
+    even with a valid credential and transcription_enabled on, because
+    this same hold was wrongly gating it too.
     """
     query = (
         db.query(Page)
@@ -144,7 +156,7 @@ def _gather_submittable_pages(
 
     oldest_age = datetime.utcnow() - pages[0].created_at
     aged_past_hold = oldest_age >= timedelta(hours=MAX_HOLD_HOURS)
-    below_threshold = len(pages) < settings.batch_min_pages
+    below_threshold = enforce_min_pages and len(pages) < settings.batch_min_pages
 
     if below_threshold and not force and not aged_past_hold:
         return [], {"pages": len(pages), "held": True, "min_pages": settings.batch_min_pages}, missing_scan_ids
@@ -215,9 +227,13 @@ def submit_ready_pages_via_cli(
     max_pages: int | None = None,
     check_enabled: bool = True,
 ) -> dict:
-    """claude -p twin of submit_ready_pages -- same gate, but processes
-    pages synchronously, one real `claude -p` call at a time, instead of
-    submitting an async Batch API job. `max_pages` bounds how many pages
+    """claude -p twin of submit_ready_pages -- same human_reviewed gate,
+    but *not* the same batch_min_pages/24h-hold threshold (see
+    _gather_submittable_pages's enforce_min_pages param) -- that exists
+    only to avoid an inefficiently small Batch API job, which doesn't
+    apply here. Processes pages synchronously, one real `claude -p`
+    call at a time, instead of submitting an async Batch API job.
+    `max_pages` bounds how many pages
     one call actually processes: the worker's auto-submit tick passes
     `CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK` so a large backlog can't blow
     through a Pro-plan usage window in one tick, or block the worker's
@@ -244,7 +260,7 @@ def submit_ready_pages_via_cli(
     model = model or settings.journal_default_model
 
     pages, held, missing_scan_ids = _gather_submittable_pages(
-        db, project, settings, notebook_id=notebook_id, scan_ids=scan_ids, force=force
+        db, project, settings, notebook_id=notebook_id, scan_ids=scan_ids, force=force, enforce_min_pages=False
     )
     if held is not None:
         return {"done": 0, "skipped": 0, "missing_scan_ids": missing_scan_ids, **held}

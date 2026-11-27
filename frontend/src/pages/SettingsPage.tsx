@@ -408,11 +408,16 @@ export default function SettingsPage() {
         />
         <NumberInput
           label="Minimum pages before a batch submits"
-          description="Below this, a submit is held rather than fired immediately (an inefficient tiny batch costs about the same overhead as a well-sized one) -- unless it's forced, or a page has been waiting more than 24 hours."
+          description={
+            settings.journal_default_engine === "cli"
+              ? "Doesn't apply to claude -p -- it submits one page at a time regardless of how many are ready, so there's no inefficiently-small-batch cost to avoid. Only takes effect if you switch the default engine back to Batch API."
+              : "Below this, a submit is held rather than fired immediately (an inefficient tiny batch costs about the same overhead as a well-sized one) -- unless it's forced, or a page has been waiting more than 24 hours."
+          }
           value={settings.batch_min_pages}
           onChange={(v) => typeof v === "number" && save({ batch_min_pages: v })}
           min={1}
           w={320}
+          disabled={settings.journal_default_engine === "cli"}
         />
         <Text size="xs" c="dimmed">
           Two safety guards apply only to the Batch API, since that's the engine that spends real API credit the instant a
