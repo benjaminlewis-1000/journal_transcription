@@ -16,6 +16,20 @@ file-naming scheme, bulk engine choice, split auto-approve threshold, etc.)
 live in the build outline doc this scaffold was generated from, not in this
 file — ask the user for it if you need that context.
 
+## Batch API spend is explicit-opt-in-only
+
+A Batch API call (real per-token Anthropic spend) must never be triggered
+automatically as a fallback or convenience on another engine's behalf —
+only when an admin has explicitly chosen it: `journal_default_engine ==
+"batch"` for the worker's auto-submit tick, or an explicit human-triggered
+submit (the web "Submit batch" button, `cli submit --engine batch`).
+Concretely: if the `claude -p` (cli) engine's credential is inactive, the
+worker pauses that project's auto-submit and waits for the credential to
+be fixed — it does not fall back to Batch even if an Anthropic key is
+configured. This was tried once (automatic Batch fallback when
+`cli_credential_error` was set) and explicitly reverted at the user's
+request — don't reintroduce it.
+
 ## Git
 
 Commit frequently rather than batching many unrelated changes into one

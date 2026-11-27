@@ -100,31 +100,21 @@ def run_batch_auto_submit(db) -> None:
                     # which retries it cheaply on its own schedule and
                     # will clear this the moment it's fixed) -- no point
                     # retrying it against real pages every 60s in the
-                    # meantime. Fall back to the Batch API instead so
-                    # ready pages don't just pile up untouched until an
-                    # admin notices and re-uploads the credential, if
-                    # that's actually configured for this admin.
-                    if not settings.anthropic_api_key:
-                        log.warning(
-                            "claude -p credential inactive for project %s and no Anthropic API key configured "
-                            "for a Batch fallback -- skipping until fixed: %s",
-                            project.name,
-                            settings.cli_credential_error,
-                        )
-                        continue
-                    if project.last_split_activity_at is not None:
-                        seconds_idle = (datetime.utcnow() - project.last_split_activity_at).total_seconds()
-                        if seconds_idle < BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_COOLDOWN_SECONDS:
-                            continue
-                    result = submit_ready_pages(db, project)
-                    if result["pages"] and not result.get("held"):
-                        log.warning(
-                            "claude -p credential inactive for project %s -- used the Batch API as a fallback "
-                            "this tick (%d pages, batches=%s)",
-                            project.name,
-                            result["pages"],
-                            result["batches"],
-                        )
+                    # meantime. Deliberately does NOT fall back to the
+                    # Batch API: that engine spends real per-token API
+                    # credit, and this project's standing rule is that a
+                    # Batch API call only ever happens when an admin has
+                    # explicitly chosen it (journal_default_engine=="batch",
+                    # or an explicit `cli submit --engine batch`/web
+                    # submit) -- never automatically on another engine's
+                    # behalf. Ready pages just wait for the credential to
+                    # be fixed.
+                    log.warning(
+                        "claude -p credential inactive for project %s -- auto-submit is paused until it's fixed "
+                        "(no automatic fallback to the Batch API): %s",
+                        project.name,
+                        settings.cli_credential_error,
+                    )
                     continue
                 # A slow, steady drip, not "process the whole backlog" --
                 # claude -p rides on the admin's own Pro/Max plan usage,

@@ -269,11 +269,13 @@ def test_auto_submit_records_cli_credential_error_on_a_real_cli_failure(db_sessi
     assert db_session.query(Page).filter_by(status="submitted").count() == 0
 
 
-def test_auto_submit_falls_back_to_batch_when_cli_credential_is_already_known_inactive(db_session, tmp_path, monkeypatch):
-    """Once cli_credential_error is already set (from a prior tick or
-    the heartbeat phase), this tick shouldn't retry cli against real
-    pages at all -- it should fall back straight to the Batch API so
-    the backlog keeps moving, as long as an Anthropic key is configured.
+def test_auto_submit_never_falls_back_to_batch_when_cli_credential_is_known_inactive(db_session, tmp_path, monkeypatch):
+    """Batch API spend is explicit-opt-in-only, in every case -- a dead
+    claude -p credential must never be a trigger for the worker to
+    start spending real per-token API credit on an admin's behalf, even
+    with an Anthropic key configured. Ready pages just wait for the
+    credential to be fixed; see run_cli_credential_heartbeat for how
+    that recovery is actually detected.
     """
     monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
     monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngineBadCredential)
@@ -283,26 +285,7 @@ def test_auto_submit_falls_back_to_batch_when_cli_credential_is_already_known_in
         batch_min_pages=1,
         journal_default_engine="cli",
         cli_credential_error="claude -p failed: Not logged in",
-        anthropic_api_key="sk-fallback",
-    )
-    _make_project_with_ready_pages(db_session, tmp_path, count=5)
-
-    worker.run_batch_auto_submit(db_session)
-
-    assert db_session.query(Page).filter_by(status="submitted").count() == 5
-    assert db_session.query(Batch).count() == 1
-
-
-def test_auto_submit_skips_entirely_when_cli_credential_inactive_and_no_batch_fallback_configured(db_session, tmp_path, monkeypatch):
-    monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
-    monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngineBadCredential)
-    _mock_settings(
-        monkeypatch,
-        transcription_enabled=True,
-        batch_min_pages=1,
-        journal_default_engine="cli",
-        cli_credential_error="claude -p failed: Not logged in",
-        anthropic_api_key="",
+        anthropic_api_key="sk-present-but-must-not-be-used-automatically",
     )
     _make_project_with_ready_pages(db_session, tmp_path, count=5)
 

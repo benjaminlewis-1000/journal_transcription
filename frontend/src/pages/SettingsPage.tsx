@@ -348,8 +348,9 @@ export default function SettingsPage() {
         )}
         {settings.cli_credential_error && (
           <Text size="sm" c="red">
-            Inactive as of the last check: {settings.cli_credential_error}. Auto-submit falls back to the Batch API
-            (if an Anthropic key is configured) until this is fixed by re-uploading the credential below.
+            Inactive as of the last check: {settings.cli_credential_error}. Auto-submit is paused for any project
+            using this engine until it's fixed by re-uploading the credential below -- it does not fall back to the
+            Batch API (that only ever runs when explicitly chosen).
           </Text>
         )}
         {settings.claude_credentials_present && (
