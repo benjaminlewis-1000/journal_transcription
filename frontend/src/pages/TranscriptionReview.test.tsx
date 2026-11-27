@@ -94,6 +94,26 @@ describe("TranscriptionReview", () => {
     );
   });
 
+  it("clicking a line to edit it places the cursor at the clicked point, not wherever focus defaults to", async () => {
+    // jsdom has neither of the precise caret-position DOM APIs real
+    // browsers use here, and its getBoundingClientRect always reports a
+    // zero-size rect -- clickedCharIndex's documented fallback for
+    // exactly that case is "treat it as the end of the line," which is
+    // also the specific case called out as most important to get right
+    // (a long line whose edit box used to end short of the real text).
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await user.click(await screen.findByText("second line"));
+
+    const input = (await screen.findByDisplayValue("second line")) as HTMLInputElement;
+    expect(input.selectionStart).toBe("second line".length);
+    expect(input.selectionEnd).toBe("second line".length);
+  });
+
   it("auto-saves an edited line when clicking a different line to edit it instead", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
