@@ -204,6 +204,7 @@ def submit_ready_pages_via_cli(
     done = 0
     skipped = 0
     usage_limit_hit = False
+    credential_error = None
     for page in pages:
         try:
             result = cli_engine.transcribe_one(
@@ -211,6 +212,19 @@ def submit_ready_pages_via_cli(
             )
         except UsageLimitError:
             usage_limit_hit = True
+            break
+        except RuntimeError as exc:
+            # Confirmed live: a stale/missing credential (claude -p's
+            # "Not logged in" response) used to propagate straight out of
+            # this loop and crash the whole call -- for the worker's
+            # auto-submit tick, an uncaught exception here meant it never
+            # even reached its own except block cleanly, retrying the
+            # exact same first page every tick, forever, while the other
+            # 15+ ready pages behind it never got a chance. Since this
+            # error means every subsequent page will fail the same way
+            # (same credential, same owner), stop here rather than
+            # looping through the rest one at a time.
+            credential_error = str(exc)
             break
         except (json.JSONDecodeError, KeyError):
             skipped += 1
@@ -240,6 +254,7 @@ def submit_ready_pages_via_cli(
         "done": done,
         "skipped": skipped,
         "usage_limit_hit": usage_limit_hit,
+        "credential_error": credential_error,
         "truncated": truncated,
         "missing_scan_ids": missing_scan_ids,
     }

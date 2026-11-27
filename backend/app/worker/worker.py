@@ -107,6 +107,17 @@ def run_batch_auto_submit(db) -> None:
                         result["skipped"],
                         result["usage_limit_hit"],
                     )
+                if result.get("credential_error"):
+                    # Logged once per tick, not raised -- a bad/expired
+                    # credential is an admin-fixable config problem, not a
+                    # worker crash, and every page behind it will fail the
+                    # same way until it's re-uploaded, so there's nothing
+                    # to gain by retrying sooner than the next tick.
+                    log.warning(
+                        "claude -p credential error for project %s, pausing this project's cli auto-submit until fixed: %s",
+                        project.name,
+                        result["credential_error"],
+                    )
             else:
                 result = submit_ready_pages(db, project)
                 if result["pages"] and not result.get("held"):

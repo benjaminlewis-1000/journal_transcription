@@ -160,6 +160,8 @@ def submit(
                     suffix = f", {result['skipped']} skipped (malformed response -- retry later)" if result["skipped"] else ""
                     if result["usage_limit_hit"]:
                         typer.echo(f"Transcribed {result['done']}/{result['pages']} pages via claude -p{suffix} -- hit Pro usage limit, resume later with the same command")
+                    elif result.get("credential_error"):
+                        typer.echo(f"Transcribed {result['done']}/{result['pages']} pages via claude -p{suffix} -- then: {result['credential_error']}")
                     else:
                         typer.echo(f"Transcribed {result['done']}/{result['pages']} pages via claude -p{suffix}")
                 return

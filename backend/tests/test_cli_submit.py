@@ -230,6 +230,56 @@ def test_submit_cli_engine_skips_a_page_with_unparseable_response_and_continues(
     assert page2.status == "transcribed"  # still processed despite page1's failure
 
 
+def test_submit_cli_engine_stops_cleanly_on_credential_error_instead_of_crashing(db_session, tmp_path, monkeypatch, capsys):
+    """Confirmed live (2026-11-27): a stale/missing claude -p credential
+    makes `transcribe_one` raise a plain RuntimeError ("Not logged in"),
+    which isn't UsageLimitError or a JSON/KeyError -- it used to escape
+    this loop entirely and crash the whole submit call (and, in the
+    worker's auto-submit tick, the same page every 60s forever, with the
+    rest of the backlog never getting a turn). It should instead stop
+    cleanly, same shape as a usage-limit hit, leaving every untried page
+    `ready` for the next attempt.
+    """
+    import cli
+
+    project, page1 = _make_project_with_ready_page(db_session, tmp_path)
+    notebook_id = page1.notebook_id
+    img_path2 = tmp_path / "p1.jpg"
+    img_path2.write_bytes(b"fake-jpeg-bytes-2")
+    scan2 = Scan(notebook_id=notebook_id, filename="p1.jpg", source_ref=str(img_path2), file_hash="h1", human_reviewed=True)
+    db_session.add(scan2)
+    db_session.flush()
+    page2 = Page(scan_id=scan2.id, notebook_id=notebook_id, seq=1, side="single", image_path=str(img_path2), status="ready")
+    db_session.add(page2)
+    db_session.commit()
+
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+    (tmp_path / "claude_creds.json").write_text("{}")
+    fake_settings = lambda user_id=None: Settings(transcription_enabled=True, batch_min_pages=1, claude_credentials_file=str(tmp_path / "claude_creds.json"))  # noqa: E731
+    monkeypatch.setattr("app.services.batch_submit.get_settings", fake_settings)
+    monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
+    monkeypatch.setattr(
+        "app.services.transcribe.CliEngine.transcribe_one",
+        lambda self, page_input, model=None: (_ for _ in ()).throw(RuntimeError("claude -p failed: Not logged in · Please run /login")),
+    )
+
+    cli.submit(
+        project=project.id,
+        notebook=None,
+        engine="cli",
+        model="claude-sonnet-5-5",
+        force=False,
+        scan=None,
+        ignore_enabled_gate=False,
+    )
+
+    db_session.refresh(page1)
+    db_session.refresh(page2)
+    assert page1.status == "ready"
+    assert page2.status == "ready"
+    assert "Not logged in" in capsys.readouterr().out
+
+
 def test_submit_scan_option_rejected_for_batch_engine(db_session, tmp_path, monkeypatch):
     import cli
 
