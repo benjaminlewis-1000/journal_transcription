@@ -312,6 +312,7 @@ def build_review_detail(db: Session, page: Page) -> dict:
             "reason": s.reason,
             "status": s.review_status,
             "kind": s.kind,
+            "lang": s.lang,
             "bbox": s.bbox,
             "bbox_approx": bool(s.bbox_approx),
         }

@@ -1,4 +1,4 @@
-import { Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Stack, Text, TextInput, Title } from "@mantine/core";
+import { Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Select, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, ReviewFlag, ReviewLine, ReviewPage } from "../api/client";
@@ -215,8 +215,128 @@ function medianGap(values: number[]): number | null {
   return diffs.length % 2 ? diffs[mid] : (diffs[mid - 1] + diffs[mid]) / 2;
 }
 
+// ISO 639-1, labeled by English name so tagging a word never requires
+// knowing a language code -- type "Portug..." and pick it from the list.
+// Not the full ISO 639-1 standard (184 codes), but a broad practical set;
+// extend it if a real journal needs a language that's missing.
+const LANGUAGES: { value: string; label: string }[] = [
+  { value: "en", label: "English" },
+  { value: "pt", label: "Portuguese" },
+  { value: "es", label: "Spanish" },
+  { value: "fr", label: "French" },
+  { value: "de", label: "German" },
+  { value: "it", label: "Italian" },
+  { value: "nl", label: "Dutch" },
+  { value: "ru", label: "Russian" },
+  { value: "zh", label: "Chinese" },
+  { value: "ja", label: "Japanese" },
+  { value: "ko", label: "Korean" },
+  { value: "ar", label: "Arabic" },
+  { value: "hi", label: "Hindi" },
+  { value: "bn", label: "Bengali" },
+  { value: "pa", label: "Punjabi" },
+  { value: "ur", label: "Urdu" },
+  { value: "fa", label: "Persian" },
+  { value: "tr", label: "Turkish" },
+  { value: "pl", label: "Polish" },
+  { value: "uk", label: "Ukrainian" },
+  { value: "ro", label: "Romanian" },
+  { value: "el", label: "Greek" },
+  { value: "he", label: "Hebrew" },
+  { value: "sv", label: "Swedish" },
+  { value: "no", label: "Norwegian" },
+  { value: "da", label: "Danish" },
+  { value: "fi", label: "Finnish" },
+  { value: "hu", label: "Hungarian" },
+  { value: "cs", label: "Czech" },
+  { value: "sk", label: "Slovak" },
+  { value: "bg", label: "Bulgarian" },
+  { value: "hr", label: "Croatian" },
+  { value: "sr", label: "Serbian" },
+  { value: "sl", label: "Slovenian" },
+  { value: "et", label: "Estonian" },
+  { value: "lv", label: "Latvian" },
+  { value: "lt", label: "Lithuanian" },
+  { value: "is", label: "Icelandic" },
+  { value: "ga", label: "Irish" },
+  { value: "cy", label: "Welsh" },
+  { value: "eu", label: "Basque" },
+  { value: "ca", label: "Catalan" },
+  { value: "gl", label: "Galician" },
+  { value: "sw", label: "Swahili" },
+  { value: "am", label: "Amharic" },
+  { value: "yo", label: "Yoruba" },
+  { value: "ig", label: "Igbo" },
+  { value: "ha", label: "Hausa" },
+  { value: "zu", label: "Zulu" },
+  { value: "xh", label: "Xhosa" },
+  { value: "af", label: "Afrikaans" },
+  { value: "th", label: "Thai" },
+  { value: "vi", label: "Vietnamese" },
+  { value: "id", label: "Indonesian" },
+  { value: "ms", label: "Malay" },
+  { value: "tl", label: "Tagalog" },
+  { value: "km", label: "Khmer" },
+  { value: "lo", label: "Lao" },
+  { value: "my", label: "Burmese" },
+  { value: "ne", label: "Nepali" },
+  { value: "si", label: "Sinhala" },
+  { value: "ta", label: "Tamil" },
+  { value: "te", label: "Telugu" },
+  { value: "ml", label: "Malayalam" },
+  { value: "kn", label: "Kannada" },
+  { value: "mr", label: "Marathi" },
+  { value: "gu", label: "Gujarati" },
+  { value: "ka", label: "Georgian" },
+  { value: "hy", label: "Armenian" },
+  { value: "az", label: "Azerbaijani" },
+  { value: "kk", label: "Kazakh" },
+  { value: "uz", label: "Uzbek" },
+  { value: "mn", label: "Mongolian" },
+  { value: "bo", label: "Tibetan" },
+  { value: "ps", label: "Pashto" },
+  { value: "so", label: "Somali" },
+];
+
+function languageName(code: string | null | undefined): string | null {
+  return LANGUAGES.find((l) => l.value === code)?.label ?? code ?? null;
+}
+
+/** Searchable, filter-as-you-type language picker -- selecting an option
+ * both confirms it and fires `onSelect` right away (no separate confirm
+ * button): there's nothing to double-check about which language was
+ * picked once it's named rather than typed as a bare code.
+ */
+function LanguageSelect({
+  value,
+  onSelect,
+  placeholder = "Search language...",
+}: {
+  value?: string | null;
+  onSelect: (code: string) => void;
+  placeholder?: string;
+}) {
+  return (
+    <Select
+      size="xs"
+      placeholder={placeholder}
+      data={LANGUAGES}
+      searchable
+      nothingFoundMessage="No matching language"
+      value={value ?? null}
+      onChange={(code) => {
+        if (code) onSelect(code);
+      }}
+      w={170}
+    />
+  );
+}
+
 function flagKindLabel(kind: string): string {
-  return kind === "struck" ? "Struck through: " : kind === "awkward" ? "Reads awkwardly: " : "Uncertain: ";
+  if (kind === "struck") return "Struck through: ";
+  if (kind === "awkward") return "Reads awkwardly: ";
+  if (kind === "non_english") return "Non-English: ";
+  return "Uncertain: ";
 }
 
 function FlagPopover({
@@ -238,7 +358,7 @@ function FlagPopover({
   label?: React.ReactNode;
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
-  onResolve: (replacement: string | null) => void; // null = accept as-is
+  onResolve: (replacement: string | null, lang?: string) => void; // null replacement = accept as-is; lang is independent of it
   // Matches the ambient line text's own (dynamically-shrunk) size --
   // without this, this span renders at Mantine Text's default size
   // instead, which is taller than a shrunk line's text and inflates just
@@ -249,6 +369,9 @@ function FlagPopover({
   fontSizePx: number;
 }) {
   const [customText, setCustomText] = useState(flags[0].text);
+  // Prefills from whichever member already has a language tagged -- a
+  // model-detected "non_english" flag, or any flag a human tagged earlier.
+  const [langValue, setLangValue] = useState<string | null>(flags.find((f) => f.lang)?.lang ?? null);
   const isStruck = flags.every((f) => f.kind === "struck");
   const allResolved = flags.every((f) => f.status !== "open");
   const color = allResolved ? FLAG_COLOR.resolved : isOpen ? FLAG_COLOR.active : isStruck ? FLAG_COLOR.struck : FLAG_COLOR.open;
@@ -290,7 +413,7 @@ function FlagPopover({
           {flags.map((f) => (
             <Text key={f.id} size="xs" c="dimmed">
               {flagKindLabel(f.kind)}
-              {f.reason}
+              {f.kind === "non_english" && f.lang ? languageName(f.lang) : f.reason}
             </Text>
           ))}
           {isStruck ? (
@@ -320,6 +443,23 @@ function FlagPopover({
                   Use this
                 </Button>
               </Group>
+              {/* Confirming the spelling is fine and noting it's actually a
+                  different language are independent -- this doesn't touch
+                  the text at all, just tags it (and marks the flag
+                  resolved, same as "Accept as-is") the instant a language
+                  is picked. */}
+              <Group gap="xs" align="center">
+                <Text size="xs" c="dimmed">
+                  Non-English?
+                </Text>
+                <LanguageSelect
+                  value={langValue}
+                  onSelect={(code) => {
+                    setLangValue(code);
+                    onResolve(null, code);
+                  }}
+                />
+              </Group>
             </>
           )}
         </Stack>
@@ -339,6 +479,11 @@ export default function TranscriptionReview() {
   const [imgNaturalSize, setImgNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [imgRenderedSize, setImgRenderedSize] = useState<{ w: number; h: number } | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  // Standalone non-English tagging: select a substring in the line being
+  // edited, then the 🌐 button reads it straight off the input element
+  // (selectionStart/End), independent of whatever flags already exist.
+  const editingInputRef = useRef<HTMLInputElement | null>(null);
+  const [langTagPrompt, setLangTagPrompt] = useState<{ lineN: number; text: string } | null>(null);
   useActivityHeartbeat(projectId ?? null);
 
   // Kept current every render so the unmount effect below (whose own
@@ -439,7 +584,7 @@ export default function TranscriptionReview() {
     setLines((prev) => prev.map((l) => (l.n === n ? { ...l, text } : l)));
   };
 
-  const resolveFlagGroup = (group: ReviewFlag[], replacement: string | null) => {
+  const resolveFlagGroup = (group: ReviewFlag[], replacement: string | null, lang?: string) => {
     if (!projectId || !current) return;
     const candidates = Array.from(new Set(group.flatMap((f) => [f.text, ...f.alts])));
     // One resolve call per underlying flag (each is its own Span server-
@@ -447,13 +592,16 @@ export default function TranscriptionReview() {
     // replacement and a single text splice -- that's what actually fixes
     // the "second flag on the same word is stranded" problem: both spans
     // get marked resolved by the same human decision, instead of only
-    // the one the human happened to click.
+    // the one the human happened to click. `lang` (tagging the word as
+    // non-English) is independent of `replacement` -- it rides along on
+    // every member's resolve call either way.
     Promise.all(
       group.map((f) => {
         const isCustom = replacement !== null && !f.alts.includes(replacement);
         return api.resolveFlag(projectId, current.page_id, f.id, {
           acceptAlt: replacement !== null && !isCustom ? f.alts.indexOf(replacement) : undefined,
           customText: isCustom ? replacement : undefined,
+          lang,
         });
       })
     ).then(() => {
@@ -479,7 +627,9 @@ export default function TranscriptionReview() {
         );
       }
       const groupIds = new Set(group.map((f) => f.id));
-      setFlags((prev) => prev.map((f) => (groupIds.has(f.id) ? { ...f, status: "edited", text: replacement ?? f.text } : f)));
+      setFlags((prev) =>
+        prev.map((f) => (groupIds.has(f.id) ? { ...f, status: "edited", text: replacement ?? f.text, lang: lang ?? f.lang } : f))
+      );
       setActiveFlagId(null);
     });
   };
@@ -649,7 +799,7 @@ export default function TranscriptionReview() {
                           label={seg.text}
                           isOpen={activeFlagId === groupKey(seg.group)}
                           onOpenChange={(open) => setActiveFlagId(open ? groupKey(seg.group!) : null)}
-                          onResolve={(replacement) => resolveFlagGroup(seg.group!, replacement)}
+                          onResolve={(replacement, lang) => resolveFlagGroup(seg.group!, replacement, lang)}
                           fontSizePx={fontSizePx}
                         />
                       ) : (
@@ -667,7 +817,7 @@ export default function TranscriptionReview() {
                         }
                         isOpen={activeFlagId === groupKey(group)}
                         onOpenChange={(open) => setActiveFlagId(open ? groupKey(group) : null)}
-                        onResolve={(replacement) => resolveFlagGroup(group, replacement)}
+                        onResolve={(replacement, lang) => resolveFlagGroup(group, replacement, lang)}
                         fontSizePx={fontSizePx}
                       />
                     ))}
@@ -698,21 +848,81 @@ export default function TranscriptionReview() {
                   }}
                 >
                   {isEditing ? (
-                    <TextInput
-                      autoFocus
-                      value={line.text}
-                      onChange={(e) => setLineText(line.n, e.currentTarget.value)}
-                      onBlur={() => {
-                        setEditingLineN(null);
-                        if (projectId && current) autosaveLines(projectId, current.page_id, lines);
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key !== "Enter") return;
-                        setEditingLineN(null);
-                        if (projectId && current) autosaveLines(projectId, current.page_id, lines);
-                      }}
-                      styles={{ input: { fontFamily: "monospace", fontSize: fontSizePx, minHeight: "unset", height: "auto", whiteSpace: "nowrap" } }}
-                    />
+                    <Group gap={4} wrap="nowrap" align="flex-start">
+                      <TextInput
+                        autoFocus
+                        ref={editingInputRef}
+                        value={line.text}
+                        onChange={(e) => setLineText(line.n, e.currentTarget.value)}
+                        onBlur={() => {
+                          // Mid-tag-flow for this line (the language
+                          // dropdown is open) -- don't exit edit mode out
+                          // from under it just because focus moved from
+                          // this input to that dropdown. onSelect exits
+                          // edit mode itself once tagging actually
+                          // completes.
+                          if (langTagPrompt?.lineN === line.n) return;
+                          setEditingLineN(null);
+                          if (projectId && current) autosaveLines(projectId, current.page_id, lines);
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key !== "Enter") return;
+                          setEditingLineN(null);
+                          if (projectId && current) autosaveLines(projectId, current.page_id, lines);
+                        }}
+                        styles={{ input: { fontFamily: "monospace", fontSize: fontSizePx, minHeight: "unset", height: "auto", whiteSpace: "nowrap" } }}
+                      />
+                      {/* Select a word/phrase in the box above, then this --
+                          tags arbitrary text as non-English independent of
+                          whatever flags (if any) already exist on this line.
+                          onMouseDown prevents the default focus change a
+                          button click would otherwise cause, so the input
+                          never blurs and its selection survives long enough
+                          for the click handler to read it. No separate
+                          Popover wrapping the picker below -- Select already
+                          floats its own dropdown, and nesting it inside
+                          another floating-UI component (Popover) made the
+                          two components' independent "click outside closes
+                          me" detection race each other: picking an option
+                          rendered the Select's own portal looked like an
+                          *outside* click to the wrapping Popover, which
+                          closed (and reset the pending-tag state) a tick
+                          before the Select's own onChange ran. */}
+                      <Button
+                        size="xs"
+                        variant="subtle"
+                        title="Tag selected text as non-English"
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          const input = editingInputRef.current;
+                          if (!input) return;
+                          const start = input.selectionStart ?? 0;
+                          const end = input.selectionEnd ?? 0;
+                          if (start === end) return;
+                          setLangTagPrompt({ lineN: line.n, text: line.text.slice(start, end) });
+                        }}
+                      >
+                        🌐
+                      </Button>
+                      {langTagPrompt?.lineN === line.n && (
+                        <Group gap="xs" wrap="nowrap" align="center">
+                          <Text size="xs" c="dimmed">
+                            Tag "{langTagPrompt.text}" as:
+                          </Text>
+                          <LanguageSelect
+                            value={null}
+                            onSelect={(code) => {
+                              if (!projectId || !current) return;
+                              api.createNonEnglishFlag(projectId, current.page_id, line.n, langTagPrompt.text, code).then((flag) => {
+                                setFlags((prev) => [...prev, flag]);
+                                setLangTagPrompt(null);
+                                setEditingLineN(null);
+                              });
+                            }}
+                          />
+                        </Group>
+                      )}
+                    </Group>
                   ) : (
                     <Text
                       style={{

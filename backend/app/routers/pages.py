@@ -5,8 +5,8 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, require_project_role
 from app.db import get_db
 from app.models import Page, PageText, Run, Span
-from app.schemas import FlagResolve, PageLinesUpdate
-from app.services.pages_review import assemble_paragraph_text, build_review_detail
+from app.schemas import FlagResolve, NonEnglishFlagCreate, PageLinesUpdate
+from app.services.pages_review import assemble_paragraph_text, build_review_detail, ensure_review_cache
 
 router = APIRouter(prefix="/projects/{project_id}/pages", tags=["pages"])
 
@@ -128,8 +128,57 @@ def resolve_flag(project_id: str, page_id: str, span_id: str, body: FlagResolve,
         span.review_status = "edited"
     else:
         span.review_status = "accepted"
+    if body.lang is not None:
+        span.lang = body.lang
     db.commit()
     return {"ok": True}
+
+
+@router.post("/{page_id}/flags/non-english")
+def create_non_english_flag(project_id: str, page_id: str, body: NonEnglishFlagCreate, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    """A human tagging a word/phrase the model's own `non_english`
+    detection didn't catch at all (confirmed on a real page: a Portuguese
+    word that also happens to be a valid English word, read as English
+    out of context) -- independent of any existing flag on that text, so
+    this works on a word that was never flagged for anything else.
+    """
+    page = _get_page_in_project(db, project_id, page_id)
+    accepted_run = next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
+    if accepted_run is None:
+        raise HTTPException(status_code=400, detail="page has no accepted transcription yet")
+
+    span = Span(
+        run_id=accepted_run.id,
+        line=body.line,
+        text=body.text,
+        reason=f"marked non-English ({body.lang})",
+        kind="non_english",
+        lang=body.lang,
+        source="human",
+        review_status="accepted",
+    )
+    db.add(span)
+    db.flush()
+    # Forces ensure_review_cache to actually recompute (it otherwise
+    # no-ops whenever the OCR run id already matches) so this new span's
+    # bbox gets located immediately, not just on some future unrelated
+    # cache invalidation.
+    accepted_run.cached_ocr_run_id = None
+    db.commit()
+    ensure_review_cache(db, page)
+    db.refresh(span)
+    return {
+        "id": span.id,
+        "line": span.line,
+        "text": span.text,
+        "alts": span.alts,
+        "reason": span.reason,
+        "status": span.review_status,
+        "kind": span.kind,
+        "lang": span.lang,
+        "bbox": span.bbox,
+        "bbox_approx": bool(span.bbox_approx),
+    }
 
 
 @router.post("/bulk-approve")

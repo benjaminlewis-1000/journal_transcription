@@ -81,7 +81,8 @@ export interface ReviewFlag {
   alts: string[];
   reason: string;
   status: string; // open|accepted|edited
-  kind: string; // uncertain|awkward|struck
+  kind: string; // uncertain|awkward|struck|non_english
+  lang: string | null; // ISO 639-1, set on a non_english flag or any flag a human tagged with a language
   bbox: { x0: number; y0: number; x1: number; y1: number } | null;
   bbox_approx: boolean; // true when bbox is a word-count position estimate, not a confirmed OCR text match
 }
@@ -164,10 +165,29 @@ export const api = {
     lines: { n: number; text: string; new_paragraph: boolean }[],
     markReviewed: boolean = true
   ) => request(`/projects/${projectId}/pages/${pageId}/text`, { method: "PUT", body: JSON.stringify({ lines, mark_reviewed: markReviewed }) }),
-  resolveFlag: (projectId: string, pageId: string, spanId: string, resolution: { acceptAlt?: number; customText?: string } = {}) =>
+  resolveFlag: (
+    projectId: string,
+    pageId: string,
+    spanId: string,
+    resolution: { acceptAlt?: number; customText?: string; lang?: string } = {}
+  ) =>
     request(`/projects/${projectId}/pages/${pageId}/flags/${spanId}/resolve`, {
       method: "POST",
-      body: JSON.stringify({ accept_alt: resolution.acceptAlt ?? null, custom_text: resolution.customText ?? null }),
+      body: JSON.stringify({
+        accept_alt: resolution.acceptAlt ?? null,
+        custom_text: resolution.customText ?? null,
+        lang: resolution.lang ?? null,
+      }),
+    }),
+  // Tags a word/phrase as intentionally non-English independent of any
+  // existing flag -- works on a word the model never flagged for
+  // anything at all (its own non_english detection missing a real case,
+  // confirmed on a real page: a Portuguese word that also happens to be
+  // a valid English word, read as English out of context).
+  createNonEnglishFlag: (projectId: string, pageId: string, line: number, text: string, lang: string) =>
+    request<ReviewFlag>(`/projects/${projectId}/pages/${pageId}/flags/non-english`, {
+      method: "POST",
+      body: JSON.stringify({ line, text, lang }),
     }),
   bulkApprove: (projectId: string, pageIds: string[]) =>
     request(`/projects/${projectId}/pages/bulk-approve`, { method: "POST", body: JSON.stringify(pageIds) }),

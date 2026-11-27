@@ -23,6 +23,6 @@ def attach_transcription(db: Session, page: Page, run: Run, page_json: dict) -> 
     db.add(page_text)
 
     for flag in collect_flags(page_json):
-        db.add(Span(run_id=run.id, line=flag.line, text=flag.text, alts=flag.alts, reason=flag.reason, source=flag.source, kind=flag.kind))
+        db.add(Span(run_id=run.id, line=flag.line, text=flag.text, alts=flag.alts, reason=flag.reason, source=flag.source, kind=flag.kind, lang=flag.lang))
 
     page.status = "transcribed"

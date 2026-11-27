@@ -98,6 +98,19 @@ def test_flags_from_model_output_falls_back_to_the_description_when_no_placehold
     assert flags[0].text == "some struck phrase"
 
 
+def test_flags_from_model_output_reads_non_english_list():
+    # TRANSCRIPTION_PROMPT has always asked for this and the model
+    # populates it, but nothing downstream ever read it -- same
+    # previously-discarded-signal pattern as strikethrough was.
+    page_json = {"non_english": [{"line": 20, "text": "Paulo César", "lang": "pt"}]}
+    flags = flags_from_model_output(page_json)
+    assert len(flags) == 1
+    assert flags[0].line == 20
+    assert flags[0].text == "Paulo César"
+    assert flags[0].kind == "non_english"
+    assert flags[0].lang == "pt"
+
+
 def test_flags_from_disagreement_catches_differing_lines():
     lines_a = [{"n": 1, "text": "called Danni"}, {"n": 2, "text": "unchanged line"}]
     lines_b = [{"n": 1, "text": "called Dani"}, {"n": 2, "text": "unchanged line"}]

@@ -273,8 +273,13 @@ class Span(Base):
     bbox: Mapped[dict | None] = mapped_column(JSON, nullable=True)  # word box from Vision OCR, fuzzy-matched (see app/services/ocr_align.py)
     bbox_approx: Mapped[bool | None] = mapped_column(Boolean, nullable=True)  # True if bbox is a word-count estimate, not a confirmed text match
     source: Mapped[str] = mapped_column(String, default="claude")  # claude|vision|disagreement
-    kind: Mapped[str] = mapped_column(String, default="uncertain")  # uncertain|awkward|struck -- see TRANSCRIPTION_PROMPT
+    kind: Mapped[str] = mapped_column(String, default="uncertain")  # uncertain|awkward|struck|non_english -- see TRANSCRIPTION_PROMPT
     review_status: Mapped[str] = mapped_column(String, default="open")  # open|accepted|edited
+    # ISO 639-1 code, set on a "non_english" span (model-detected, from
+    # TRANSCRIPTION_PROMPT's "non_english" list) or on any span a human
+    # has tagged as intentionally non-English via the review screen --
+    # never implies a text change by itself.
+    lang: Mapped[str | None] = mapped_column(String, nullable=True)
 
     run: Mapped["Run"] = relationship(back_populates="spans")
 

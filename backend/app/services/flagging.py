@@ -40,7 +40,8 @@ class FlaggedSpan:
     reason: str
     alts: list[str] = field(default_factory=list)
     source: str = "claude"
-    kind: str = "uncertain"  # uncertain|awkward|struck -- see TRANSCRIPTION_PROMPT
+    kind: str = "uncertain"  # uncertain|awkward|struck|non_english -- see TRANSCRIPTION_PROMPT
+    lang: str | None = None  # ISO 639-1, only set (and only meaningful) for kind="non_english"
 
 
 def flags_from_model_output(page_json: dict) -> list[FlaggedSpan]:
@@ -57,6 +58,16 @@ def flags_from_model_output(page_json: dict) -> list[FlaggedSpan]:
     the review UI. No `alts` (there's no "alternative reading" for text
     that's just supposed to go away) -- see the review UI's "Remove" quick
     action for how a human actually resolves one of these.
+
+    "non_english" (the model's own guess that a word/phrase is in a
+    different language than the rest of the page) was the same story as
+    strikethrough -- TRANSCRIPTION_PROMPT has always asked for it and the
+    model populates it, but nothing downstream ever read it. Surfaced
+    here mainly so a human can *confirm or correct* the model's own
+    guess (it's confirmed missing real cases, e.g. a Portuguese word
+    that happens to also be a valid English word read out of context) --
+    see the review UI's language field for both confirming one of these
+    and for a human tagging a word the model didn't catch at all.
     """
     flags = [
         FlaggedSpan(line=u["line"], text=u["text"], reason=u.get("reason", "model uncertain"), alts=u.get("alts", []))
@@ -67,6 +78,16 @@ def flags_from_model_output(page_json: dict) -> list[FlaggedSpan]:
         for a in page_json.get("awkward", [])
     ]
     flags += _struck_flags(page_json)
+    flags += [
+        FlaggedSpan(
+            line=n["line"],
+            text=n["text"],
+            reason=f"detected as non-English ({n.get('lang', '?')})",
+            kind="non_english",
+            lang=n.get("lang"),
+        )
+        for n in page_json.get("non_english", [])
+    ]
     return flags
 
 

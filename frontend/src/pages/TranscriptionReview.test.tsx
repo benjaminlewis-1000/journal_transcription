@@ -20,7 +20,7 @@ const PAGE: ReviewPage = {
     { n: 1, text: "Hello wrld", new_paragraph: true, y: null },
     { n: 2, text: "second line", new_paragraph: false, y: null },
   ],
-  flags: [{ id: "f1", line: 1, text: "wrld", alts: ["world"], reason: "unclear", status: "open", kind: "uncertain", bbox: null, bbox_approx: false }],
+  flags: [{ id: "f1", line: 1, text: "wrld", alts: ["world"], reason: "unclear", status: "open", kind: "uncertain", lang: null, bbox: null, bbox_approx: false }],
 };
 
 function renderReview() {
@@ -200,9 +200,9 @@ describe("TranscriptionReview", () => {
       ...PAGE,
       lines: [{ n: 1, text: "the Estrela. Syphus and I got ice cream", new_paragraph: true, y: null }],
       flags: [
-        { id: "f1", line: 1, text: "the Estrela", alts: [], reason: "unclear", status: "open", kind: "uncertain", bbox: null, bbox_approx: false },
-        { id: "f2", line: 1, text: "Syphus", alts: [], reason: "unclear", status: "open", kind: "uncertain", bbox: null, bbox_approx: false },
-        { id: "f3", line: 1, text: "Elisabete", alts: ["Elizabete"], reason: "unclear", status: "open", kind: "uncertain", bbox: null, bbox_approx: false },
+        { id: "f1", line: 1, text: "the Estrela", alts: [], reason: "unclear", status: "open", kind: "uncertain", lang: null, bbox: null, bbox_approx: false },
+        { id: "f2", line: 1, text: "Syphus", alts: [], reason: "unclear", status: "open", kind: "uncertain", lang: null, bbox: null, bbox_approx: false },
+        { id: "f3", line: 1, text: "Elisabete", alts: ["Elizabete"], reason: "unclear", status: "open", kind: "uncertain", lang: null, bbox: null, bbox_approx: false },
       ],
     };
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 3, model: "claude-sonnet-5-5" }]);
@@ -229,7 +229,7 @@ describe("TranscriptionReview", () => {
       ...PAGE,
       lines: [{ n: 1, text: "LD! It was still difficult to get up.", new_paragraph: true, y: null }],
       flags: [
-        { id: "f1", line: 1, text: "L.D!", alts: ["LD!", "L.D!"], reason: "unclear", status: "open", kind: "uncertain", bbox: null, bbox_approx: false },
+        { id: "f1", line: 1, text: "L.D!", alts: ["LD!", "L.D!"], reason: "unclear", status: "open", kind: "uncertain", lang: null, bbox: null, bbox_approx: false },
       ],
     };
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
@@ -277,8 +277,8 @@ describe("TranscriptionReview", () => {
       ...PAGE,
       lines: [{ n: 1, text: "met a guy at Tunnel Singing who came back", new_paragraph: true, y: null }],
       flags: [
-        { id: "f1", line: 1, text: "Tunnel Singing", alts: ["Funnel Singing", "Fennel Singing"], reason: "unclear spelling", status: "edited", kind: "uncertain", bbox: sharedBbox, bbox_approx: false },
-        { id: "f2", line: 1, text: "Funnel Singing", alts: ["Fennel Singing", "Funnel Sing-ing"], reason: "odd phrase for this context", status: "open", kind: "awkward", bbox: sharedBbox, bbox_approx: false },
+        { id: "f1", line: 1, text: "Tunnel Singing", alts: ["Funnel Singing", "Fennel Singing"], reason: "unclear spelling", status: "edited", kind: "uncertain", lang: null, bbox: sharedBbox, bbox_approx: false },
+        { id: "f2", line: 1, text: "Funnel Singing", alts: ["Fennel Singing", "Funnel Sing-ing"], reason: "odd phrase for this context", status: "open", kind: "awkward", lang: null, bbox: sharedBbox, bbox_approx: false },
       ],
     };
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
@@ -326,7 +326,7 @@ describe("TranscriptionReview", () => {
       ...PAGE,
       lines: [{ n: 1, text: "After the baptism, we had a party. Elizabete had", new_paragraph: true, y: null }],
       flags: [
-        { id: "f1", line: 1, text: "Elisabete", alts: ["Elisabete", "Elizabeth"], reason: "unclear", status: "open", kind: "uncertain", bbox: null, bbox_approx: false },
+        { id: "f1", line: 1, text: "Elisabete", alts: ["Elisabete", "Elizabeth"], reason: "unclear", status: "open", kind: "uncertain", lang: null, bbox: null, bbox_approx: false },
       ],
     };
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
@@ -362,7 +362,7 @@ describe("TranscriptionReview", () => {
       ...PAGE,
       lines: [{ n: 1, text: "went to the old store yesterday", new_paragraph: true, y: null }],
       flags: [
-        { id: "f1", line: 1, text: "old", alts: [], reason: "struck through in the handwriting", status: "open", kind: "struck", bbox: null, bbox_approx: false },
+        { id: "f1", line: 1, text: "old", alts: [], reason: "struck through in the handwriting", status: "open", kind: "struck", lang: null, bbox: null, bbox_approx: false },
       ],
     };
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
@@ -385,5 +385,77 @@ describe("TranscriptionReview", () => {
     await waitFor(() =>
       expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [{ n: 1, text: "went to the store yesterday", new_paragraph: true }])
     );
+  });
+
+  it("marks an existing flag as non-English without changing its text", async () => {
+    // Reproduces a real page (028a6b16): "mole" was flagged as both
+    // uncertain and awkward -- it's actually a correctly-spelled
+    // Portuguese word, not a misreading, so there's no better spelling to
+    // pick. The fix is to confirm the text as-is while tagging it.
+    const page: ReviewPage = {
+      ...PAGE,
+      lines: [{ n: 1, text: "he's kind of mole, but", new_paragraph: true, y: null }],
+      flags: [
+        { id: "f1", line: 1, text: "mole", alts: ["male", "mule"], reason: "unclear word", status: "open", kind: "uncertain", lang: null, bbox: null, bbox_approx: false },
+      ],
+    };
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(page);
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    await user.click(await screen.findByText("mole"));
+    const select = await screen.findByPlaceholderText("Search language...");
+    await user.click(select);
+    await user.type(select, "Portug");
+    await user.click(await screen.findByText("Portuguese"));
+
+    await waitFor(() =>
+      expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: undefined, customText: undefined, lang: "pt" })
+    );
+    // Text unchanged -- this was never a spelling correction.
+    expect(screen.getByText("mole")).toBeInTheDocument();
+  });
+
+  it("tags an arbitrary selected word as non-English, independent of any existing flag", async () => {
+    const page: ReviewPage = {
+      ...PAGE,
+      lines: [{ n: 1, text: "we met Paulo Cesar yesterday", new_paragraph: true, y: null }],
+      flags: [],
+    };
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(page);
+    vi.mocked(api.createNonEnglishFlag).mockResolvedValue({
+      id: "f1",
+      line: 1,
+      text: "Paulo Cesar",
+      alts: [],
+      reason: 'marked non-English ("pt")',
+      status: "accepted",
+      kind: "non_english",
+      lang: "pt",
+      bbox: null,
+      bbox_approx: false,
+    });
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    await user.click(await screen.findByText("we met Paulo Cesar yesterday"));
+    const input = screen.getByDisplayValue("we met Paulo Cesar yesterday") as HTMLInputElement;
+    input.setSelectionRange(7, 18); // "Paulo Cesar"
+
+    await user.click(screen.getByTitle("Tag selected text as non-English"));
+    const select = await screen.findByPlaceholderText("Search language...");
+    await user.click(select);
+    await user.type(select, "Portug");
+    await user.click(await screen.findByText("Portuguese"));
+
+    await waitFor(() => expect(api.createNonEnglishFlag).toHaveBeenCalledWith("p1", "pg1", 1, "Paulo Cesar", "pt"));
+    expect(await screen.findByText("Paulo Cesar")).toBeInTheDocument();
   });
 });

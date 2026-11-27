@@ -103,9 +103,20 @@ class PageLinesUpdate(BaseModel):
     mark_reviewed: bool = True
 
 
+class NonEnglishFlagCreate(BaseModel):
+    line: int
+    text: str
+    lang: str
+
+
 class FlagResolve(BaseModel):
     accept_alt: int | None = None
     custom_text: str | None = None
+    # ISO 639-1 code -- a human confirming (or correcting) that this span
+    # is intentionally non-English. Independent of accept_alt/custom_text:
+    # can be set alongside either, or completely on its own ("accept as-is,
+    # also it's Portuguese").
+    lang: str | None = None
 
 
 class EntryOut(BaseModel):

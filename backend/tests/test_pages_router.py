@@ -182,3 +182,47 @@ def test_resolve_flag_accept_as_is(client, db_session, tmp_path):
     db_session.refresh(span)
     assert span.text == "Hello"
     assert span.review_status == "accepted"
+
+
+def test_resolve_flag_can_tag_a_language_alongside_accepting_as_is(client, db_session, tmp_path):
+    # Confirming the model's own spelling is fine ("accept as-is") and
+    # noting it's actually a different language are independent -- a
+    # human can do both in the one resolve action.
+    raw_json = {"lines": [{"n": 1, "text": "he's kind of mole, but", "new_paragraph": True}]}
+    span = Span(line=1, text="mole", alts=["male", "mule"], reason="unclear word", kind="uncertain")
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    resp = client.post(
+        f"/projects/{project.id}/pages/{page.id}/flags/{span.id}/resolve",
+        json={"lang": "pt"},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+
+    assert resp.status_code == 200
+    db_session.refresh(span)
+    assert span.text == "mole"  # unchanged -- accept as-is
+    assert span.review_status == "accepted"
+    assert span.lang == "pt"
+
+
+def test_create_non_english_flag_tags_a_word_the_model_never_flagged_at_all(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "he's kind of mole, but", "new_paragraph": True}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    resp = client.post(
+        f"/projects/{project.id}/pages/{page.id}/flags/non-english",
+        json={"line": 1, "text": "mole", "lang": "pt"},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["text"] == "mole"
+    assert body["lang"] == "pt"
+    assert body["kind"] == "non_english"
+    assert body["status"] == "accepted"
+
+    detail = client.get(f"/projects/{project.id}/pages/{page.id}", headers=auth_headers(AUTH_SUBJECT)).json()
+    assert any(f["kind"] == "non_english" and f["lang"] == "pt" for f in detail["flags"])
