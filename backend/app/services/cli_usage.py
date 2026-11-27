@@ -92,3 +92,41 @@ def check_cli_usage_caps(db: Session, owner_id: str, settings) -> str | None:
         if count >= max_calls:
             return f"{label} claude -p cap reached ({count}/{max_calls}) -- resumes after the {label} window resets"
     return None
+
+
+def get_cli_usage_summary(db: Session, owner_id: str, settings) -> list[dict]:
+    """Current used/max and next-reset instant for each configured
+    window, for the Settings page -- so "it's capped" shows the same
+    numbers check_cli_usage_caps is actually enforcing, not a separate
+    guess. A window with no configured max is still included (used
+    count, max: None) rather than omitted, so the page can still show
+    "12 calls this week" even uncapped.
+    """
+    tz = ZoneInfo(settings.cli_timezone)
+    now_local = datetime.now(tz)
+
+    windows = [
+        ("5h", "cli_max_calls_per_5h", _five_hour_window_start_local(now_local), timedelta(hours=5)),
+        (
+            "day",
+            "cli_max_calls_per_day",
+            now_local.replace(hour=0, minute=0, second=0, microsecond=0),
+            timedelta(days=1),
+        ),
+    ]
+    week_start_local = _week_reset_instant_utc(now_local, settings.cli_week_reset_day, settings.cli_week_reset_time, tz)
+    week_start_local = week_start_local.replace(tzinfo=ZoneInfo("UTC")).astimezone(tz)
+    windows.append(("week", "cli_max_calls_per_week", week_start_local, timedelta(weeks=1)))
+
+    summary = []
+    for label, field, window_start_local, window_length in windows:
+        window_start_utc = window_start_local.astimezone(ZoneInfo("UTC")).replace(tzinfo=None)
+        summary.append(
+            {
+                "window": label,
+                "used": _count_since(db, owner_id, window_start_utc),
+                "max": getattr(settings, field),
+                "resets_at": (window_start_local + window_length).isoformat(),
+            }
+        )
+    return summary

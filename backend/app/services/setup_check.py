@@ -54,6 +54,27 @@ def check_setup(db: Session, user_id: str | None = None) -> list[SetupIssue]:
     if needs_google_credentials:
         issues.extend(_check_drive_credentials(settings, vision_enabled=settings.google_vision_enabled))
 
+    # Written by the worker (heartbeat phase and/or a real cli
+    # auto-submit attempt) the moment claude -p actually says this
+    # credential doesn't work -- surfaced here rather than only in
+    # worker logs, since a dead credential otherwise fails silently
+    # until an admin happens to notice nothing's transcribing. Cleared
+    # automatically the next time either check succeeds.
+    if settings.cli_credential_error:
+        issues.append(
+            SetupIssue(
+                id="claude_cli_credential_inactive",
+                severity="error",
+                title="claude -p credential looks inactive",
+                detail=settings.cli_credential_error,
+                steps=[
+                    "Run `claude login` again on a real terminal (any machine).",
+                    "Upload the fresh ~/.claude/.credentials.json from Admin → Settings.",
+                ],
+                action={"label": "Open Settings", "to": "/admin/settings"},
+            )
+        )
+
     if not settings.anthropic_api_key:
         issues.append(
             SetupIssue(

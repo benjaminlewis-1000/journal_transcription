@@ -23,6 +23,14 @@ class _FakeCliEngine:
         return {"lines": [{"n": 1, "text": "ok", "new_paragraph": True}], "uncertain": []}
 
 
+class _FakeCliEngineBadCredential:
+    def __init__(self, owner_id=None):
+        pass
+
+    def transcribe_one(self, page, model=None):
+        raise RuntimeError("claude -p failed: Not logged in · Please run /login")
+
+
 def _make_project_with_ready_pages(db, tmp_path, count, created_at=None, human_reviewed=True):
     project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=OWNER)
     db.add(project)
@@ -50,6 +58,11 @@ def _mock_settings(monkeypatch, **overrides):
     # run_batch_auto_submit's own engine-selection read (distinct from the
     # two above, which the functions it calls use internally).
     monkeypatch.setattr("app.config.get_settings", lambda user_id=None: Settings(**overrides))
+    # Real write_overrides would try to write under the real
+    # journal_data_dir -- a safe no-op default for tests that don't care
+    # about the cli_credential_error persistence itself; tests that do
+    # care monkeypatch this again afterwards with a recorder.
+    monkeypatch.setattr("app.config.write_overrides", lambda *a, **k: None)
 
 
 def test_auto_submit_is_silently_skipped_while_transcription_is_disabled(db_session, tmp_path, monkeypatch):
@@ -237,3 +250,64 @@ def test_auto_submit_proceeds_when_armed_at_was_never_recorded(db_session, tmp_p
     worker.run_batch_auto_submit(db_session)
 
     assert db_session.query(Page).filter_by(status="submitted").count() == 25
+
+
+def test_auto_submit_records_cli_credential_error_on_a_real_cli_failure(db_session, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngineBadCredential)
+    _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=1, journal_default_engine="cli")
+    _make_project_with_ready_pages(db_session, tmp_path, count=3)
+
+    recorded: dict = {}
+    monkeypatch.setattr(
+        "app.config.write_overrides", lambda updates, owner_id=None: recorded.update(updates) or recorded.setdefault("_owner", owner_id)
+    )
+
+    worker.run_batch_auto_submit(db_session)
+
+    assert "Not logged in" in recorded["cli_credential_error"]
+    assert recorded["_owner"] == OWNER
+    assert db_session.query(Page).filter_by(status="submitted").count() == 0
+
+
+def test_auto_submit_falls_back_to_batch_when_cli_credential_is_already_known_inactive(db_session, tmp_path, monkeypatch):
+    """Once cli_credential_error is already set (from a prior tick or
+    the heartbeat phase), this tick shouldn't retry cli against real
+    pages at all -- it should fall back straight to the Batch API so
+    the backlog keeps moving, as long as an Anthropic key is configured.
+    """
+    monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
+    monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngineBadCredential)
+    _mock_settings(
+        monkeypatch,
+        transcription_enabled=True,
+        batch_min_pages=1,
+        journal_default_engine="cli",
+        cli_credential_error="claude -p failed: Not logged in",
+        anthropic_api_key="sk-fallback",
+    )
+    _make_project_with_ready_pages(db_session, tmp_path, count=5)
+
+    worker.run_batch_auto_submit(db_session)
+
+    assert db_session.query(Page).filter_by(status="submitted").count() == 5
+    assert db_session.query(Batch).count() == 1
+
+
+def test_auto_submit_skips_entirely_when_cli_credential_inactive_and_no_batch_fallback_configured(db_session, tmp_path, monkeypatch):
+    monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
+    monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngineBadCredential)
+    _mock_settings(
+        monkeypatch,
+        transcription_enabled=True,
+        batch_min_pages=1,
+        journal_default_engine="cli",
+        cli_credential_error="claude -p failed: Not logged in",
+        anthropic_api_key="",
+    )
+    _make_project_with_ready_pages(db_session, tmp_path, count=5)
+
+    worker.run_batch_auto_submit(db_session)
+
+    assert db_session.query(Page).filter_by(status="submitted").count() == 0
+    assert db_session.query(Batch).count() == 0
+    assert db_session.query(Page).filter_by(status="ready").count() == 5

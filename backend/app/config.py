@@ -90,6 +90,26 @@ class Settings(BaseSettings):
     cli_week_reset_time: str = "00:00"  # "HH:MM", local to cli_timezone
     cli_timezone: str = "UTC"  # IANA name, e.g. "America/New_York"
 
+    # A cheap "reply with one word" claude -p call, run by the worker on
+    # this interval per admin (regardless of journal_default_engine --
+    # an admin might keep a credential uploaded for occasional cli use
+    # even while batch is the default), so a credential that's refreshed
+    # only sporadically doesn't go stale purely from disuse. None
+    # disables the heartbeat entirely.
+    cli_heartbeat_interval_hours: int | None = 24
+    # Written by the worker's heartbeat phase, never set directly by an
+    # admin -- when the interval above last actually fired, so the next
+    # tick knows whether it's due yet.
+    cli_last_heartbeat_at: str | None = None
+    # Written by the worker (both the heartbeat phase and real cli
+    # auto-submit attempts), never set directly by an admin -- the most
+    # recent "claude -p says this credential doesn't work" message, or
+    # None if the last real check/attempt succeeded. Surfaced on the
+    # admin setup banner (see app/services/setup_check.py) rather than
+    # only in worker logs, since a dead credential otherwise fails
+    # silently until someone happens to notice nothing's transcribing.
+    cli_credential_error: str | None = None
+
     # Reuses whichever Drive credential is configured above (service
     # account or OAuth) -- see drive_client.get_shared_credentials -- not
     # a separate file, since in practice Vision and Drive access share one
@@ -142,6 +162,9 @@ PER_ADMIN_FIELDS = {
     "cli_week_reset_day",
     "cli_week_reset_time",
     "cli_timezone",
+    "cli_heartbeat_interval_hours",
+    "cli_last_heartbeat_at",
+    "cli_credential_error",
 }
 
 # Combined whitelist, kept for anything that just wants to validate a key

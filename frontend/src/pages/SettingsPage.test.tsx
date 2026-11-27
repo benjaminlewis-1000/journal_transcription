@@ -11,6 +11,7 @@ vi.mock("@mantine/notifications", () => ({ notifications: { show: vi.fn() } }));
 
 beforeEach(() => {
   vi.mocked(api.me).mockResolvedValue({ id: "u1", auth_subject: "root", display_name: "root", is_admin: true, timezone: "UTC" });
+  vi.mocked(api.cliUsage).mockResolvedValue({ windows: [] });
 });
 
 const BASE_SETTINGS = {
@@ -39,6 +40,9 @@ const BASE_SETTINGS = {
   cli_week_reset_day: "monday",
   cli_week_reset_time: "00:00",
   cli_timezone: "UTC",
+  cli_heartbeat_interval_hours: 24,
+  cli_last_heartbeat_at: null,
+  cli_credential_error: null,
 };
 
 describe("SettingsPage", () => {

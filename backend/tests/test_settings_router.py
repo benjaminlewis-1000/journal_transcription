@@ -245,3 +245,39 @@ def test_disabling_transcription_cancels_in_flight_batches(client, db_session, m
     # terminal, so the normal poll/collect loop still finishes the job.
     db_session.refresh(batch)
     assert batch.status == "submitted"
+
+
+def test_cli_heartbeat_interval_round_trips_through_settings(client, db_session, monkeypatch, tmp_path):
+    from app.config import Settings
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    headers = auth_headers("root", "journal-admins")
+
+    resp = client.put("/admin/settings", json={"cli_heartbeat_interval_hours": 12}, headers=headers)
+    assert resp.status_code == 200
+    assert resp.json()["cli_heartbeat_interval_hours"] == 12
+
+    reread = client.get("/admin/settings", headers=headers).json()
+    assert reread["cli_heartbeat_interval_hours"] == 12
+    # Internal, worker-written fields are exposed for the Settings page
+    # to show, but never settable through this route.
+    assert "cli_last_heartbeat_at" in reread
+    assert "cli_credential_error" in reread
+
+
+def test_cli_usage_endpoint_reports_live_counts_and_resets(client, db_session, monkeypatch, tmp_path):
+    from app.config import Settings
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    headers = auth_headers("root", "journal-admins")
+    client.put("/admin/settings", json={"cli_max_calls_per_5h": 5, "cli_max_calls_per_day": 20}, headers=headers)
+
+    resp = client.get("/admin/settings/cli-usage", headers=headers)
+    assert resp.status_code == 200
+    windows = {w["window"]: w for w in resp.json()["windows"]}
+    assert windows["5h"]["max"] == 5
+    assert windows["5h"]["used"] == 0
+    assert windows["day"]["max"] == 20
+    assert windows["week"]["max"] is None
+    for w in windows.values():
+        assert w["resets_at"]

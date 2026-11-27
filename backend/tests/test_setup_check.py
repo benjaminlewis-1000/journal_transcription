@@ -118,6 +118,27 @@ def test_vision_enabled_with_shared_credential_present_is_fine(db_session, monke
     assert not any("google_service_account" in i.id or "google_oauth" in i.id for i in issues)
 
 
+def test_inactive_cli_credential_is_flagged_as_an_error(db_session, monkeypatch):
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.commit()
+    _mock_settings(monkeypatch, cli_credential_error="Not logged in · Please run /login")
+
+    issues = check_setup(db_session, ADMIN_ID)
+    cred_issues = [i for i in issues if i.id == "claude_cli_credential_inactive"]
+    assert len(cred_issues) == 1
+    assert cred_issues[0].severity == "error"
+    assert "Not logged in" in cred_issues[0].detail
+
+
+def test_no_cli_credential_error_recorded_is_fine(db_session, monkeypatch):
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.commit()
+    _mock_settings(monkeypatch, cli_credential_error=None)
+
+    issues = check_setup(db_session, ADMIN_ID)
+    assert not any(i.id == "claude_cli_credential_inactive" for i in issues)
+
+
 def test_fully_configured_project_has_no_issues(db_session, monkeypatch, tmp_path):
     key_file = tmp_path / "key.json"
     key_file.write_text("{}")

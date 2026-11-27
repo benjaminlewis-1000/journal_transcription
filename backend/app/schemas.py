@@ -167,6 +167,7 @@ class SettingsUpdate(BaseModel):
     cli_week_reset_day: str | None = None
     cli_week_reset_time: str | None = None
     cli_timezone: str | None = None
+    cli_heartbeat_interval_hours: int | None = None
 
 
 class UsageOut(BaseModel):

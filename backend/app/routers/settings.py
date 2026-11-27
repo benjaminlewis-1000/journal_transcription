@@ -45,6 +45,9 @@ def _public_view(settings: Settings) -> dict:
         "cli_week_reset_day": settings.cli_week_reset_day,
         "cli_week_reset_time": settings.cli_week_reset_time,
         "cli_timezone": settings.cli_timezone,
+        "cli_heartbeat_interval_hours": settings.cli_heartbeat_interval_hours,
+        "cli_last_heartbeat_at": settings.cli_last_heartbeat_at,
+        "cli_credential_error": settings.cli_credential_error,
     }
 
 
@@ -199,6 +202,19 @@ def claude_cli_check(current: CurrentUser = Depends(require_admin)):
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Couldn't reach the claude_cli service: {exc}")
     return resp.json()
+
+
+@router.get("/cli-usage")
+def cli_usage(current: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    """Live used/max + next-reset time for each of the three claude -p
+    windows, for the Settings page -- the same numbers
+    check_cli_usage_caps actually enforces, computed fresh on each
+    request rather than cached, since a call can land at any moment.
+    """
+    from app.services.cli_usage import get_cli_usage_summary
+
+    settings = get_settings(current.user.id)
+    return {"windows": get_cli_usage_summary(db, current.user.id, settings)}
 
 
 @router.get("/google-api-status")

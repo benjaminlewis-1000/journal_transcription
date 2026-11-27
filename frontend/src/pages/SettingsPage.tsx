@@ -46,10 +46,12 @@ export default function SettingsPage() {
   const [claudeCliBusy, setClaudeCliBusy] = useState(false);
   const [claudeCliCheck, setClaudeCliCheck] = useState<{ ok: boolean; detail: string | null } | null>(null);
   const [claudeFileInputKey, setClaudeFileInputKey] = useState(0);
+  const [cliUsage, setCliUsage] = useState<Awaited<ReturnType<typeof api.cliUsage>> | null>(null);
   const { refresh: refreshSetupStatus } = useSetupStatus();
 
   const reload = () => {
     api.getSettings().then(setSettings);
+    api.cliUsage().then(setCliUsage);
   };
   useEffect(reload, []);
   useEffect(() => {
@@ -118,6 +120,7 @@ export default function SettingsPage() {
           icon: <IconCheck size={16} />,
         });
         refreshSetupStatus();
+        api.cliUsage().then(setCliUsage);
         // A just-saved key is already known good -- reflect that without
         // a second round-trip, and clear any stale failure from before.
         if ("anthropic_api_key" in updates) setAnthropicStatus({ valid: true, detail: null });
@@ -343,6 +346,28 @@ export default function SettingsPage() {
             {claudeCliCheck.ok ? "Verified working" : `Failed: ${claudeCliCheck.detail}`}
           </Badge>
         )}
+        {settings.cli_credential_error && (
+          <Text size="sm" c="red">
+            Inactive as of the last check: {settings.cli_credential_error}. Auto-submit falls back to the Batch API
+            (if an Anthropic key is configured) until this is fixed by re-uploading the credential below.
+          </Text>
+        )}
+        {settings.claude_credentials_present && (
+          <NumberInput
+            label="Heartbeat interval (hours)"
+            description={
+              "A cheap \"reply with one word\" claude -p call the worker runs on this schedule to keep the credential " +
+              "exercised even on a day with no real transcription traffic. Blank disables it." +
+              (settings.cli_last_heartbeat_at
+                ? ` Last ran: ${new Date(settings.cli_last_heartbeat_at).toLocaleString()}.`
+                : " Hasn't run yet.")
+            }
+            value={settings.cli_heartbeat_interval_hours ?? ""}
+            onChange={(v) => save({ cli_heartbeat_interval_hours: typeof v === "number" ? v : null })}
+            min={1}
+            w={420}
+          />
+        )}
         <FileInput
           key={`claude-${claudeFileInputKey}`}
           placeholder="Upload .credentials.json"
@@ -493,6 +518,16 @@ export default function SettingsPage() {
             w={280}
           />
         </Group>
+        {cliUsage && (
+          <Group gap="lg">
+            {cliUsage.windows.map((w) => (
+              <Text size="xs" c="dimmed" key={w.window}>
+                {{ "5h": "5-hour", day: "Daily", week: "Weekly" }[w.window]}: {w.used}
+                {w.max !== null ? ` / ${w.max}` : ""} used, resets {new Date(w.resets_at).toLocaleString()}
+              </Text>
+            ))}
+          </Group>
+        )}
       </Stack>
 
       <Stack gap="sm">

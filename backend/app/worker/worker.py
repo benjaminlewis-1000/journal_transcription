@@ -80,7 +80,7 @@ def run_batch_auto_submit(db) -> None:
     """
     from datetime import datetime
 
-    from app.config import get_settings
+    from app.config import get_settings, write_overrides
     from app.services.batch_submit import (
         BATCH_AUTO_SUBMIT_ARM_DELAY_SECONDS,
         BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_COOLDOWN_SECONDS,
@@ -94,6 +94,38 @@ def run_batch_auto_submit(db) -> None:
         try:
             settings = get_settings(project.credential_owner_id)
             if settings.journal_default_engine == "cli":
+                if settings.cli_credential_error:
+                    # Already known broken as of the last real attempt or
+                    # the heartbeat phase (see run_cli_credential_heartbeat,
+                    # which retries it cheaply on its own schedule and
+                    # will clear this the moment it's fixed) -- no point
+                    # retrying it against real pages every 60s in the
+                    # meantime. Fall back to the Batch API instead so
+                    # ready pages don't just pile up untouched until an
+                    # admin notices and re-uploads the credential, if
+                    # that's actually configured for this admin.
+                    if not settings.anthropic_api_key:
+                        log.warning(
+                            "claude -p credential inactive for project %s and no Anthropic API key configured "
+                            "for a Batch fallback -- skipping until fixed: %s",
+                            project.name,
+                            settings.cli_credential_error,
+                        )
+                        continue
+                    if project.last_split_activity_at is not None:
+                        seconds_idle = (datetime.utcnow() - project.last_split_activity_at).total_seconds()
+                        if seconds_idle < BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_COOLDOWN_SECONDS:
+                            continue
+                    result = submit_ready_pages(db, project)
+                    if result["pages"] and not result.get("held"):
+                        log.warning(
+                            "claude -p credential inactive for project %s -- used the Batch API as a fallback "
+                            "this tick (%d pages, batches=%s)",
+                            project.name,
+                            result["pages"],
+                            result["batches"],
+                        )
+                    continue
                 # A slow, steady drip, not "process the whole backlog" --
                 # claude -p rides on the admin's own Pro/Max plan usage,
                 # a much smaller budget than the Batch API's real rate
@@ -122,6 +154,7 @@ def run_batch_auto_submit(db) -> None:
                         project.name,
                         result["credential_error"],
                     )
+                    write_overrides({"cli_credential_error": result["credential_error"]}, project.credential_owner_id)
                 if result.get("cap_hit"):
                     log.info("claude -p call cap reached for project %s: %s", project.name, result["cap_hit"])
             else:
@@ -151,6 +184,63 @@ def run_batch_auto_submit(db) -> None:
             continue
         except Exception:
             log.exception("auto-submit failed for project %s", project.id)
+
+
+def run_cli_credential_heartbeat(db) -> None:
+    """One cheap "reply with one word" claude -p call per admin, on
+    settings.cli_heartbeat_interval_hours, regardless of whether that
+    admin's projects actually have any ready pages or even use the cli
+    engine as their default -- a credential that only ever gets
+    exercised by sporadic real transcription traffic can otherwise go a
+    long time between uses. Reuses claude_cli's own /verify endpoint
+    (the same cheap check the Settings page's manual "Check credential"
+    button runs) rather than adding a new one.
+
+    Also doubles as the recovery check for cli_credential_error (see
+    config.py): a failed heartbeat records the same error a real
+    transcribe attempt would, and a successful one clears it -- so
+    run_batch_auto_submit's cli-vs-Batch-fallback decision for the next
+    tick reflects whatever this phase just found, without waiting for
+    another real page to be attempted.
+    """
+    import os
+    from datetime import datetime
+
+    import httpx
+
+    from app.config import get_settings, write_overrides
+
+    owner_ids = {
+        p.credential_owner_id for p in db.query(Project).filter_by(archived=False).all() if p.credential_owner_id
+    }
+    for owner_id in owner_ids:
+        settings = get_settings(owner_id)
+        interval = settings.cli_heartbeat_interval_hours
+        if not interval or not os.path.exists(settings.claude_credentials_file):
+            continue
+        last = settings.cli_last_heartbeat_at
+        if last is not None:
+            hours_since = (datetime.utcnow() - datetime.fromisoformat(last)).total_seconds() / 3600
+            if hours_since < interval:
+                continue
+
+        try:
+            resp = httpx.post(f"{settings.claude_cli_base_url}/verify", json={"owner_id": owner_id}, timeout=30)
+            resp.raise_for_status()
+            body = resp.json()
+        except Exception as exc:
+            log.exception("claude -p heartbeat failed to reach claude_cli for owner %s", owner_id)
+            write_overrides({"cli_credential_error": f"Couldn't reach claude_cli: {exc}"}, owner_id)
+            continue
+
+        write_overrides({"cli_last_heartbeat_at": datetime.utcnow().isoformat()}, owner_id)
+        if body.get("ok"):
+            if settings.cli_credential_error:
+                log.info("claude -p heartbeat succeeded for owner %s -- clearing previously recorded credential error", owner_id)
+            write_overrides({"cli_credential_error": None}, owner_id)
+        else:
+            log.warning("claude -p heartbeat for owner %s came back not-ok: %s", owner_id, body.get("detail"))
+            write_overrides({"cli_credential_error": body.get("detail") or "heartbeat check failed"}, owner_id)
 
 
 def run_vision_ocr_pending(db) -> None:
@@ -207,7 +297,13 @@ def tick() -> None:
     """
     db = SessionLocal()
     try:
-        for phase in (run_auto_discovery, poll_batches, run_batch_auto_submit, run_vision_ocr_pending):
+        for phase in (
+            run_auto_discovery,
+            poll_batches,
+            run_cli_credential_heartbeat,
+            run_batch_auto_submit,
+            run_vision_ocr_pending,
+        ):
             try:
                 phase(db)
             except Exception:

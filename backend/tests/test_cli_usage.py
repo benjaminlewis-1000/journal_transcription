@@ -9,7 +9,7 @@ from zoneinfo import ZoneInfo
 
 from app.config import Settings
 from app.models import CliCallLog
-from app.services.cli_usage import check_cli_usage_caps, record_cli_call
+from app.services.cli_usage import check_cli_usage_caps, get_cli_usage_summary, record_cli_call
 
 
 def _settings(**overrides):
@@ -122,3 +122,30 @@ def test_submit_via_cli_stops_cleanly_when_the_daily_cap_is_already_reached(db_s
     assert result["cap_hit"] is not None and "daily" in result["cap_hit"]
     db_session.refresh(page)
     assert page.status == "ready"
+
+
+def test_usage_summary_reflects_real_counts_and_configured_maxes(db_session):
+    settings = _settings(cli_max_calls_per_5h=10, cli_max_calls_per_day=50, cli_max_calls_per_week=None)
+    for _ in range(3):
+        record_cli_call(db_session, "owner-a")
+    record_cli_call(db_session, "owner-b")  # different owner, shouldn't count
+
+    summary = {row["window"]: row for row in get_cli_usage_summary(db_session, "owner-a", settings)}
+
+    assert summary["5h"]["used"] == 3
+    assert summary["5h"]["max"] == 10
+    assert summary["day"]["used"] == 3
+    assert summary["day"]["max"] == 50
+    assert summary["week"]["used"] == 3
+    assert summary["week"]["max"] is None  # uncapped window still reported, not omitted
+    for row in summary.values():
+        assert row["resets_at"]  # a real ISO timestamp, not None
+
+
+def test_usage_summary_resets_at_moves_to_the_next_boundary_once_the_current_one_passes(db_session):
+    settings = _settings(cli_max_calls_per_5h=10)
+    now = datetime.now(ZoneInfo("UTC"))
+    summary = {row["window"]: row for row in get_cli_usage_summary(db_session, "owner-a", settings)}
+    resets_at = datetime.fromisoformat(summary["5h"]["resets_at"])
+    assert resets_at > now
+    assert resets_at - now <= timedelta(hours=5)

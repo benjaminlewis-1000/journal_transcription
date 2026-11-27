@@ -306,6 +306,9 @@ export const api = {
       cli_week_reset_day: string;
       cli_week_reset_time: string;
       cli_timezone: string;
+      cli_heartbeat_interval_hours: number | null;
+      cli_last_heartbeat_at: string | null;
+      cli_credential_error: string | null;
     }>("/admin/settings"),
 
   updateSettings: (updates: Record<string, unknown>) =>
@@ -335,6 +338,9 @@ export const api = {
       cli_week_reset_day: string;
       cli_week_reset_time: string;
       cli_timezone: string;
+      cli_heartbeat_interval_hours: number | null;
+      cli_last_heartbeat_at: string | null;
+      cli_credential_error: string | null;
       canceled_batches?: string[];
     }>("/admin/settings", { method: "PUT", body: JSON.stringify(updates) }),
 
@@ -346,6 +352,11 @@ export const api = {
 
   checkAnthropicApiStatus: () =>
     request<{ valid: boolean; detail: string | null }>("/admin/settings/anthropic-api-status"),
+
+  cliUsage: () =>
+    request<{ windows: { window: "5h" | "day" | "week"; used: number; max: number | null; resets_at: string }[] }>(
+      "/admin/settings/cli-usage"
+    ),
 
   // Uploads the `~/.claude/.credentials.json` a normal, interactive
   // `claude login` on the admin's own machine produces -- see
