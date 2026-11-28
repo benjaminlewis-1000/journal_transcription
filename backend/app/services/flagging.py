@@ -150,8 +150,60 @@ def flags_from_vision(ocr_words: list[dict]) -> list[FlaggedSpan]:
     ]
 
 
+def _split_cross_line_flag(flag: FlaggedSpan, lines_by_n: dict[int, str]) -> list[FlaggedSpan]:
+    """The model transcribes physical line breaks, but doesn't always
+    flag `uncertain`/`awkward`/`non_english` text within just one line's
+    own bounds -- confirmed on a real page ("he was cutting much"
+    flagged with a single `line`, where "much" was actually the first
+    word of the *next* line). `_context_for_flag` in pages_review.py
+    then can't find the phrase verbatim in its own line at all, and
+    bails with zero context, which is why these show up as "no
+    confident match" instead of a normal flag.
+
+    If some non-empty prefix of the flagged text is a suffix of its own
+    line, and the remaining suffix is a prefix of the next line, split
+    it into two single-line flags at that boundary instead -- each one
+    then has a real, line-local, verbatim-matchable `text`, so the
+    existing single-line matching in pages_review.py's `_context_for_flag`
+    / `locate_phrase` just works on both halves unmodified.
+    """
+    line_text = lines_by_n.get(flag.line, "")
+    if flag.text in line_text:
+        return [flag]
+    next_text = lines_by_n.get(flag.line + 1)
+    if next_text is None:
+        return [flag]
+    words = flag.text.split()
+    for split_i in range(len(words) - 1, 0, -1):
+        first_part = " ".join(words[:split_i])
+        second_part = " ".join(words[split_i:])
+        if line_text.endswith(first_part) and next_text.startswith(second_part):
+            return [
+                FlaggedSpan(line=flag.line, text=first_part, reason=flag.reason, alts=flag.alts, source=flag.source, kind=flag.kind, lang=flag.lang),
+                FlaggedSpan(line=flag.line + 1, text=second_part, reason=flag.reason, alts=flag.alts, source=flag.source, kind=flag.kind, lang=flag.lang),
+            ]
+    return [flag]
+
+
+def _split_cross_line_flags(flags: list[FlaggedSpan], page_json: dict) -> list[FlaggedSpan]:
+    # Struck-through text is already anchored to an inline placeholder
+    # token that's always found within its own line (see _struck_flags),
+    # and a disagreement flag's text is a whole line's text by
+    # construction -- neither can be a cross-line phrase, so both are
+    # left alone.
+    lines_by_n = {l["n"]: l["text"] for l in page_json.get("lines", [])}
+    result = []
+    for f in flags:
+        if f.kind == "struck" or f.source != "claude":
+            result.append(f)
+            continue
+        result.extend(_split_cross_line_flag(f, lines_by_n))
+    return result
+
+
 def collect_flags(page_json: dict, disagreement_json: dict | None = None) -> list[FlaggedSpan]:
     flags = flags_from_model_output(page_json)
+    flags = _split_cross_line_flags(flags, page_json)
     if disagreement_json:
         flags += flags_from_disagreement(page_json.get("lines", []), disagreement_json.get("lines", []))
     return flags

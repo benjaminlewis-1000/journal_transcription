@@ -132,3 +132,52 @@ def test_collect_flags_combines_all_sources():
     reasons = [f.reason for f in flags]
     assert any("unclear" in r for r in reasons)
     assert any("disagreement" in r for r in reasons)
+
+
+def test_collect_flags_splits_a_phrase_that_straddles_a_line_break():
+    # Reproduces the real page's exact failure: the model flagged "he
+    # was cutting much" as one span anchored to line 5, but "much" is
+    # actually the first word of line 6 -- "he was cutting much" is
+    # never a substring of either line alone, so it couldn't be located
+    # at all. Splitting it in two ("he was cutting" on line 5, "much" on
+    # line 6) gives each half real, line-local, verbatim text.
+    page_json = {
+        "uncertain": [{"line": 5, "text": "he was cutting much", "alts": ["he was cutting mulch"], "reason": "unclear"}],
+        "lines": [
+            {"n": 5, "text": "Grandpa said he was cutting"},
+            {"n": 6, "text": "much of the lawn that day"},
+        ],
+    }
+    flags = collect_flags(page_json)
+    assert len(flags) == 2
+    by_line = {f.line: f.text for f in flags}
+    assert by_line[5] == "he was cutting"
+    assert by_line[6] == "much"
+    # Both halves keep the original reason/alts -- the human still sees
+    # why this was flagged and what the model's alternative reading was.
+    assert all(f.alts == ["he was cutting mulch"] for f in flags)
+
+
+def test_collect_flags_leaves_a_normal_single_line_flag_alone():
+    page_json = {
+        "uncertain": [{"line": 1, "text": "Danni", "alts": ["Dani"], "reason": "unclear"}],
+        "lines": [{"n": 1, "text": "My cousin Danni came over"}, {"n": 2, "text": "and we played cards"}],
+    }
+    flags = collect_flags(page_json)
+    assert len(flags) == 1
+    assert flags[0].line == 1
+    assert flags[0].text == "Danni"
+
+
+def test_collect_flags_does_not_split_a_struck_through_flag():
+    # A struck-through flag's text is already an inline placeholder
+    # token guaranteed to be found within its own line -- never a
+    # cross-line phrase, so it's left alone even if it can't be found
+    # on the (nonexistent, in this fixture) next line either.
+    page_json = {
+        "strikethrough": [{"line": 3, "text": "went to the store"}],
+        "lines": [{"n": 3, "text": "I [struck] went home instead"}],
+    }
+    flags = collect_flags(page_json)
+    assert len(flags) == 1
+    assert flags[0].kind == "struck"
