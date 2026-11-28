@@ -1,7 +1,7 @@
 import { Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Select, Stack, Text, TextInput, Title } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, ReviewFlag, ReviewLine, ReviewPage } from "../api/client";
+import { api, DateCandidate, DateMarker, ReviewFlag, ReviewLine, ReviewPage } from "../api/client";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
 
 const FLAG_COLOR: Record<string, string> = {
@@ -533,12 +533,95 @@ function FlagPopover({
   );
 }
 
+/** A confirmed date, or a detected-but-unconfirmed candidate, shown as a
+ * small chip after a line's text -- green once a human has confirmed it
+ * (a DateMarker exists), amber/orange while it's still just a detected
+ * candidate (blue "high" confidence, orange "ambiguous" -- e.g. 03/04
+ * could be March 4 or April 3, and the detector refuses to guess which).
+ * Clicking it opens a popover to confirm, edit to a different date, or
+ * (for a candidate) dismiss it for this view.
+ */
+function DateChip({
+  marker,
+  candidate,
+  onConfirm,
+  onRemove,
+}: {
+  marker: DateMarker | null;
+  candidate: DateCandidate | null;
+  onConfirm: (iso: string, rawText: string | null) => void;
+  onRemove: () => void;
+}) {
+  const [opened, setOpened] = useState(false);
+  const [draft, setDraft] = useState(marker?.date ?? candidate?.iso ?? "");
+
+  if (!marker && !candidate) return null;
+
+  const color = marker ? "green" : candidate?.confidence === "ambiguous" ? "orange" : "blue";
+  const label = marker ? marker.date : candidate?.iso ?? "date?";
+
+  return (
+    <Popover opened={opened} onChange={setOpened} withinPortal>
+      <Popover.Target>
+        <Badge
+          ml={6}
+          size="sm"
+          variant={marker ? "filled" : "dot"}
+          color={color}
+          style={{ cursor: "pointer", flexShrink: 0 }}
+          onClick={() => setOpened((o) => !o)}
+        >
+          📅 {label}
+        </Badge>
+      </Popover.Target>
+      <Popover.Dropdown>
+        <Stack gap="xs" w={220}>
+          {candidate && !marker && (
+            <Text size="xs" c="dimmed">
+              Detected from "{candidate.raw}"
+            </Text>
+          )}
+          {candidate?.confidence === "ambiguous" && candidate.ambiguous_isos && !marker && (
+            <Group gap="xs">
+              {candidate.ambiguous_isos.map((iso) => (
+                <Button key={iso} size="xs" variant="light" onClick={() => onConfirm(iso, candidate.raw)}>
+                  {iso}
+                </Button>
+              ))}
+            </Group>
+          )}
+          <Group gap="xs" wrap="nowrap">
+            <TextInput size="xs" type="date" value={draft} onChange={(e) => setDraft(e.currentTarget.value)} flex={1} />
+            <Button
+              size="xs"
+              onClick={() => {
+                if (!draft) return;
+                onConfirm(draft, candidate?.raw ?? marker?.raw_text ?? null);
+                setOpened(false);
+              }}
+            >
+              {marker ? "Update" : "Confirm"}
+            </Button>
+          </Group>
+          {marker && (
+            <Button size="xs" color="red" variant="subtle" onClick={() => { onRemove(); setOpened(false); }}>
+              Remove marker
+            </Button>
+          )}
+        </Stack>
+      </Popover.Dropdown>
+    </Popover>
+  );
+}
+
 export default function TranscriptionReview() {
   const { projectId } = useParams();
   const [queue, setQueue] = useState<{ page_id: string; open_flags: number; model: string | null }[]>([]);
   const [current, setCurrent] = useState<ReviewPage | null>(null);
   const [lines, setLines] = useState<ReviewLine[]>([]);
   const [flags, setFlags] = useState<ReviewFlag[]>([]);
+  const [dateMarkers, setDateMarkers] = useState<DateMarker[]>([]);
+  const [dateCandidates, setDateCandidates] = useState<DateCandidate[]>([]);
   const [editingLineN, setEditingLineN] = useState<number | null>(null);
   const [activeFlagId, setActiveFlagId] = useState<string | null>(null);
   const [imgNaturalSize, setImgNaturalSize] = useState<{ w: number; h: number } | null>(null);
@@ -636,11 +719,47 @@ export default function TranscriptionReview() {
       setCurrent(p);
       setLines(p.lines);
       setFlags(p.flags);
+      setDateMarkers(p.date_markers ?? []);
+      setDateCandidates(p.date_candidates ?? []);
       setEditingLineN(null);
       setActiveFlagId(null);
       setImgNaturalSize(null);
       setImgRenderedSize(null);
     });
+  };
+
+  const confirmDateMarker = (lineN: number, iso: string, rawText: string | null) => {
+    if (!projectId || !current) return;
+    api.createDateMarker(projectId, current.page_id, lineN, iso, rawText ?? undefined).then((marker) => {
+      setDateMarkers((prev) => [...prev.filter((m) => m.line_n !== lineN), marker]);
+    });
+  };
+
+  const removeDateMarker = (markerId: string) => {
+    if (!projectId || !current) return;
+    api.deleteDateMarker(projectId, current.page_id, markerId).then(() => {
+      setDateMarkers((prev) => prev.filter((m) => m.id !== markerId));
+    });
+  };
+
+  // Inserts a blank line between two existing ones (or before the first /
+  // after the last) at a fractional `n` -- for the real case this is for:
+  // a date that was clearly on the page (top margin, a mid-page aside)
+  // but never made it into the transcription at all, so there's no line
+  // to attach a candidate/marker to until a human adds one. Saved through
+  // the same full-array PUT .../text every other line edit already uses
+  // (see autosaveLines) -- no separate "insert" endpoint needed.
+  const insertLineBefore = (beforeN: number) => {
+    if (!projectId || !current) return;
+    const sorted = [...lines].sort((a, b) => a.n - b.n);
+    const idx = sorted.findIndex((l) => l.n === beforeN);
+    const prevN = idx > 0 ? sorted[idx - 1].n : null;
+    const newN = prevN !== null ? (prevN + beforeN) / 2 : beforeN - 0.5;
+    const newLine: ReviewLine = { n: newN, text: "", new_paragraph: false, y: null, inserted: true };
+    const next = [...lines, newLine].sort((a, b) => a.n - b.n);
+    setLines(next);
+    autosaveLines(projectId, current.page_id, next);
+    setEditingLineN(newN);
   };
 
   const save = () => {
@@ -869,6 +988,8 @@ export default function TranscriptionReview() {
               // position off the uniform grid.
               const top = line.y !== null && scale !== null ? line.y * scale : null;
               const isEditing = editingLineN === line.n;
+              const lineMarker = dateMarkers.find((m) => m.line_n === line.n) ?? null;
+              const lineCandidate = lineMarker ? null : dateCandidates.find((c) => c.line_n === line.n) ?? null;
 
               let content: React.ReactNode = line.text;
               if (!isEditing && lineFlags.length) {
@@ -938,6 +1059,17 @@ export default function TranscriptionReview() {
                     paddingLeft: line.new_paragraph ? 20 : 0,
                   }}
                 >
+                <Group gap={2} wrap="nowrap" align="flex-start">
+                  <Button
+                    size="compact-xs"
+                    variant="subtle"
+                    color="gray"
+                    title="Insert a line before this one (e.g. a date the transcription missed)"
+                    style={{ opacity: 0.35, minWidth: 18, padding: 0 }}
+                    onClick={() => insertLineBefore(line.n)}
+                  >
+                    +
+                  </Button>
                   {isEditing ? (
                     <Group gap={4} wrap="nowrap" align="flex-start">
                       <TextInput
@@ -1040,6 +1172,13 @@ export default function TranscriptionReview() {
                       {content}
                     </Text>
                   )}
+                  <DateChip
+                    marker={lineMarker}
+                    candidate={lineCandidate}
+                    onConfirm={(iso, rawText) => confirmDateMarker(line.n, iso, rawText)}
+                    onRemove={() => lineMarker && removeDateMarker(lineMarker.id)}
+                  />
+                </Group>
                 </Box>
               );
             })}

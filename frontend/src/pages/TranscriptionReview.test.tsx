@@ -483,4 +483,54 @@ describe("TranscriptionReview", () => {
     await waitFor(() => expect(api.createNonEnglishFlag).toHaveBeenCalledWith("p1", "pg1", 1, "Paulo Cesar", "pt"));
     expect(await screen.findByText("Paulo Cesar")).toBeInTheDocument();
   });
+
+  it("shows a detected date candidate and confirms it into a marker", async () => {
+    const page: ReviewPage = {
+      ...PAGE,
+      lines: [{ n: 1, text: "October 27, 2008", new_paragraph: true, y: null }],
+      flags: [],
+      date_markers: [],
+      date_candidates: [{ line_n: 1, raw: "October 27, 2008", iso: "2008-10-27", confidence: "high", ambiguous_isos: null }],
+    };
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(page);
+    vi.mocked(api.createDateMarker).mockResolvedValue({ id: "m1", line_n: 1, date: "2008-10-27", raw_text: "October 27, 2008" });
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    const chip = await screen.findByText(/2008-10-27/);
+    await user.click(chip);
+    await user.click(await screen.findByRole("button", { name: "Confirm" }));
+
+    await waitFor(() => expect(api.createDateMarker).toHaveBeenCalledWith("p1", "pg1", 1, "2008-10-27", "October 27, 2008"));
+  });
+
+  it("inserts a blank line before an existing one and saves the full array", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await screen.findByText("second line");
+
+    const insertButtons = screen.getAllByTitle(/Insert a line before this one/);
+    await user.click(insertButtons[0]); // before line 1 (n: 1), new line lands at n: 0.5
+
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenCalledWith(
+        "p1",
+        "pg1",
+        [
+          { n: 0.5, text: "", new_paragraph: false },
+          { n: 1, text: "Hello wrld", new_paragraph: true },
+          { n: 2, text: "second line", new_paragraph: false },
+        ],
+        false
+      )
+    );
+  });
 });

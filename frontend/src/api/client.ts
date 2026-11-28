@@ -70,10 +70,26 @@ export interface SplitQueueItem {
 }
 
 export interface ReviewLine {
-  n: number;
+  n: number; // float -- an inserted line (see insertLine below) sits at a fractional n between two real lines
   text: string;
   new_paragraph: boolean;
   y: number | null; // best-effort vertical anchor on the page image (OCR-matched), or interpolated
+  inserted?: boolean; // true for a line added by a human, never part of the model's own transcription
+}
+
+export interface DateMarker {
+  id: string;
+  line_n: number;
+  date: string; // ISO yyyy-mm-dd
+  raw_text: string | null;
+}
+
+export interface DateCandidate {
+  line_n: number;
+  raw: string;
+  iso: string | null; // null when confidence is "ambiguous" -- see ambiguous_isos
+  confidence: "high" | "ambiguous";
+  ambiguous_isos: string[] | null;
 }
 
 export interface ReviewFlag {
@@ -97,6 +113,8 @@ export interface ReviewPage {
   flags: ReviewFlag[];
   model: string | null;
   engine: string | null;
+  date_markers?: DateMarker[];
+  date_candidates?: DateCandidate[];
 }
 
 export const api = {
@@ -174,6 +192,16 @@ export const api = {
     lines: { n: number; text: string; new_paragraph: boolean }[],
     markReviewed: boolean = true
   ) => request(`/projects/${projectId}/pages/${pageId}/text`, { method: "PUT", body: JSON.stringify({ lines, mark_reviewed: markReviewed }) }),
+  // Creating a marker on a line_n that already has one replaces it --
+  // same endpoint serves both "confirm this candidate" and "edit this
+  // marker".
+  createDateMarker: (projectId: string, pageId: string, lineN: number, date: string, rawText?: string) =>
+    request<DateMarker>(`/projects/${projectId}/pages/${pageId}/date-markers`, {
+      method: "POST",
+      body: JSON.stringify({ line_n: lineN, date, raw_text: rawText ?? null }),
+    }),
+  deleteDateMarker: (projectId: string, pageId: string, markerId: string) =>
+    request(`/projects/${projectId}/pages/${pageId}/date-markers/${markerId}`, { method: "DELETE" }),
   resolveFlag: (
     projectId: string,
     pageId: string,
