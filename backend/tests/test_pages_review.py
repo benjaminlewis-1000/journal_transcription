@@ -1,3 +1,5 @@
+import pytest
+
 from app.models import Notebook, OcrRun, OcrWord, Page, PageText, Project, Run, Scan, Span
 from app.services.ocr_align import OcrWordLike
 from app.services.pages_review import (
@@ -275,13 +277,16 @@ def test_build_review_detail_extrapolates_an_inserted_line_before_the_first_real
     assert by_n[0.5]["inserted"] is True
 
 
-def test_build_review_detail_positions_an_inserted_line_from_its_own_flags_bbox(db_session, tmp_path):
-    """An inserted line with a flag anchored to its exact `n` (the
-    date_header backfill's case: a span with `line: 0` and a real,
-    already-computed bbox) should be positioned from that bbox directly
-    -- real OCR-matched image coordinates -- rather than guessed from
-    the body text's line-to-line pitch, which can land it off the top
-    of the page entirely for a line inserted above everything else.
+def test_build_review_detail_ignores_a_flags_bbox_for_an_inserted_lines_position(db_session, tmp_path):
+    """An inserted line's position always comes from the page's own
+    uniform line-to-line grid, never from a flag's bbox -- that bbox is
+    found by searching the *whole page* for the flag's text (see the
+    module docstring), not scoped to this line, so trusting it as a
+    line position broke both monotonic ordering and uniform spacing on
+    a real page (the date's bbox landed below the very next real
+    line's own grid anchor). A flag anchored to this same `n` with a
+    wildly different bbox should have zero effect on where the line
+    renders.
     """
     raw_json = {
         "lines": [
@@ -289,14 +294,10 @@ def test_build_review_detail_positions_an_inserted_line_from_its_own_flags_bbox(
             {"n": 2, "text": "Second real line here", "new_paragraph": False},
         ]
     }
-    span = Span(line=0, text="10/27/2008", alts=["10/27/2000"], reason="year uncertain", kind="uncertain", bbox={"x0": 100, "y0": 20, "x1": 300, "y1": 60})
+    span = Span(line=0, text="10/27/2008", alts=None, reason="year uncertain", kind="uncertain", bbox={"x0": 100, "y0": 999, "x1": 300, "y1": 1020})
     page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
     page.text.lines_json = [{"n": 0, "text": "10/27/2008", "new_paragraph": True}]
 
-    # Cache already populated and already matching the current OCR run
-    # (the real condition on an already-reviewed page like a1968365) --
-    # so ensure_review_cache no-ops and build_review_detail reads the
-    # span's bbox as-is, exactly like it would in production.
     ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
     db_session.add(ocr_run)
     db_session.flush()
@@ -307,17 +308,19 @@ def test_build_review_detail_positions_an_inserted_line_from_its_own_flags_bbox(
 
     detail = build_review_detail(db_session, page)
     by_n = {l["n"]: l for l in detail["lines"]}
-    assert by_n[0]["y"] == 20  # the span's own bbox y0, not a pitch-extrapolated guess
-    assert by_n[0]["y"] < by_n[1]["y"]
+    pitch = by_n[2]["y"] - by_n[1]["y"]
+    assert by_n[0]["y"] == by_n[1]["y"] - pitch  # one uniform pitch above line 1, not the bbox's y0=999
+    assert by_n[0]["y"] < by_n[1]["y"] < by_n[2]["y"]
 
 
-def test_build_review_detail_clamps_a_bbox_that_would_render_out_of_order(db_session, tmp_path):
-    """The bug reported live on a1968365: the date's own flag bbox was
-    found by searching the whole page for its text (see the module
-    docstring), landed *below* line 1's own grid-smoothed anchor, and so
-    rendered underneath the line that's supposed to follow it. Line
-    positions must be monotonic in `n` -- an out-of-range bbox is pulled
-    back between its real neighbors rather than trusted as-is.
+def test_build_review_detail_shifts_the_whole_page_down_when_extrapolation_goes_negative(db_session, tmp_path):
+    """The bug reported live on a1968365: a line inserted above the
+    first real line (one full pitch above it) landed below 0 and
+    rendered off the top of the viewport. Rather than clamp just that
+    one line -- which would compress its gap and break the uniform
+    spacing the rest of the page relies on -- every line on the page
+    shifts down by the same constant, so the grid (and therefore every
+    gap) stays exactly uniform.
     """
     raw_json = {
         "lines": [
@@ -325,10 +328,7 @@ def test_build_review_detail_clamps_a_bbox_that_would_render_out_of_order(db_ses
             {"n": 2, "text": "Second real line here", "new_paragraph": False},
         ]
     }
-    # bbox y0 (76) is *past* line 1's own anchor (45) -- exactly the
-    # inverted-order case seen live.
-    span = Span(line=0, text="10/27/2008", alts=None, reason="year uncertain", kind="uncertain", bbox={"x0": 100, "y0": 76, "x1": 300, "y1": 100})
-    page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+    page = _make_page_with_run(db_session, tmp_path, raw_json)
     page.text.lines_json = [{"n": 0, "text": "10/27/2008", "new_paragraph": True}]
 
     ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
@@ -336,13 +336,16 @@ def test_build_review_detail_clamps_a_bbox_that_would_render_out_of_order(db_ses
     db_session.flush()
     accepted_run = page.runs[0]
     accepted_run.cached_ocr_run_id = ocr_run.id
-    accepted_run.line_anchors = [45.0, 146.0]
+    # Pitch is 100; extrapolating line 0 one pitch above line 1 (45) lands
+    # at -55, which is where the bug showed up.
+    accepted_run.line_anchors = [45.0, 145.0]
     db_session.commit()
 
     detail = build_review_detail(db_session, page)
     by_n = {l["n"]: l for l in detail["lines"]}
-    assert by_n[0]["y"] < by_n[1]["y"]
-    assert by_n[1]["y"] < by_n[2]["y"]
+    assert by_n[0]["y"] >= 0
+    assert by_n[1]["y"] - by_n[0]["y"] == pytest.approx(100.0)
+    assert by_n[2]["y"] - by_n[1]["y"] == pytest.approx(100.0)
 
 
 def test_build_review_detail_falls_back_to_raw_lines_when_never_edited(db_session, tmp_path):

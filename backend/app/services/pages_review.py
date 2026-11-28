@@ -355,16 +355,6 @@ def build_review_detail(db: Session, page: Page) -> dict:
     # on top of it.
     ordered_anchor_values = [anchor_by_n[k] for k in sorted(anchor_by_n) if anchor_by_n[k] is not None]
     pitch = ordered_anchor_values[1] - ordered_anchor_values[0] if len(ordered_anchor_values) >= 2 else None
-    # A span's own bbox (already real, OCR-matched image coordinates --
-    # the same box drawn around the text on the page image) is a far
-    # better position for an inserted line than any line-grid guess,
-    # whenever one happens to exist for that exact line -- which it
-    # reliably does for the kind of insert this feature was built for:
-    # a date the model skipped as a transcribed line but still raised an
-    # "uncertain"/other flag against (see the date_header backfill --
-    # those flags' `line` was always set to match the backfilled line's
-    # own `n` exactly).
-    bbox_y_by_line = {s.line: s.bbox["y0"] for s in spans if s.bbox}
 
     merged = effective_lines(page)
     lines = []
@@ -372,50 +362,28 @@ def build_review_detail(db: Session, page: Page) -> dict:
         n = line["n"]
         y = anchor_by_n.get(n)
         if n not in raw_ns:
-            # This inserted line's real neighbors' anchors -- used both to
-            # interpolate a position when there's no bbox to go on, and to
-            # keep a bbox-derived position honest: a flag's bbox is found
-            # by searching the *whole page* for its text (see the module
-            # docstring), not scoped to this line at all, so nothing about
-            # it guarantees it falls between the real lines on either side
-            # on the page's own grid. Line positions must be monotonic in
-            # `n` (confirmed wrong on a real page otherwise: a date's own
-            # bbox landed below the very next real line's smoothed anchor,
-            # rendering the date underneath the line that should follow
-            # it), so a bbox outside that range is clamped back into it
-            # rather than trusted as-is.
+            # An inserted line has no OCR row of its own to measure, so it
+            # always goes on the same uniform grid every real line already
+            # sits on (_apply_even_spacing_cadence above), interpolated or
+            # extrapolated from its real neighbors -- never positioned from
+            # a flag's bbox: that's found by searching the *whole page* for
+            # the flag's text (see the module docstring), not scoped to
+            # this line, so it can land anywhere and breaks both the
+            # uniform spacing and the monotonic-in-n ordering the UI
+            # depends on (confirmed live: a date's bbox landed below the
+            # very next real line's own grid anchor).
             before = [v for k, v in anchor_by_n.items() if k < n and v is not None]
             after = [v for k, v in anchor_by_n.items() if k > n and v is not None]
-            half_pitch = pitch / 2 if pitch is not None else 1.0
-            if n in bbox_y_by_line:
-                y = bbox_y_by_line[n]
-                if before and y <= max(before):
-                    y = max(before) + half_pitch
-                if after and y >= min(after):
-                    y = min(after) - half_pitch
-            else:
-                # No real position to go on -- interpolate between this
-                # inserted line's real neighbors' anchors instead, so it
-                # still renders at roughly the right height rather than
-                # collapsing onto (or exactly overlapping) whichever real
-                # line happens to be closest.
-                if before and after:
-                    y = (max(before) + min(after)) / 2
-                elif before and pitch is not None:
-                    y = max(before) + pitch
-                elif after and pitch is not None:
-                    y = min(after) - pitch
-                elif before:
-                    y = max(before)
-                elif after:
-                    y = min(after)
-        if y is not None and y < 0:
-            # Never render above the top of the image -- a half-pitch (or
-            # full-pitch) backoff from the first real anchor can still
-            # overshoot past 0 on a page where that first real line sits
-            # close to the top margin, which is exactly where a date
-            # header usually goes.
-            y = 0.0
+            if before and after:
+                y = (max(before) + min(after)) / 2
+            elif before and pitch is not None:
+                y = max(before) + pitch
+            elif after and pitch is not None:
+                y = min(after) - pitch
+            elif before:
+                y = max(before)
+            elif after:
+                y = min(after)
         lines.append({
             "n": n,
             "text": line["text"],
@@ -423,6 +391,19 @@ def build_review_detail(db: Session, page: Page) -> dict:
             "y": y,
             "inserted": n not in raw_ns,
         })
+
+    # Extrapolating a line above the page's first real anchor (an inserted
+    # line before everything, e.g. a date header) can land below 0 -- never
+    # a per-line clamp (that would compress just that one gap and break the
+    # uniform spacing), but a single shift of *every* line on the page by
+    # the same constant, which preserves every gap exactly and just moves
+    # the whole page's coordinate origin down to fit.
+    y_values = [l["y"] for l in lines if l["y"] is not None]
+    if y_values and min(y_values) < 0:
+        offset = -min(y_values)
+        for l in lines:
+            if l["y"] is not None:
+                l["y"] += offset
 
     candidates = detect_date_candidates(merged, page.notebook.project.languages)
     confirmed_lines = {marker.line_n for marker in page.date_markers}
