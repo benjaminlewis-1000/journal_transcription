@@ -331,3 +331,29 @@ def test_delete_date_marker(client, db_session, tmp_path):
 
     listed = client.get(f"/projects/{project.id}/pages/{page.id}/date-markers", headers=auth_headers(AUTH_SUBJECT)).json()
     assert listed == []
+
+
+def test_get_page_surfaces_date_candidates_and_markers(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "October 27, 2008"}, {"n": 2, "text": "Dear diary"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    project.languages = ["en"]
+    db_session.commit()
+    _add_member(db_session, AUTH_SUBJECT, project.id, "viewer")
+
+    resp = client.get(f"/projects/{project.id}/pages/{page.id}", headers=auth_headers(AUTH_SUBJECT))
+    body = resp.json()
+    assert body["date_markers"] == []
+    assert any(c["iso"] == "2008-10-27" for c in body["date_candidates"])
+
+    _add_member(db_session, "editor-b", project.id, "editor")
+    client.post(
+        f"/projects/{project.id}/pages/{page.id}/date-markers",
+        json={"line_n": 1, "date": "2008-10-27", "raw_text": "October 27, 2008"},
+        headers=auth_headers("editor-b"),
+    )
+
+    resp2 = client.get(f"/projects/{project.id}/pages/{page.id}", headers=auth_headers(AUTH_SUBJECT))
+    body2 = resp2.json()
+    assert len(body2["date_markers"]) == 1
+    # The confirmed line's own candidate no longer needs to nag the human.
+    assert not any(c["line_n"] == 1 for c in body2["date_candidates"])

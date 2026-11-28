@@ -60,6 +60,7 @@ from __future__ import annotations
 from sqlalchemy.orm import Session
 
 from app.models import OcrRun, Page, Run
+from app.services.date_detect import detect_date_candidates
 from app.services.ocr_align import (
     OcrWordLike,
     cluster_rows,
@@ -370,6 +371,9 @@ def build_review_detail(db: Session, page: Page) -> dict:
             "inserted": n not in raw_ns,
         })
 
+    candidates = detect_date_candidates(merged, page.notebook.project.languages)
+    confirmed_lines = {marker.line_n for marker in page.date_markers}
+
     return {
         "page_id": page.id,
         "image_path": page.image_path,
@@ -378,4 +382,16 @@ def build_review_detail(db: Session, page: Page) -> dict:
         "flags": flags,
         "model": accepted_run.model if accepted_run else None,
         "engine": accepted_run.engine if accepted_run else None,
+        "date_markers": [
+            {"id": m.id, "line_n": m.line_n, "date": m.date.isoformat(), "raw_text": m.raw_text}
+            for m in page.date_markers
+        ],
+        # Candidates on a line that already has a confirmed marker are
+        # dropped -- the human already decided that line's date, no need
+        # to keep nagging them about the text that led to it.
+        "date_candidates": [
+            {"line_n": c.line_n, "raw": c.raw, "iso": c.iso, "confidence": c.confidence, "ambiguous_isos": c.ambiguous_isos}
+            for c in candidates
+            if c.line_n not in confirmed_lines
+        ],
     }
