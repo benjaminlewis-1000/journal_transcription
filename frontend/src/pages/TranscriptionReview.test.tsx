@@ -565,6 +565,45 @@ describe("TranscriptionReview", () => {
     );
   });
 
+  it("removes an inserted line but not a real transcribed one", async () => {
+    // Real bug reported live: tapping "+ date" twice by mistake left two
+    // blank inserted lines stacked on each other with no way back out
+    // except leaving one permanently blank.
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await screen.findByText("second line");
+
+    // A real transcribed line never gets a remove button -- only an
+    // inserted one does.
+    expect(screen.queryAllByTitle(/Remove this inserted line/)).toHaveLength(0);
+
+    const insertButtons = screen.getAllByTitle(/Insert a line above this one/);
+    await user.click(insertButtons[0]); // adds an inserted line at n: 0.5
+    await waitFor(() => expect(api.updatePageText).toHaveBeenCalledTimes(1));
+
+    const removeButtons = screen.getAllByTitle(/Remove this inserted line/);
+    expect(removeButtons).toHaveLength(1); // only the one inserted line, not line 1 or 2
+    await user.click(removeButtons[0]);
+
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenLastCalledWith(
+        "p1",
+        "pg1",
+        [
+          { n: 1, text: "Hello wrld", new_paragraph: true },
+          { n: 2, text: "second line", new_paragraph: false },
+        ],
+        false
+      )
+    );
+    expect(screen.queryAllByTitle(/Remove this inserted line/)).toHaveLength(0);
+  });
+
   it("finishing a page opens the one after it in the queue, not the first one", async () => {
     // Real bug: finishing pg2 (the middle page) used to reopen pg1 --
     // "the first item of the filtered queue" isn't the same thing as

@@ -802,6 +802,30 @@ export default function TranscriptionReview() {
     setEditingLineN(newN);
   };
 
+  // Only ever offered for a human-inserted line (never a real transcribed
+  // one -- that would be discarding the model's own output, not undoing an
+  // edit) -- for the mistaken-double-insert case: tapping "+ date"/"+↑"
+  // twice leaves two blank inserted lines stacked on each other with
+  // nothing to tell them apart, and until now there was no way back out
+  // short of leaving one permanently blank.
+  const removeLine = (n: number) => {
+    if (!projectId || !current) return;
+    const next = lines.filter((l) => l.n !== n);
+    setLines(next);
+    autosaveLines(projectId, current.page_id, next);
+    if (editingLineN === n) setEditingLineN(null);
+    // A confirmed date on this exact line is now orphaned -- same failure
+    // mode as the earlier `check_weekday` bug (a flag anchored to a line
+    // that no longer exists, invisible but still blocking Save), so clean
+    // it up here rather than leave it stranded.
+    const marker = dateMarkers.find((m) => m.line_n === n);
+    if (marker) {
+      api.deleteDateMarker(projectId, current.page_id, marker.id).then(() => {
+        setDateMarkers((prev) => prev.filter((m) => m.id !== marker.id));
+      });
+    }
+  };
+
   // Every open flag and every still-unaddressed date candidate (not yet
   // confirmed into a marker, and not dismissed as "not actually a date")
   // has to be dealt with before a page can be marked reviewed -- the
@@ -1165,6 +1189,18 @@ export default function TranscriptionReview() {
                   >
                     +↑
                   </Button>
+                  {line.inserted && (
+                    <Button
+                      size="compact-xs"
+                      variant="subtle"
+                      color="red"
+                      title="Remove this inserted line (e.g. an accidental duplicate)"
+                      style={{ opacity: 0.35, minWidth: 18, padding: 0, fontSize: 11 }}
+                      onClick={() => removeLine(line.n)}
+                    >
+                      ×
+                    </Button>
+                  )}
                   {isEditing ? (
                     <Group gap={4} wrap="nowrap" align="flex-start">
                       <TextInput
