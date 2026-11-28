@@ -90,6 +90,7 @@ export interface DateCandidate {
   iso: string | null; // null when confidence is "ambiguous" -- see ambiguous_isos
   confidence: "high" | "ambiguous";
   ambiguous_isos: string[] | null;
+  weekday_note: string | null; // set when the line also names a weekday that doesn't match the calendar for `iso`
 }
 
 export interface ReviewFlag {

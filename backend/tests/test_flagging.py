@@ -1,31 +1,9 @@
 from app.services.flagging import (
-    check_weekday,
     collect_flags,
     flags_from_disagreement,
     flags_from_model_output,
     flags_from_vision,
 )
-
-
-def test_check_weekday_matches_real_calendar():
-    # 2010-03-25 was actually a Thursday.
-    assert check_weekday("2010-03-25", "Thursday") is None
-
-
-def test_check_weekday_flags_mismatch():
-    flag = check_weekday("2010-03-25", "Friday")
-    assert flag is not None
-    assert "Thursday" in flag.reason
-
-
-def test_check_weekday_flags_unparseable_date():
-    flag = check_weekday("not-a-date", "Thursday")
-    assert flag is not None
-
-
-def test_check_weekday_ignores_missing_fields():
-    assert check_weekday(None, "Thursday") is None
-    assert check_weekday("2010-03-25", None) is None
 
 
 def test_flags_from_model_output_reads_uncertain_list():
@@ -147,12 +125,10 @@ def test_flags_from_vision_defaults_missing_confidence_to_fully_trusted():
 def test_collect_flags_combines_all_sources():
     page_json = {
         "uncertain": [{"line": 1, "text": "x", "alts": [], "reason": "unclear"}],
-        "date_header": {"iso": "2010-03-25", "weekday": "Monday"},  # wrong on purpose
-        "lines": [{"n": 2, "text": "a"}],
+        "lines": [{"n": 1, "text": "x"}, {"n": 2, "text": "a"}],
     }
     disagreement = {"lines": [{"n": 2, "text": "b"}]}
     flags = collect_flags(page_json, disagreement)
     reasons = [f.reason for f in flags]
     assert any("unclear" in r for r in reasons)
     assert any("disagreement" in r for r in reasons)
-    assert any("Thursday" in r for r in reasons)

@@ -390,7 +390,14 @@ def build_review_detail(db: Session, page: Page) -> dict:
         # dropped -- the human already decided that line's date, no need
         # to keep nagging them about the text that led to it.
         "date_candidates": [
-            {"line_n": c.line_n, "raw": c.raw, "iso": c.iso, "confidence": c.confidence, "ambiguous_isos": c.ambiguous_isos}
+            {
+                "line_n": c.line_n,
+                "raw": c.raw,
+                "iso": c.iso,
+                "confidence": c.confidence,
+                "ambiguous_isos": c.ambiguous_isos,
+                "weekday_note": c.weekday_note,
+            }
             for c in candidates
             if c.line_n not in confirmed_lines
         ],

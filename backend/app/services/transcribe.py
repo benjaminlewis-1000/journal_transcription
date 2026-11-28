@@ -28,7 +28,6 @@ Transcribe this handwritten journal page image exactly as written, preserving
 line breaks. Return ONLY JSON matching this shape, nothing else:
 
 {
-  "date_header": {"raw": "<as written, or null>", "iso": "<YYYY-MM-DD or null>", "weekday": "<or null>"},
   "starts_mid_sentence": <bool>,
   "ends_mid_sentence": <bool>,
   "lines": [{"n": <line number>, "text": "<transcribed line>", "new_paragraph": <bool>}],
@@ -38,6 +37,16 @@ line breaks. Return ONLY JSON matching this shape, nothing else:
   "underlined": [{"line": <n>, "text": "<underlined text>"}],
   "non_english": [{"line": <n>, "text": "<span>", "lang": "<ISO 639-1 code>"}]
 }
+
+A date at the top of the page (or anywhere else on it) is not a separate
+field -- transcribe it as an ordinary numbered line in "lines", exactly
+like any other line of handwriting, in whatever language and format it's
+actually written in. Don't parse or normalize it yourself; a later pass
+reads the transcribed text and handles that. Any word or phrase in that
+line you're not confident about (an unclear year digit, an ambiguous
+weekday) goes in "uncertain" like anywhere else, anchored to that line's
+own real line number -- never a placeholder line number for anything
+that doesn't otherwise appear in "lines".
 
 "new_paragraph" is true for the first line of a new paragraph (a visible
 indent, a blank line before it, or just a clear topic shift) and false for
@@ -51,8 +60,7 @@ letters themselves weren't ambiguous. Leave it empty if nothing reads
 strangely; don't force entries here.
 
 List every word or phrase you are not confident about in "uncertain" — it is
-far better to over-flag than to silently guess. Date headers may be in
-Portuguese (e.g. "25 Março 2010"); parse them to ISO regardless of language.
+far better to over-flag than to silently guess.
 """
 
 MAX_BATCH_PAYLOAD_BYTES = 256 * 1024 * 1024

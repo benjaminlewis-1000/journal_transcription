@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from dataclasses import dataclass
+from datetime import date as _date
 
 MONTHS_BY_LANG: dict[str, dict[str, int]] = {
     "en": {
@@ -34,6 +35,27 @@ MONTHS_BY_LANG: dict[str, dict[str, int]] = {
     },
 }
 
+# Python's date.weekday(): Monday=0 .. Sunday=6. Names below are kept
+# accent-stripped/lowercased, same convention as MONTHS_BY_LANG.
+WEEKDAYS_BY_LANG: dict[str, dict[str, int]] = {
+    "en": {
+        "monday": 0, "mon": 0, "tuesday": 1, "tue": 1, "tues": 1,
+        "wednesday": 2, "wed": 2, "thursday": 3, "thu": 3, "thurs": 3,
+        "friday": 4, "fri": 4, "saturday": 5, "sat": 5, "sunday": 6, "sun": 6,
+    },
+    "pt": {
+        "segunda-feira": 0, "segunda": 0, "seg": 0,
+        "terca-feira": 1, "terca": 1, "ter": 1,
+        "quarta-feira": 2, "quarta": 2, "qua": 2,
+        "quinta-feira": 3, "quinta": 3, "qui": 3,
+        "sexta-feira": 4, "sexta": 4, "sex": 4,
+        "sabado": 5, "sab": 5,
+        "domingo": 6, "dom": 6,
+    },
+}
+
+ENGLISH_WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
 
 def _strip_accents(s: str) -> str:
     return "".join(c for c in unicodedata.normalize("NFD", s) if unicodedata.category(c) != "Mn")
@@ -46,6 +68,37 @@ class DateCandidate:
     iso: str | None  # None when ambiguous (two plausible readings, see `ambiguous_isos`)
     confidence: str  # "high" | "ambiguous"
     ambiguous_isos: list[str] | None = None
+    # Set when the same line also names a weekday and it doesn't match
+    # what the calendar says that iso date actually falls on -- the
+    # date itself might still be right (the weekday word is just as
+    # likely to be the misread one), so this never changes `confidence`
+    # on its own, just surfaces the inconsistency for a human to judge.
+    weekday_note: str | None = None
+
+
+def _find_weekday(line_text: str, languages: list[str]) -> tuple[str, int] | None:
+    names = set()
+    for lang in languages:
+        names.update(WEEKDAYS_BY_LANG.get(lang, {}).keys())
+    if not names:
+        return None
+    alternation = "|".join(sorted(names, key=len, reverse=True))
+    m = re.search(rf"\b({alternation})\b", _strip_accents(line_text), re.IGNORECASE)
+    if not m:
+        return None
+    norm = _strip_accents(m.group(1)).lower()
+    for lang in languages:
+        table = WEEKDAYS_BY_LANG.get(lang, {})
+        if norm in table:
+            return m.group(1), table[norm]
+    return None
+
+
+def _weekday_mismatch_note(iso: str, found_weekday: int) -> str | None:
+    actual = _date.fromisoformat(iso).weekday()
+    if actual == found_weekday:
+        return None
+    return f"calendar says {iso} is a {ENGLISH_WEEKDAY_NAMES[actual]}, not {ENGLISH_WEEKDAY_NAMES[found_weekday]}"
 
 
 _ISO_RE = re.compile(r"\b(\d{4})-(\d{2})-(\d{2})\b")
@@ -178,13 +231,28 @@ def detect_date_candidates(lines: list[dict], languages: list[str]) -> list[Date
         text = line.get("text", "")
         if not text.strip():
             continue
-        for c in _try_iso(text):
-            c.line_n = line["n"]
-            candidates.append(c)
-        for c in _try_month_name(text, languages):
-            c.line_n = line["n"]
-            candidates.append(c)
-        for c in _try_numeric(text, default_month_first):
+        line_candidates = _try_iso(text) + _try_month_name(text, languages) + _try_numeric(text, default_month_first)
+        if not line_candidates:
+            continue
+
+        weekday_match = _find_weekday(text, languages)
+        if weekday_match:
+            _, weekday_num = weekday_match
+            for c in line_candidates:
+                if c.confidence == "ambiguous" and c.ambiguous_isos:
+                    # The weekday word, if present, can resolve the
+                    # MM/DD-vs-DD/MM ambiguity outright: if exactly one
+                    # of the two readings actually falls on that
+                    # weekday, that's almost certainly the real one.
+                    matching = [iso for iso in c.ambiguous_isos if _date.fromisoformat(iso).weekday() == weekday_num]
+                    if len(matching) == 1:
+                        c.iso = matching[0]
+                        c.confidence = "high"
+                        c.ambiguous_isos = None
+                elif c.iso:
+                    c.weekday_note = _weekday_mismatch_note(c.iso, weekday_num)
+
+        for c in line_candidates:
             c.line_n = line["n"]
             candidates.append(c)
     return candidates

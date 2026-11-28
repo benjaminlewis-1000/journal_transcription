@@ -561,7 +561,13 @@ function DateChip({
   const [opened, setOpened] = useState(false);
   const [draft, setDraft] = useState("");
 
-  const color = marker ? "green" : candidate?.confidence === "ambiguous" ? "orange" : candidate ? "blue" : "gray";
+  const color = marker
+    ? "green"
+    : candidate?.confidence === "ambiguous" || candidate?.weekday_note
+      ? "orange"
+      : candidate
+        ? "blue"
+        : "gray";
   const label = marker ? marker.date : candidate?.iso ?? (candidate ? "date?" : "+ date");
 
   const toggle = () => {
@@ -590,6 +596,11 @@ function DateChip({
           {candidate && !marker && (
             <Text size="xs" c="dimmed">
               Detected from "{candidate.raw}"
+            </Text>
+          )}
+          {candidate?.weekday_note && !marker && (
+            <Text size="xs" c="orange">
+              ⚠ {candidate.weekday_note}
             </Text>
           )}
           {candidate?.confidence === "ambiguous" && candidate.ambiguous_isos && !marker && (
@@ -798,6 +809,8 @@ export default function TranscriptionReview() {
   // is supposed to look at, so "reviewed" shouldn't mean "I clicked
   // save" while some are still sitting there unaddressed.
   const openFlags = flags.filter((f) => f.status === "open" && f.text !== "");
+  const lineNs = new Set(lines.map((l) => l.n));
+  const orphanFlags = groupOverlappingFlags(openFlags.filter((f) => !lineNs.has(f.line)));
   const unaddressedDateCandidates = dateCandidates.filter(
     (c) => !dismissedCandidateLines.has(c.line_n) && !dateMarkers.some((m) => m.line_n === c.line_n)
   );
@@ -940,6 +953,33 @@ export default function TranscriptionReview() {
               Transcribed with {current.model}
               {current.engine ? ` (${current.engine})` : ""}
             </Badge>
+          )}
+          {/* A flag whose `line` doesn't match any of the page's current
+              lines (e.g. one the model raised against a header/margin
+              area it never actually included as a real transcribed
+              line) would otherwise never render anywhere -- invisible,
+              but still an open flag blocking Save (confirmed on a real
+              page: a1968365's date flag, line 0, with no line 0 in its
+              own transcription at all). Surfaced here instead so it's
+              always resolvable. */}
+          {orphanFlags.length > 0 && (
+            <Group gap="xs" wrap="wrap">
+              {orphanFlags.map((group) => (
+                <FlagPopover
+                  key={groupKey(group)}
+                  flags={group}
+                  label={
+                    <>
+                      &nbsp;⚠&nbsp;(unanchored) {Array.from(new Set(group.map((f) => f.text))).join(" / ")}&nbsp;
+                    </>
+                  }
+                  isOpen={activeFlagId === groupKey(group)}
+                  onOpenChange={(open) => setActiveFlagId(open ? groupKey(group) : null)}
+                  onResolve={(replacement, lang) => resolveFlagGroup(group, replacement, lang)}
+                  fontSizePx={fontSizePx}
+                />
+              ))}
+            </Group>
           )}
           <Group align="flex-start" gap="xl" wrap="nowrap">
           <Box

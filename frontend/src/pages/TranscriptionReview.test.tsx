@@ -75,7 +75,7 @@ describe("TranscriptionReview", () => {
     const page: ReviewPage = {
       ...PAGE,
       date_markers: [],
-      date_candidates: [{ line_n: 2, raw: "second line", iso: "2010-03-25", confidence: "high", ambiguous_isos: null }],
+      date_candidates: [{ line_n: 2, raw: "second line", iso: "2010-03-25", confidence: "high", ambiguous_isos: null, weekday_note: null }],
     };
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
@@ -521,7 +521,7 @@ describe("TranscriptionReview", () => {
       lines: [{ n: 1, text: "October 27, 2008", new_paragraph: true, y: null }],
       flags: [],
       date_markers: [],
-      date_candidates: [{ line_n: 1, raw: "October 27, 2008", iso: "2008-10-27", confidence: "high", ambiguous_isos: null }],
+      date_candidates: [{ line_n: 1, raw: "October 27, 2008", iso: "2008-10-27", confidence: "high", ambiguous_isos: null, weekday_note: null }],
     };
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
@@ -563,5 +563,45 @@ describe("TranscriptionReview", () => {
         false
       )
     );
+  });
+
+  it("surfaces a flag anchored to a line that doesn't exist on the page, and resolves it", async () => {
+    // Real bug this guards against: a flag whose `line` matches nothing
+    // in `lines` (e.g. the old date-header weekday check's line: 0
+    // sentinel) used to never render anywhere, yet still counted as an
+    // open flag blocking Save.
+    const page: ReviewPage = {
+      ...PAGE,
+      flags: [
+        {
+          id: "orphan1",
+          line: 0,
+          text: "10/27/2008",
+          alts: ["10/27/2000"],
+          reason: "year digit uncertain",
+          status: "open",
+          kind: "uncertain",
+          lang: null,
+          bbox: null,
+          bbox_approx: false,
+        },
+      ],
+    };
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(page);
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    const saveButton = await screen.findByRole("button", { name: /save/i });
+    expect(saveButton).toBeDisabled();
+
+    await user.click(await screen.findByText(/unanchored/i));
+    await user.click(await screen.findByRole("button", { name: "Accept as-is" }));
+
+    await waitFor(() => expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "orphan1", { acceptAlt: undefined, customText: undefined }));
+    expect(saveButton).not.toBeDisabled();
   });
 });

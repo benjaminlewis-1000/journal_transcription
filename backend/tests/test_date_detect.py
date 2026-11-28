@@ -58,3 +58,41 @@ def test_skips_a_language_with_no_month_table_falling_back_to_english():
     lines = [{"n": 1, "text": "October 27, 2008"}]
     candidates = detect_date_candidates(lines, ["xx"])  # unknown/unsupported code
     assert any(c.iso == "2008-10-27" for c in candidates)
+
+
+def test_flags_a_weekday_that_does_not_match_the_calendar():
+    # 2010-03-25 was actually a Thursday, not a Friday.
+    lines = [{"n": 1, "text": "25 March 2010 Friday"}]
+    candidates = detect_date_candidates(lines, ["en"])
+    c = next(c for c in candidates if c.iso == "2010-03-25")
+    assert c.confidence == "high"  # the date reading itself isn't in doubt
+    assert c.weekday_note is not None
+    assert "Thursday" in c.weekday_note
+    assert "Friday" in c.weekday_note
+
+
+def test_does_not_flag_a_weekday_that_matches_the_calendar():
+    lines = [{"n": 1, "text": "25 March 2010 Thursday"}]
+    candidates = detect_date_candidates(lines, ["en"])
+    c = next(c for c in candidates if c.iso == "2010-03-25")
+    assert c.weekday_note is None
+
+
+def test_weekday_resolves_an_ambiguous_numeric_date():
+    # 03/04/2010 is ambiguous (March 4 or April 3) -- 2010-03-04 was a
+    # Thursday and 2010-04-03 was a Saturday, so "Thursday" on the same
+    # line should resolve it to the March 4 reading.
+    lines = [{"n": 1, "text": "03/04/2010, Thursday"}]
+    candidates = detect_date_candidates(lines, ["en"])
+    assert len(candidates) == 1
+    c = candidates[0]
+    assert c.confidence == "high"
+    assert c.iso == "2010-03-04"
+    assert c.ambiguous_isos is None
+
+
+def test_portuguese_weekday_name_is_recognized():
+    lines = [{"n": 1, "text": "25 de Marco de 2010, quinta-feira"}]
+    candidates = detect_date_candidates(lines, ["pt"])
+    c = next(c for c in candidates if c.iso == "2010-03-25")
+    assert c.weekday_note is None  # 2010-03-25 really was a Thursday (quinta-feira)

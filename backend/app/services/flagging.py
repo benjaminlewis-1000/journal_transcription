@@ -3,15 +3,18 @@
 1. The model listed it in `uncertain`.
 2. Two readings disagree (two models' transcriptions diffed with difflib).
 3. Phase 2: Google Vision gave the word low confidence or read it differently.
-4. The date header's weekday doesn't match the calendar for the parsed date.
+
+A date's weekday-vs-calendar consistency check used to live here, keyed to
+the old page-level `date_header` field -- it's now part of
+app/services/date_detect.py instead, since a header date is just a normal
+transcribed line now (see transcribe.py's TRANSCRIPTION_PROMPT), not a
+separate structured field this module needs to know about.
 """
 from __future__ import annotations
 
-import calendar
 import difflib
 import re
 from dataclasses import dataclass, field
-from datetime import date
 
 VISION_CONFIDENCE_THRESHOLD = 0.75
 
@@ -147,32 +150,8 @@ def flags_from_vision(ocr_words: list[dict]) -> list[FlaggedSpan]:
     ]
 
 
-def check_weekday(iso_date: str | None, weekday_raw: str | None) -> FlaggedSpan | None:
-    if not iso_date or not weekday_raw:
-        return None
-    try:
-        parsed = date.fromisoformat(iso_date)
-    except ValueError:
-        return FlaggedSpan(line=0, text=iso_date, reason="date header did not parse as ISO date")
-
-    actual_weekday = calendar.day_name[parsed.weekday()]
-    if actual_weekday.lower()[:3] != weekday_raw.strip().lower()[:3]:
-        return FlaggedSpan(
-            line=0,
-            text=f"{iso_date} ({weekday_raw})",
-            reason=f"calendar says {iso_date} is a {actual_weekday}, not {weekday_raw}",
-        )
-    return None
-
-
 def collect_flags(page_json: dict, disagreement_json: dict | None = None) -> list[FlaggedSpan]:
     flags = flags_from_model_output(page_json)
     if disagreement_json:
         flags += flags_from_disagreement(page_json.get("lines", []), disagreement_json.get("lines", []))
-
-    header = page_json.get("date_header") or {}
-    weekday_flag = check_weekday(header.get("iso"), header.get("weekday"))
-    if weekday_flag:
-        flags.append(weekday_flag)
-
     return flags
