@@ -355,6 +355,16 @@ def build_review_detail(db: Session, page: Page) -> dict:
     # on top of it.
     ordered_anchor_values = [anchor_by_n[k] for k in sorted(anchor_by_n) if anchor_by_n[k] is not None]
     pitch = ordered_anchor_values[1] - ordered_anchor_values[0] if len(ordered_anchor_values) >= 2 else None
+    # A span's own bbox (already real, OCR-matched image coordinates --
+    # the same box drawn around the text on the page image) is a far
+    # better position for an inserted line than any line-grid guess,
+    # whenever one happens to exist for that exact line -- which it
+    # reliably does for the kind of insert this feature was built for:
+    # a date the model skipped as a transcribed line but still raised an
+    # "uncertain"/other flag against (see the date_header backfill --
+    # those flags' `line` was always set to match the backfilled line's
+    # own `n` exactly).
+    bbox_y_by_line = {s.line: s.bbox["y0"] for s in spans if s.bbox}
 
     merged = effective_lines(page)
     lines = []
@@ -362,23 +372,26 @@ def build_review_detail(db: Session, page: Page) -> dict:
         n = line["n"]
         y = anchor_by_n.get(n)
         if n not in raw_ns:
-            # An inserted line (not in raw_lines, so no computed anchor of
-            # its own) -- interpolate between its real neighbors' anchors
-            # so it still renders at roughly the right height on the page
-            # image, rather than collapsing onto (or exactly overlapping)
-            # whichever real line happens to be closest.
-            before = [v for k, v in anchor_by_n.items() if k < n and v is not None]
-            after = [v for k, v in anchor_by_n.items() if k > n and v is not None]
-            if before and after:
-                y = (max(before) + min(after)) / 2
-            elif before and pitch is not None:
-                y = max(before) + pitch
-            elif after and pitch is not None:
-                y = min(after) - pitch
-            elif before:
-                y = max(before)
-            elif after:
-                y = min(after)
+            if n in bbox_y_by_line:
+                y = bbox_y_by_line[n]
+            else:
+                # No real position to go on -- interpolate between this
+                # inserted line's real neighbors' anchors instead, so it
+                # still renders at roughly the right height rather than
+                # collapsing onto (or exactly overlapping) whichever real
+                # line happens to be closest.
+                before = [v for k, v in anchor_by_n.items() if k < n and v is not None]
+                after = [v for k, v in anchor_by_n.items() if k > n and v is not None]
+                if before and after:
+                    y = (max(before) + min(after)) / 2
+                elif before and pitch is not None:
+                    y = max(before) + pitch
+                elif after and pitch is not None:
+                    y = min(after) - pitch
+                elif before:
+                    y = max(before)
+                elif after:
+                    y = min(after)
         lines.append({
             "n": n,
             "text": line["text"],

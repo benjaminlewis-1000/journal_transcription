@@ -270,6 +270,42 @@ def test_build_review_detail_extrapolates_an_inserted_line_before_the_first_real
     assert by_n[0.5]["inserted"] is True
 
 
+def test_build_review_detail_positions_an_inserted_line_from_its_own_flags_bbox(db_session, tmp_path):
+    """An inserted line with a flag anchored to its exact `n` (the
+    date_header backfill's case: a span with `line: 0` and a real,
+    already-computed bbox) should be positioned from that bbox directly
+    -- real OCR-matched image coordinates -- rather than guessed from
+    the body text's line-to-line pitch, which can land it off the top
+    of the page entirely for a line inserted above everything else.
+    """
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "First real line here", "new_paragraph": True},
+            {"n": 2, "text": "Second real line here", "new_paragraph": False},
+        ]
+    }
+    span = Span(line=0, text="10/27/2008", alts=["10/27/2000"], reason="year uncertain", kind="uncertain", bbox={"x0": 100, "y0": 20, "x1": 300, "y1": 60})
+    page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+    page.text.lines_json = [{"n": 0, "text": "10/27/2008", "new_paragraph": True}]
+
+    # Cache already populated and already matching the current OCR run
+    # (the real condition on an already-reviewed page like a1968365) --
+    # so ensure_review_cache no-ops and build_review_detail reads the
+    # span's bbox as-is, exactly like it would in production.
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db_session.add(ocr_run)
+    db_session.flush()
+    accepted_run = page.runs[0]
+    accepted_run.cached_ocr_run_id = ocr_run.id
+    accepted_run.line_anchors = [200.0, 300.0]
+    db_session.commit()
+
+    detail = build_review_detail(db_session, page)
+    by_n = {l["n"]: l for l in detail["lines"]}
+    assert by_n[0]["y"] == 20  # the span's own bbox y0, not a pitch-extrapolated guess
+    assert by_n[0]["y"] < by_n[1]["y"]
+
+
 def test_build_review_detail_falls_back_to_raw_lines_when_never_edited(db_session, tmp_path):
     raw_json = {"lines": [{"n": 1, "text": "Never touched", "new_paragraph": True}]}
     page = _make_page_with_run(db_session, tmp_path, raw_json)
