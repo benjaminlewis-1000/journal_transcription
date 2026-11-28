@@ -229,6 +229,47 @@ def test_build_review_detail_shows_edited_line_text_not_the_original_transcripti
     assert [line["text"] for line in detail["lines"]] == ["Original first line", "Edited second line"]
 
 
+def test_build_review_detail_extrapolates_an_inserted_line_before_the_first_real_one(db_session, tmp_path):
+    """A line inserted before line 1 (e.g. a date the model never
+    transcribed at all -- see effective_lines) has no "before" neighbor
+    to interpolate from. It used to fall back to the same y as its one
+    real neighbor (line 1), rendering directly on top of it -- it should
+    instead be placed one line-pitch above, using the page's own
+    established uniform spacing.
+    """
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "First real line here", "new_paragraph": True},
+            {"n": 2, "text": "Second real line here", "new_paragraph": False},
+            {"n": 3, "text": "Third real line here", "new_paragraph": False},
+        ]
+    }
+    page = _make_page_with_run(db_session, tmp_path, raw_json)
+    page.text.lines_json = [{"n": 0.5, "text": "10/27/2008", "new_paragraph": True}]
+    db_session.commit()
+
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db_session.add(ocr_run)
+    db_session.flush()
+    words = "First real line here".split() + "Second real line here".split() + "Third real line here".split()
+    for i, text in enumerate(words):
+        db_session.add(
+            OcrWord(
+                ocr_run_id=ocr_run.id,
+                line=0,
+                text=text,
+                bbox={"vertices": [{"x": 0, "y": i * 20}, {"x": 90, "y": i * 20}, {"x": 90, "y": i * 20 + 15}, {"x": 0, "y": i * 20 + 15}]},
+            )
+        )
+    db_session.commit()
+
+    detail = build_review_detail(db_session, page)
+    by_n = {l["n"]: l for l in detail["lines"]}
+    pitch = by_n[2]["y"] - by_n[1]["y"]
+    assert by_n[0.5]["y"] == by_n[1]["y"] - pitch
+    assert by_n[0.5]["inserted"] is True
+
+
 def test_build_review_detail_falls_back_to_raw_lines_when_never_edited(db_session, tmp_path):
     raw_json = {"lines": [{"n": 1, "text": "Never touched", "new_paragraph": True}]}
     page = _make_page_with_run(db_session, tmp_path, raw_json)

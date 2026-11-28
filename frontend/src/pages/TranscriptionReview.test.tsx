@@ -565,6 +565,32 @@ describe("TranscriptionReview", () => {
     );
   });
 
+  it("finishing a page opens the one after it in the queue, not the first one", async () => {
+    // Real bug: finishing pg2 (the middle page) used to reopen pg1 --
+    // "the first item of the filtered queue" isn't the same thing as
+    // "the item that came after the one just finished."
+    const pageFor = (id: string): ReviewPage => ({ ...PAGE, page_id: id, flags: [], lines: [{ n: 1, text: "x", new_paragraph: true, y: null }] });
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg3", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+    ]);
+    vi.mocked(api.getPage).mockImplementation((_projectId: string, pageId: string) => Promise.resolve(pageFor(pageId)));
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await screen.findByText("pg1"); // auto-opened as the queue's first page
+
+    await user.click(screen.getByText("pg2"));
+    await screen.findByText("x");
+    await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg2"));
+
+    await user.click(await screen.findByRole("button", { name: /save/i }));
+
+    await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg3"));
+  });
+
   it("surfaces a flag anchored to a line that doesn't exist on the page, and resolves it", async () => {
     // Real bug this guards against: a flag whose `line` matches nothing
     // in `lines` (e.g. the old date-header weekday check's line: 0

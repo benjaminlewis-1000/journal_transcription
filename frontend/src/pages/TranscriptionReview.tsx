@@ -825,12 +825,18 @@ export default function TranscriptionReview() {
         lines.map((l) => ({ n: l.n, text: l.text, new_paragraph: l.new_paragraph }))
       )
       .then(() => {
+        // Finishing a page should drop straight into the next one in
+        // the queue -- the one that actually follows it in sidebar
+        // order, not just "whatever's first" (remaining[0] was always
+        // the *first* item of the filtered queue, which only happened
+        // to be the next one when the page being saved was already at
+        // the front). Wraps to the start if the saved page was last.
+        const idx = queue.findIndex((item) => item.page_id === current.page_id);
         const remaining = queue.filter((item) => item.page_id !== current.page_id);
         setQueue(remaining);
-        // Finishing a page should drop straight into the next one in
-        // the queue, not back to a blank screen.
-        if (remaining.length > 0) {
-          openPage(remaining[0].page_id);
+        const next = idx >= 0 && idx < queue.length - 1 ? queue[idx + 1] : remaining[0];
+        if (next) {
+          openPage(next.page_id);
         } else {
           setCurrent(null);
         }

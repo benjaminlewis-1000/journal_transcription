@@ -345,6 +345,17 @@ def build_review_detail(db: Session, page: Page) -> dict:
     # by `n` instead of position.
     anchor_by_n = {raw_lines[i]["n"]: anchors[i] for i in range(len(raw_lines))}
     raw_ns = set(anchor_by_n)
+    # The page's uniform line-to-line pitch (see _apply_even_spacing_cadence
+    # above, which already puts every real anchor on one consistent grid)
+    # -- recovered from any two consecutive real anchors rather than
+    # assumed, since the "no rows detected" fallback earlier in this
+    # function skips that smoothing. Needed below so a line inserted
+    # *before* the first real line (or after the last) can be placed one
+    # pitch away from its one real neighbor, instead of landing exactly
+    # on top of it.
+    ordered_anchor_values = [anchor_by_n[k] for k in sorted(anchor_by_n) if anchor_by_n[k] is not None]
+    pitch = ordered_anchor_values[1] - ordered_anchor_values[0] if len(ordered_anchor_values) >= 2 else None
+
     merged = effective_lines(page)
     lines = []
     for line in merged:
@@ -354,11 +365,16 @@ def build_review_detail(db: Session, page: Page) -> dict:
             # An inserted line (not in raw_lines, so no computed anchor of
             # its own) -- interpolate between its real neighbors' anchors
             # so it still renders at roughly the right height on the page
-            # image, rather than collapsing to the top.
+            # image, rather than collapsing onto (or exactly overlapping)
+            # whichever real line happens to be closest.
             before = [v for k, v in anchor_by_n.items() if k < n and v is not None]
             after = [v for k, v in anchor_by_n.items() if k > n and v is not None]
             if before and after:
                 y = (max(before) + min(after)) / 2
+            elif before and pitch is not None:
+                y = max(before) + pitch
+            elif after and pitch is not None:
+                y = min(after) - pitch
             elif before:
                 y = max(before)
             elif after:
