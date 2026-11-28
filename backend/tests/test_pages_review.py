@@ -251,6 +251,11 @@ def test_build_review_detail_extrapolates_an_inserted_line_before_the_first_real
     ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
     db_session.add(ocr_run)
     db_session.flush()
+    # Offset every word well below 0 so line 1's own anchor isn't near the
+    # top-of-image floor -- otherwise extrapolating one pitch above it
+    # would get clamped to 0 (see the module docstring on the y<0 floor),
+    # masking the pitch-based extrapolation this test actually checks.
+    y_offset = 200
     words = "First real line here".split() + "Second real line here".split() + "Third real line here".split()
     for i, text in enumerate(words):
         db_session.add(
@@ -258,7 +263,7 @@ def test_build_review_detail_extrapolates_an_inserted_line_before_the_first_real
                 ocr_run_id=ocr_run.id,
                 line=0,
                 text=text,
-                bbox={"vertices": [{"x": 0, "y": i * 20}, {"x": 90, "y": i * 20}, {"x": 90, "y": i * 20 + 15}, {"x": 0, "y": i * 20 + 15}]},
+                bbox={"vertices": [{"x": 0, "y": y_offset + i * 20}, {"x": 90, "y": y_offset + i * 20}, {"x": 90, "y": y_offset + i * 20 + 15}, {"x": 0, "y": y_offset + i * 20 + 15}]},
             )
         )
     db_session.commit()
@@ -304,6 +309,40 @@ def test_build_review_detail_positions_an_inserted_line_from_its_own_flags_bbox(
     by_n = {l["n"]: l for l in detail["lines"]}
     assert by_n[0]["y"] == 20  # the span's own bbox y0, not a pitch-extrapolated guess
     assert by_n[0]["y"] < by_n[1]["y"]
+
+
+def test_build_review_detail_clamps_a_bbox_that_would_render_out_of_order(db_session, tmp_path):
+    """The bug reported live on a1968365: the date's own flag bbox was
+    found by searching the whole page for its text (see the module
+    docstring), landed *below* line 1's own grid-smoothed anchor, and so
+    rendered underneath the line that's supposed to follow it. Line
+    positions must be monotonic in `n` -- an out-of-range bbox is pulled
+    back between its real neighbors rather than trusted as-is.
+    """
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "First real line here", "new_paragraph": True},
+            {"n": 2, "text": "Second real line here", "new_paragraph": False},
+        ]
+    }
+    # bbox y0 (76) is *past* line 1's own anchor (45) -- exactly the
+    # inverted-order case seen live.
+    span = Span(line=0, text="10/27/2008", alts=None, reason="year uncertain", kind="uncertain", bbox={"x0": 100, "y0": 76, "x1": 300, "y1": 100})
+    page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+    page.text.lines_json = [{"n": 0, "text": "10/27/2008", "new_paragraph": True}]
+
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db_session.add(ocr_run)
+    db_session.flush()
+    accepted_run = page.runs[0]
+    accepted_run.cached_ocr_run_id = ocr_run.id
+    accepted_run.line_anchors = [45.0, 146.0]
+    db_session.commit()
+
+    detail = build_review_detail(db_session, page)
+    by_n = {l["n"]: l for l in detail["lines"]}
+    assert by_n[0]["y"] < by_n[1]["y"]
+    assert by_n[1]["y"] < by_n[2]["y"]
 
 
 def test_build_review_detail_falls_back_to_raw_lines_when_never_edited(db_session, tmp_path):

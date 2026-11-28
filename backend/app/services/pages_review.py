@@ -372,16 +372,33 @@ def build_review_detail(db: Session, page: Page) -> dict:
         n = line["n"]
         y = anchor_by_n.get(n)
         if n not in raw_ns:
+            # This inserted line's real neighbors' anchors -- used both to
+            # interpolate a position when there's no bbox to go on, and to
+            # keep a bbox-derived position honest: a flag's bbox is found
+            # by searching the *whole page* for its text (see the module
+            # docstring), not scoped to this line at all, so nothing about
+            # it guarantees it falls between the real lines on either side
+            # on the page's own grid. Line positions must be monotonic in
+            # `n` (confirmed wrong on a real page otherwise: a date's own
+            # bbox landed below the very next real line's smoothed anchor,
+            # rendering the date underneath the line that should follow
+            # it), so a bbox outside that range is clamped back into it
+            # rather than trusted as-is.
+            before = [v for k, v in anchor_by_n.items() if k < n and v is not None]
+            after = [v for k, v in anchor_by_n.items() if k > n and v is not None]
+            half_pitch = pitch / 2 if pitch is not None else 1.0
             if n in bbox_y_by_line:
                 y = bbox_y_by_line[n]
+                if before and y <= max(before):
+                    y = max(before) + half_pitch
+                if after and y >= min(after):
+                    y = min(after) - half_pitch
             else:
                 # No real position to go on -- interpolate between this
                 # inserted line's real neighbors' anchors instead, so it
                 # still renders at roughly the right height rather than
                 # collapsing onto (or exactly overlapping) whichever real
                 # line happens to be closest.
-                before = [v for k, v in anchor_by_n.items() if k < n and v is not None]
-                after = [v for k, v in anchor_by_n.items() if k > n and v is not None]
                 if before and after:
                     y = (max(before) + min(after)) / 2
                 elif before and pitch is not None:
@@ -392,6 +409,13 @@ def build_review_detail(db: Session, page: Page) -> dict:
                     y = max(before)
                 elif after:
                     y = min(after)
+        if y is not None and y < 0:
+            # Never render above the top of the image -- a half-pitch (or
+            # full-pitch) backoff from the first real anchor can still
+            # overshoot past 0 on a page where that first real line sits
+            # close to the top margin, which is exactly where a date
+            # header usually goes.
+            y = 0.0
         lines.append({
             "n": n,
             "text": line["text"],
