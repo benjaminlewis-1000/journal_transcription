@@ -265,9 +265,23 @@ class Run(Base):
     # redo on every page view. Valid only while cached_ocr_run_id still
     # matches the page's current OcrRun; a newer OCR run (or a different
     # Run becoming the accepted one, which has its own untouched cache
-    # fields) invalidates it.
-    line_anchors: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # fields) invalidates it. Keyed by line `n` (as a string -- JSON
+    # object keys are always strings) rather than positionally against
+    # raw_json["lines"], since a human-inserted line (see
+    # PageLinesUpdate) can get a real detected row of its own too, not
+    # just the model's original lines -- row detection runs over
+    # whichever lines are currently visible, which raw_json's own
+    # (immutable) shape can't represent on its own.
+    line_anchors: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     cached_ocr_run_id: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The sorted `n`s of every *inserted* line present when line_anchors
+    # was computed -- row detection's own expected row count depends on
+    # how many lines are currently visible (see line_anchors above), so
+    # adding/removing an inserted line can change every real line's
+    # detected row too, not just the inserted one's. A newer/different
+    # inserted-line set invalidates the cache the same way a newer OCR
+    # run does.
+    cached_inserted_lines: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
     page: Mapped["Page"] = relationship(back_populates="runs")
     batch: Mapped["Batch"] = relationship(back_populates="runs")

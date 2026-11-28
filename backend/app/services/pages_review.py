@@ -211,18 +211,36 @@ def effective_lines(page: Page) -> list[dict]:
     return [by_n[n] for n in sorted(by_n.keys())]
 
 
-def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple[list[float | None], list[tuple[dict | None, bool]]]:
+def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike], merged_lines: list[dict]) -> tuple[dict[float, float | None], list[tuple[dict | None, bool]]]:
     """The actual positioning work (see module docstring) -- pulled out
     on its own so `ensure_review_cache` can call it once and persist the
     result, instead of it living inline in `build_review_detail` and
     re-running on every page view.
+
+    Row detection/mapping runs over every currently *visible* line
+    (`merged_lines`, from `effective_lines` -- raw_json["lines"] overlaid
+    by any human-inserted line), not just the model's original
+    raw_json["lines"] -- a human-inserted line with real text (e.g. a
+    backfilled date header) occupies a real physical row same as any
+    other, and OCR naturally detects it as one. Confirmed wrong on a
+    real page otherwise (a1968365): undercounting rows by however many
+    inserted lines exist shifted `cluster_rows`' k-means grouping for
+    every row *after* that point, visibly misaligning the middle of the
+    page until some other row's merge happened to "catch up" by
+    coincidence near the bottom. An inserted line with no text at all
+    (an empty line a human added and hasn't filled in yet) is excluded
+    from the expected count instead -- it has no physical ink on the
+    page for OCR to have detected as its own row, and *including* it
+    would overcount rows the opposite way, forcing a real row elsewhere
+    to be split in two to still hit the (now inflated) count.
     """
     raw_lines = accepted_run.raw_json.get("lines", [])
     spans = accepted_run.spans
     counts, cumulative_before, total_words = _line_word_counts(raw_lines)
 
-    rows = cluster_rows(ocr_words, expected_rows=len(raw_lines)) if ocr_words else []
-    row_for_line_index = [map_line_to_row(i, len(raw_lines), len(rows)) for i in range(len(raw_lines))]
+    row_target_indices = [i for i, line in enumerate(merged_lines) if line["text"].strip()]
+    rows = cluster_rows(ocr_words, expected_rows=len(row_target_indices)) if ocr_words else []
+    row_for_target_pos = [map_line_to_row(pos, len(row_target_indices), len(rows)) for pos in range(len(row_target_indices))]
 
     # `ocr_words` in its raw, as-stored order is *not* reliably reading
     # order -- confirmed on a real page: Vision's own internal block
@@ -266,51 +284,69 @@ def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple
     # edge (`y0`, not the vertical center `(y0+y1)/2` used here
     # previously -- the CSS `top` the frontend positions a line's box at
     # needs a top-edge coordinate, not a midpoint, or every rendered
-    # line ends up visibly below where it really sits).
-    anchors: list[float | None] = []
-    for i in range(len(raw_lines)):
-        row_idx = row_for_line_index[i]
+    # line ends up visibly below where it really sits). Indexed against
+    # `merged_lines`' own order now, not just raw_lines' -- a line with
+    # no text (skipped above, not in row_target_indices) simply keeps its
+    # None here, picked up by build_review_detail's own interpolation.
+    anchors: list[float | None] = [None] * len(merged_lines)
+    for pos, i in enumerate(row_target_indices):
+        row_idx = row_for_target_pos[pos]
         bbox = row_bbox(rows[row_idx]) if row_idx is not None else None
-        anchors.append(bbox["y0"] if bbox else None)
+        anchors[i] = bbox["y0"] if bbox else None
 
     if not any(a is not None for a in anchors):
-        # No rows detected at all (e.g. OCR found nothing) -- fall back
-        # to the word-count estimate across the whole page rather than
-        # leave the page with no positions at all.
-        for i, line in enumerate(raw_lines):
-            approx = estimate_bbox_by_word_index(cumulative_before[line["n"]], counts[line["n"]], total_words, ocr_words)
-            anchors[i] = approx["y0"] if approx else None
-    else:
+        # No rows detected at all (e.g. OCR found nothing) -- fall back to
+        # the word-count estimate across the whole page, for whichever
+        # lines actually have one (raw_lines only -- an inserted line has
+        # no established position in the transcript's own word sequence
+        # to estimate from; left None here, picked up by
+        # build_review_detail's interpolation same as always).
+        for i, line in enumerate(merged_lines):
+            n = line["n"]
+            if n in cumulative_before:
+                approx = estimate_bbox_by_word_index(cumulative_before[n], counts[n], total_words, ocr_words)
+                anchors[i] = approx["y0"] if approx else None
+    elif row_target_indices:
         # map_line_to_row anchors both ends exactly (line 0 -> row 0, the
         # last line -> the last row, see its own docstring), so before
-        # cadence-smoothing overwrites them, anchors[0]/anchors[-1] are
-        # already the real, actually-detected top/bottom row positions --
-        # worth keeping as the true bounds to pin back to afterward, since
-        # the whole point of fitting through the second-from-each-end
-        # points is to not simply trust these two in isolation.
-        real_first, real_last = anchors[0], anchors[-1]
+        # cadence-smoothing overwrites them, the first/last *targeted*
+        # anchors are already the real, actually-detected top/bottom row
+        # positions -- worth keeping as the true bounds to pin back to
+        # afterward, since the whole point of fitting through the second-
+        # from-each-end points is to not simply trust these two in
+        # isolation.
+        first_i, last_i = row_target_indices[0], row_target_indices[-1]
+        real_first, real_last = anchors[first_i], anchors[last_i]
         _apply_even_spacing_cadence(anchors)
-        # Rescale the smoothed grid so its own first/last values land
-        # exactly on those real bounds again -- keeps the robust pitch
-        # derived from the inner, more-trustworthy anchors, but stops the
-        # transcript's total rendered height from drifting past what the
-        # real OCR actually detected at the top and bottom of the page
-        # (confirmed live: without this, a1968365's transcript rendered
-        # taller than its own source image).
-        if real_first is not None and real_last is not None and anchors[-1] != anchors[0]:
-            scale = (real_last - real_first) / (anchors[-1] - anchors[0])
-            anchors = [real_first + (a - anchors[0]) * scale for a in anchors]
+        # Rescale the smoothed grid so its own first/last targeted values
+        # land exactly on those real bounds again -- keeps the robust
+        # pitch derived from the inner, more-trustworthy anchors, but
+        # stops the transcript's total rendered height from drifting past
+        # what the real OCR actually detected at the top and bottom of
+        # the page (confirmed live: without this, a1968365's transcript
+        # rendered taller than its own source image).
+        if real_first is not None and real_last is not None and anchors[last_i] != anchors[first_i]:
+            scale = (real_last - real_first) / (anchors[last_i] - anchors[first_i])
+            base = anchors[first_i]
+            anchors = [real_first + (a - base) * scale if a is not None else None for a in anchors]
 
-    return anchors, flag_results
+    anchors_by_n = {merged_lines[i]["n"]: anchors[i] for i in range(len(merged_lines))}
+    return anchors_by_n, flag_results
 
 
 def ensure_review_cache(db: Session, page: Page) -> None:
     """Computes and persists line positions/flag bboxes for `page` once
     both a transcription and an OCR run exist -- see the module
     docstring for why this is eager, not render-time. No-ops if either
-    side isn't ready yet, or if the cache already matches the page's
-    current OCR run (so calling this from both completion points, and
-    from `build_review_detail` as a safety net, is cheap and safe).
+    side isn't ready yet, or if the cache already matches both the
+    page's current OCR run *and* its current set of inserted lines (so
+    calling this from both completion points, and from
+    `build_review_detail` as a safety net, is cheap and safe). The
+    inserted-line set matters here too, not just the OCR run: row
+    detection's own expected row count depends on how many lines are
+    currently visible (see `_compute_positions`), so adding or removing
+    an inserted line can change every *real* line's detected row, not
+    just the inserted one's.
     """
     accepted_run = _accepted_run(page)
     if accepted_run is None:
@@ -318,14 +354,18 @@ def ensure_review_cache(db: Session, page: Page) -> None:
     ocr_run = db.query(OcrRun).filter_by(page_id=page.id).order_by(OcrRun.created_at.desc()).first()
     if ocr_run is None:
         return
-    if accepted_run.cached_ocr_run_id == ocr_run.id:
+    merged_lines = effective_lines(page)
+    raw_ns = {line["n"] for line in accepted_run.raw_json.get("lines", [])}
+    inserted_ns = sorted(line["n"] for line in merged_lines if line["n"] not in raw_ns)
+    if accepted_run.cached_ocr_run_id == ocr_run.id and accepted_run.cached_inserted_lines == inserted_ns:
         return
 
     ocr_words = _ocr_words(ocr_run)
-    anchors, flag_results = _compute_positions(accepted_run, ocr_words)
+    anchors_by_n, flag_results = _compute_positions(accepted_run, ocr_words, merged_lines)
 
-    accepted_run.line_anchors = anchors
+    accepted_run.line_anchors = {str(n): y for n, y in anchors_by_n.items()}
     accepted_run.cached_ocr_run_id = ocr_run.id
+    accepted_run.cached_inserted_lines = inserted_ns
     for s, (bbox, bbox_approx) in zip(accepted_run.spans, flag_results):
         s.bbox = bbox
         s.bbox_approx = bbox_approx
@@ -338,7 +378,15 @@ def build_review_detail(db: Session, page: Page) -> dict:
     accepted_run = _accepted_run(page)
     spans = accepted_run.spans if accepted_run else []
     raw_lines = accepted_run.raw_json.get("lines", []) if accepted_run else []
-    anchors = accepted_run.line_anchors if accepted_run and accepted_run.line_anchors is not None else [None] * len(raw_lines)
+    raw_ns = {line["n"] for line in raw_lines}
+    # Stored with string keys (JSON object keys are always strings) --
+    # Python dict lookup treats an int `n` and its equal float the same
+    # (hash(1) == hash(1.0)), so float-converting here is safe regardless
+    # of whether a given line's own `n` is an int (a raw line) or a float
+    # (an inserted one).
+    anchor_by_n: dict[float, float | None] = (
+        {float(k): v for k, v in accepted_run.line_anchors.items()} if accepted_run and accepted_run.line_anchors else {}
+    )
 
     flags = [
         {
@@ -356,13 +404,6 @@ def build_review_detail(db: Session, page: Page) -> dict:
         for s in spans
     ]
 
-    # anchors/flags above are indexed against raw_lines' own order (an
-    # edit never changes that shape, only text) -- anchor_by_n lets the
-    # merged line list below (which can also contain an *inserted* line
-    # raw_lines never had at all, see effective_lines) look an anchor up
-    # by `n` instead of position.
-    anchor_by_n = {raw_lines[i]["n"]: anchors[i] for i in range(len(raw_lines))}
-    raw_ns = set(anchor_by_n)
     # The page's uniform line-to-line pitch (see _apply_even_spacing_cadence
     # above, which already puts every real anchor on one consistent grid)
     # -- recovered from any two consecutive real anchors rather than
@@ -375,38 +416,71 @@ def build_review_detail(db: Session, page: Page) -> dict:
     pitch = ordered_anchor_values[1] - ordered_anchor_values[0] if len(ordered_anchor_values) >= 2 else None
 
     merged = effective_lines(page)
+    merged_ns = [line["n"] for line in merged]
+    # Computed per *run* of consecutive lines lacking a known anchor, not
+    # per line in isolation -- confirmed wrong otherwise on a real page:
+    # two inserted lines both before the first real line (an accidental
+    # duplicate insert) each only ever looked at the same two real
+    # neighbors, so they landed on the exact same y, stacked on top of
+    # each other with no visual way to tell them apart. Not keyed to
+    # `raw_ns` any more either: an inserted line with real text (e.g. a
+    # backfilled date) can now get its own real detected row too (see
+    # _compute_positions), so "needs interpolation" means "no known
+    # anchor at all", not "isn't one of the model's original lines".
+    y_by_n: dict[float, float | None] = dict(anchor_by_n)
+    for n in merged_ns:
+        y_by_n.setdefault(n, None)
+    i = 0
+    while i < len(merged_ns):
+        n = merged_ns[i]
+        if y_by_n.get(n) is not None:
+            i += 1
+            continue
+        run_start = i
+        while i < len(merged_ns) and y_by_n.get(merged_ns[i]) is None:
+            i += 1
+        run_ns = merged_ns[run_start:i]
+        before_y = y_by_n.get(merged_ns[run_start - 1]) if run_start > 0 else None
+        after_y = y_by_n.get(merged_ns[i]) if i < len(merged_ns) else None
+        k = len(run_ns)
+        # A line with no known anchor (no OCR row detected for it, e.g.
+        # no text yet, or matching failed) goes on the same uniform grid
+        # every anchored line already sits on (_apply_even_spacing_cadence
+        # above), interpolated or extrapolated from its nearest known
+        # neighbors -- never positioned from a flag's bbox: that's found
+        # by searching the *whole page* for the flag's text (see the
+        # module docstring), not scoped to this line, so it can land
+        # anywhere and breaks both the uniform spacing and the
+        # monotonic-in-n ordering the UI depends on (confirmed live: a
+        # date's bbox landed below the very next real line's own grid
+        # anchor).
+        if before_y is not None and after_y is not None:
+            step = (after_y - before_y) / (k + 1)
+            for j, rn in enumerate(run_ns):
+                y_by_n[rn] = before_y + step * (j + 1)
+        elif before_y is not None and pitch is not None:
+            for j, rn in enumerate(run_ns):
+                y_by_n[rn] = before_y + pitch * (j + 1)
+        elif after_y is not None and pitch is not None:
+            for j, rn in enumerate(run_ns):
+                y_by_n[rn] = after_y - pitch * (k - j)
+        elif before_y is not None:
+            for rn in run_ns:
+                y_by_n[rn] = before_y
+        elif after_y is not None:
+            for rn in run_ns:
+                y_by_n[rn] = after_y
+        # else: no real anchor anywhere on the page at all -- every y_by_n
+        # entry is already None, nothing to do.
+
     lines = []
     for line in merged:
         n = line["n"]
-        y = anchor_by_n.get(n)
-        if n not in raw_ns:
-            # An inserted line has no OCR row of its own to measure, so it
-            # always goes on the same uniform grid every real line already
-            # sits on (_apply_even_spacing_cadence above), interpolated or
-            # extrapolated from its real neighbors -- never positioned from
-            # a flag's bbox: that's found by searching the *whole page* for
-            # the flag's text (see the module docstring), not scoped to
-            # this line, so it can land anywhere and breaks both the
-            # uniform spacing and the monotonic-in-n ordering the UI
-            # depends on (confirmed live: a date's bbox landed below the
-            # very next real line's own grid anchor).
-            before = [v for k, v in anchor_by_n.items() if k < n and v is not None]
-            after = [v for k, v in anchor_by_n.items() if k > n and v is not None]
-            if before and after:
-                y = (max(before) + min(after)) / 2
-            elif before and pitch is not None:
-                y = max(before) + pitch
-            elif after and pitch is not None:
-                y = min(after) - pitch
-            elif before:
-                y = max(before)
-            elif after:
-                y = min(after)
         lines.append({
             "n": n,
             "text": line["text"],
             "new_paragraph": line.get("new_paragraph", False),
-            "y": y,
+            "y": y_by_n.get(n),
             "inserted": n not in raw_ns,
         })
 

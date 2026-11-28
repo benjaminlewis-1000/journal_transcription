@@ -303,7 +303,8 @@ def test_build_review_detail_ignores_a_flags_bbox_for_an_inserted_lines_position
     db_session.flush()
     accepted_run = page.runs[0]
     accepted_run.cached_ocr_run_id = ocr_run.id
-    accepted_run.line_anchors = [200.0, 300.0]
+    accepted_run.cached_inserted_lines = [0]
+    accepted_run.line_anchors = {"1": 200.0, "2": 300.0}
     db_session.commit()
 
     detail = build_review_detail(db_session, page)
@@ -311,6 +312,43 @@ def test_build_review_detail_ignores_a_flags_bbox_for_an_inserted_lines_position
     pitch = by_n[2]["y"] - by_n[1]["y"]
     assert by_n[0]["y"] == by_n[1]["y"] - pitch  # one uniform pitch above line 1, not the bbox's y0=999
     assert by_n[0]["y"] < by_n[1]["y"] < by_n[2]["y"]
+
+
+def test_build_review_detail_spaces_out_two_inserted_lines_in_the_same_gap(db_session, tmp_path):
+    """Reported live on bfad213a: inserting a date twice by mistake left
+    two blank inserted lines both before line 1 -- each only ever looked
+    at the same two real neighbors in isolation, so they landed on the
+    exact same y, stacked with no way to tell them apart. A run of
+    inserted lines between the same two real anchors (or past just one
+    end) must be spaced out evenly among themselves, not collapsed.
+    """
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "First real line here", "new_paragraph": True},
+            {"n": 2, "text": "Second real line here", "new_paragraph": False},
+        ]
+    }
+    page = _make_page_with_run(db_session, tmp_path, raw_json)
+    page.text.lines_json = [
+        {"n": 0, "text": "10/27/2008", "new_paragraph": True},
+        {"n": 0.5, "text": "", "new_paragraph": True},
+    ]
+
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db_session.add(ocr_run)
+    db_session.flush()
+    accepted_run = page.runs[0]
+    accepted_run.cached_ocr_run_id = ocr_run.id
+    accepted_run.cached_inserted_lines = [0, 0.5]
+    accepted_run.line_anchors = {"1": 200.0, "2": 300.0}
+    db_session.commit()
+
+    detail = build_review_detail(db_session, page)
+    by_n = {l["n"]: l for l in detail["lines"]}
+    assert by_n[0]["y"] != by_n[0.5]["y"]
+    assert by_n[0]["y"] < by_n[0.5]["y"] < by_n[1]["y"]
+    # Evenly spaced, not just "somewhere different" -- both gaps equal.
+    assert by_n[0.5]["y"] - by_n[0]["y"] == pytest.approx(by_n[1]["y"] - by_n[0.5]["y"])
 
 
 def test_build_review_detail_shifts_the_whole_page_down_when_extrapolation_goes_negative(db_session, tmp_path):
@@ -336,9 +374,10 @@ def test_build_review_detail_shifts_the_whole_page_down_when_extrapolation_goes_
     db_session.flush()
     accepted_run = page.runs[0]
     accepted_run.cached_ocr_run_id = ocr_run.id
+    accepted_run.cached_inserted_lines = [0]
     # Pitch is 100; extrapolating line 0 one pitch above line 1 (45) lands
     # at -55, which is where the bug showed up.
-    accepted_run.line_anchors = [45.0, 145.0]
+    accepted_run.line_anchors = {"1": 45.0, "2": 145.0}
     db_session.commit()
 
     detail = build_review_detail(db_session, page)
@@ -398,6 +437,55 @@ def test_build_review_detail_pins_the_grid_to_the_real_first_and_last_row(db_ses
     by_n = {l["n"]: l for l in detail["lines"]}
     assert by_n[1]["y"] == pytest.approx(10)
     assert by_n[4]["y"] == pytest.approx(650)
+
+
+def test_build_review_detail_counts_an_inserted_line_as_a_real_row_for_detection(db_session, tmp_path):
+    """Root cause confirmed live on a1968365: OCR naturally detects a
+    human-inserted line with real text (a backfilled date header) as its
+    own physical row, same as any other line -- but row detection used
+    to count only raw_json["lines"] (the model's original, date-
+    excluded output), undercounting real physical rows by one and
+    shifting cluster_rows' k-means grouping for every row after that
+    point. Here all 4 real rows (the date + 3 body lines) are evenly
+    spaced and individually distinguishable; if the date weren't
+    counted as a row, forcing 4 real rows into 3 expected groups would
+    merge two of them and throw off every following line's own position.
+    """
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "Alpha bravo", "new_paragraph": True},
+            {"n": 2, "text": "Charlie delta", "new_paragraph": False},
+            {"n": 3, "text": "Echo foxtrot", "new_paragraph": False},
+        ]
+    }
+    page = _make_page_with_run(db_session, tmp_path, raw_json)
+    page.text.lines_json = [{"n": 0, "text": "10/27/2008", "new_paragraph": True}]
+    db_session.commit()
+
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db_session.add(ocr_run)
+    db_session.flush()
+    rows_words = [["10/27/2008"], ["Alpha", "bravo"], ["Charlie", "delta"], ["Echo", "foxtrot"]]
+    for row_i, words in enumerate(rows_words):
+        y = 10 + row_i * 100
+        for word_i, text in enumerate(words):
+            x0 = word_i * 100
+            db_session.add(
+                OcrWord(
+                    ocr_run_id=ocr_run.id,
+                    line=0,
+                    text=text,
+                    bbox={"vertices": [{"x": x0, "y": y}, {"x": x0 + 90, "y": y}, {"x": x0 + 90, "y": y + 20}, {"x": x0, "y": y + 20}]},
+                )
+            )
+    db_session.commit()
+
+    detail = build_review_detail(db_session, page)
+    by_n = {l["n"]: l for l in detail["lines"]}
+    assert by_n[0]["y"] == pytest.approx(10)
+    assert by_n[1]["y"] == pytest.approx(110)
+    assert by_n[2]["y"] == pytest.approx(210)
+    assert by_n[3]["y"] == pytest.approx(310)
 
 
 def test_build_review_detail_falls_back_to_raw_lines_when_never_edited(db_session, tmp_path):
@@ -506,7 +594,7 @@ def test_ensure_review_cache_computes_and_persists_once(db_session, tmp_path, mo
     ensure_review_cache(db_session, page)
     accepted_run = page.runs[0]
     assert accepted_run.cached_ocr_run_id == ocr_run.id
-    assert accepted_run.line_anchors == [10.0]  # top edge, not the midpoint
+    assert accepted_run.line_anchors == {"1": 10.0}  # top edge, not the midpoint
     assert len(calls) == 1
 
     # A second call against the same OCR run should be a pure cache hit --
