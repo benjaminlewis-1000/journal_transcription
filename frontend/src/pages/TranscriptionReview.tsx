@@ -736,7 +736,15 @@ export default function TranscriptionReview() {
       {queue.map((item) => (
         <NavLink
           key={item.page_id}
-          label={item.page_id.slice(0, 8)}
+          label={
+            // userSelect: "text" overrides NavLink's default (non-
+            // selectable, so a drag-to-copy just reads as a click) --
+            // the id is referenced elsewhere (bug reports, this chat),
+            // so it needs to be copyable, not just clickable.
+            <Text span style={{ userSelect: "text" }} onMouseDown={(e) => e.stopPropagation()}>
+              {item.page_id.slice(0, 8)}
+            </Text>
+          }
           description={item.model ?? undefined}
           style={{ borderLeft: `3px solid var(--mantine-color-${modelColor(item.model)}-6)` }}
           rightSection={
