@@ -26,3 +26,10 @@ window.ResizeObserver = window.ResizeObserver || (ResizeObserverStub as unknown 
 // (used by Select/MultiSelect) calls it on a timer after a selection to
 // keep the active option visible.
 Element.prototype.scrollIntoView = Element.prototype.scrollIntoView || (() => {});
+
+// jsdom defines window.scrollTo but its implementation just logs "not
+// implemented" -- @tanstack/react-virtual's useWindowVirtualizer calls it
+// on mount/resize to keep its own measured scroll position in sync, so
+// this needs a real (if no-op) override, not just a missing-function
+// fallback.
+window.scrollTo = (() => {}) as typeof window.scrollTo;

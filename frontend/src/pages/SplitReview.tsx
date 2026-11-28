@@ -1,8 +1,9 @@
-import { Box, Button, Card, Group, Kbd, LoadingOverlay, Modal, SimpleGrid, Stack, Text, Title } from "@mantine/core";
+import { Box, Button, Card, Group, Kbd, LoadingOverlay, Modal, Stack, Text, Title } from "@mantine/core";
 import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { IconCheck } from "@tabler/icons-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useWindowVirtualizer } from "@tanstack/react-virtual";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, SplitQueueItem } from "../api/client";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
@@ -34,7 +35,17 @@ function scoreColor(score: number | null): string {
  * is too small to usefully show or edit a tilt; that only happens in the
  * expanded SpineEditor below.
  */
-function ScanImage({ projectId, item, height }: { projectId: string; item: SplitQueueItem; height: number | string }) {
+function ScanImage({
+  projectId,
+  item,
+  height,
+  lazy = false,
+}: {
+  projectId: string;
+  item: SplitQueueItem;
+  height: number | string;
+  lazy?: boolean;
+}) {
   return (
     <div style={{ position: "relative", background: "#eee", height }}>
       <img
@@ -44,6 +55,7 @@ function ScanImage({ projectId, item, height }: { projectId: string; item: Split
         // especially) just keeps showing the pre-rotation bytes.
         src={`/api/projects/${projectId}/scans/${item.scan_id}/thumbnail?r=${item.rotation}`}
         alt={item.filename}
+        loading={lazy ? "lazy" : undefined}
         style={{ width: "100%", height: "100%", objectFit: "contain" }}
       />
       {item.split_x !== null && item.width !== null && (
@@ -183,6 +195,51 @@ function SpineEditor({
   );
 }
 
+const GRID_ROW_HEIGHT = 220; // 160px thumbnail + caption line + Card padding/border, fixed so the virtualizer can size rows without measuring
+const GRID_GAP = 16;
+
+/** One grid tile, memoized so approving/selecting a page -- which changes
+ * `items`'/`selected`'s identity on every row -- only actually re-renders
+ * the one or two tiles whose own props (this item, or its selected-ness)
+ * changed, instead of every tile in the (previously hundreds-long) grid
+ * re-rendering and reflowing together. That reflow, competing with
+ * however many thumbnails were still mid-decode, was the real source of
+ * the reported lag -- confirmed by the fix being virtualization (below,
+ * which also means most tiles aren't mounted at all) plus this.
+ */
+const GridTile = memo(function GridTile({
+  projectId,
+  item,
+  isSelected,
+  onSelect,
+}: {
+  projectId: string;
+  item: SplitQueueItem;
+  isSelected: boolean;
+  onSelect: (scanId: string, expand: boolean) => void;
+}) {
+  return (
+    <Card
+      withBorder
+      padding="xs"
+      onClick={() => onSelect(item.scan_id, false)}
+      onDoubleClick={() => onSelect(item.scan_id, true)}
+      style={{
+        cursor: "pointer",
+        borderColor: isSelected ? "var(--mantine-color-indigo-6)" : undefined,
+        borderWidth: isSelected ? 2 : 1,
+      }}
+    >
+      <Card.Section>
+        <ScanImage projectId={projectId} item={item} height={160} lazy />
+      </Card.Section>
+      <Text size="xs" c="dimmed" mt={4} truncate>
+        {item.notebook_label} · {item.filename} · {item.kind} · score {item.score?.toFixed(2) ?? "–"}
+      </Text>
+    </Card>
+  );
+});
+
 const HOTKEY_HINT = (
   <Text size="sm" c="dimmed">
     Shortcuts: <Kbd>A</Kbd> approve selected, <Kbd>↑</Kbd>/<Kbd>↓</Kbd> move, <Kbd>←</Kbd>/<Kbd>→</Kbd> nudge the split
@@ -203,6 +260,13 @@ export default function SplitReview() {
   // queue only ever lists still-pending scans).
   const [recentApprovals, setRecentApprovals] = useState<RecentApproval[]>([]);
   const isMobile = useMediaQuery("(max-width: 48em)");
+  // Mirrors SimpleGrid's old `cols={{ base: 2, sm: 3, md: 4, lg: 5 }}` --
+  // needed explicitly now since the virtualized grid below lays out rows
+  // itself rather than handing that to SimpleGrid.
+  const isSm = useMediaQuery("(min-width: 48em)");
+  const isMd = useMediaQuery("(min-width: 62em)");
+  const isLg = useMediaQuery("(min-width: 75em)");
+  const cols = isLg ? 5 : isMd ? 4 : isSm ? 3 : 2;
   useActivityHeartbeat(projectId ?? null);
 
   const reload = useCallback(() => {
@@ -338,6 +402,30 @@ export default function SplitReview() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, selected]);
 
+  const onTileSelect = useCallback(
+    (scanId: string, expand: boolean) => {
+      const idx = items.findIndex((it) => it.scan_id === scanId);
+      if (idx === -1) return;
+      setSelected(idx);
+      if (expand || isMobile) setExpanded(true);
+    },
+    [items, isMobile],
+  );
+
+  const rowCount = Math.ceil(items.length / cols);
+  const gridParentRef = useRef<HTMLDivElement>(null);
+  const gridOffsetRef = useRef(0);
+  useLayoutEffect(() => {
+    gridOffsetRef.current = gridParentRef.current?.offsetTop ?? 0;
+  });
+  const rowVirtualizer = useWindowVirtualizer({
+    count: rowCount,
+    estimateSize: () => GRID_ROW_HEIGHT + GRID_GAP,
+    overscan: 3,
+    scrollMargin: gridOffsetRef.current,
+  });
+  const virtualRows = rowVirtualizer.getVirtualItems();
+
   if (!projectId) return null;
 
   const selectedItem = items[selected];
@@ -363,35 +451,46 @@ export default function SplitReview() {
           </Group>
         </Card>
       )}
-      <SimpleGrid cols={{ base: 2, sm: 3, md: 4, lg: 5 }} spacing="md">
-        {items.map((item, i) => (
-          <Card
-            key={item.scan_id}
-            withBorder
-            padding="xs"
-            onClick={() => {
-              setSelected(i);
-              if (isMobile) setExpanded(true);
-            }}
-            onDoubleClick={() => {
-              setSelected(i);
-              setExpanded(true);
-            }}
-            style={{
-              cursor: "pointer",
-              borderColor: i === selected ? "var(--mantine-color-indigo-6)" : undefined,
-              borderWidth: i === selected ? 2 : 1,
-            }}
-          >
-            <Card.Section>
-              <ScanImage projectId={projectId} item={item} height={160} />
-            </Card.Section>
-            <Text size="xs" c="dimmed" mt={4} truncate>
-              {item.notebook_label} · {item.filename} · {item.kind} · score {item.score?.toFixed(2) ?? "–"}
-            </Text>
-          </Card>
-        ))}
-      </SimpleGrid>
+      {/* Window-virtualized: with potentially hundreds of pages in the
+          queue, mounting every tile's <img> at once (no windowing, no
+          lazy-loading) meant hundreds of concurrent thumbnail
+          requests/decodes, and any state change (approving one page)
+          re-rendered and reflowed the entire grid while many of those
+          decodes were still in flight -- the real source of the reported
+          lag. Only rows actually in or near the viewport are mounted now. */}
+      <div ref={gridParentRef} style={{ position: "relative", height: rowVirtualizer.getTotalSize() }}>
+        {virtualRows.map((virtualRow) => {
+          const rowStart = virtualRow.index * cols;
+          const rowItems = items.slice(rowStart, rowStart + cols);
+          return (
+            <div
+              key={virtualRow.key}
+              style={{
+                position: "absolute",
+                top: 0,
+                left: 0,
+                width: "100%",
+                height: GRID_ROW_HEIGHT, // leaves GRID_GAP of empty space below, baked into estimateSize, before the next translated row
+                transform: `translateY(${virtualRow.start - rowVirtualizer.options.scrollMargin}px)`,
+                display: "grid",
+                gridTemplateColumns: `repeat(${cols}, 1fr)`,
+                gap: GRID_GAP,
+                alignItems: "start",
+              }}
+            >
+              {rowItems.map((item, colIdx) => (
+                <GridTile
+                  key={item.scan_id}
+                  projectId={projectId}
+                  item={item}
+                  isSelected={rowStart + colIdx === selected}
+                  onSelect={onTileSelect}
+                />
+              ))}
+            </div>
+          );
+        })}
+      </div>
 
       <Modal
         opened={expanded}

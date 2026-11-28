@@ -73,8 +73,36 @@ describe("SplitReview", () => {
     const { container } = renderSplitReview();
     await waitFor(() => expect(screen.getByText(/wide.jpg/)).toBeInTheDocument());
 
-    const overlay = container.querySelector('[style*="left"]') as HTMLElement;
+    // Scoped to the colored split-line div specifically -- the virtualized
+    // grid's own row wrapper also sets an inline `left` (to 0), so a bare
+    // `[style*="left"]` query can match that instead.
+    const overlay = container.querySelector('[style*="background: var"]') as HTMLElement;
     expect(overlay.style.left).toBe("50%"); // 1840/3680, not 1840/2000 (92%)
+  });
+
+  it("only mounts tiles near the viewport, not the whole queue", async () => {
+    // Regression: every tile in the queue used to mount an <img> at once
+    // (no windowing), which meant hundreds of concurrent thumbnail
+    // requests/decodes for a large queue. With virtualization, a page
+    // far down a 300-item queue shouldn't be in the DOM at all yet.
+    const manyItems: SplitQueueItem[] = Array.from({ length: 300 }, (_, i) => ({
+      scan_id: `s${i}`,
+      notebook_id: "nb1",
+      notebook_label: "nb",
+      filename: `page_${String(i).padStart(4, "0")}.jpg`,
+      kind: "spread",
+      split_x: 1000,
+      split_x_bottom: null,
+      score: 0.9,
+      width: 2000,
+      rotation: 0,
+    }));
+    vi.mocked(api.splitQueue).mockResolvedValue(manyItems);
+
+    renderSplitReview();
+    await waitFor(() => expect(screen.getByText(/page_0000.jpg/)).toBeInTheDocument());
+
+    expect(screen.queryByText(/page_0299.jpg/)).not.toBeInTheDocument();
   });
 
   it("opens a larger view with the hotkey hint on double-click", async () => {
