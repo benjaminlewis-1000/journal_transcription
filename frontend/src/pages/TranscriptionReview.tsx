@@ -1,4 +1,4 @@
-import { Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Select, Stack, Text, TextInput, Title } from "@mantine/core";
+import { Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Select, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, DateCandidate, DateMarker, ReviewFlag, ReviewLine, ReviewPage } from "../api/client";
@@ -533,32 +533,43 @@ function FlagPopover({
   );
 }
 
-/** A confirmed date, or a detected-but-unconfirmed candidate, shown as a
- * small chip after a line's text -- green once a human has confirmed it
- * (a DateMarker exists), amber/orange while it's still just a detected
- * candidate (blue "high" confidence, orange "ambiguous" -- e.g. 03/04
- * could be March 4 or April 3, and the detector refuses to guess which).
- * Clicking it opens a popover to confirm, edit to a different date, or
- * (for a candidate) dismiss it for this view.
+/** A confirmed date, a detected-but-unconfirmed candidate, or (with
+ * neither) a dim manual-entry affordance -- shown as a small chip after
+ * a line's text. Green once a human has confirmed it (a DateMarker
+ * exists), blue/orange while it's still just a detected candidate
+ * ("ambiguous" orange for e.g. 03/04, which could be March 4 or April
+ * 3 -- the detector refuses to guess which), or a faint outline with no
+ * marker/candidate at all so a date can still be entered by hand on any
+ * line -- the detector's month/number tables won't catch every real
+ * format on every page. Clicking opens a popover to confirm, edit to a
+ * different date, dismiss a candidate that isn't really a date, or
+ * remove an existing marker.
  */
 function DateChip({
   marker,
   candidate,
   onConfirm,
   onRemove,
+  onDismiss,
 }: {
   marker: DateMarker | null;
   candidate: DateCandidate | null;
   onConfirm: (iso: string, rawText: string | null) => void;
   onRemove: () => void;
+  onDismiss: () => void;
 }) {
   const [opened, setOpened] = useState(false);
-  const [draft, setDraft] = useState(marker?.date ?? candidate?.iso ?? "");
+  const [draft, setDraft] = useState("");
 
-  if (!marker && !candidate) return null;
+  const color = marker ? "green" : candidate?.confidence === "ambiguous" ? "orange" : candidate ? "blue" : "gray";
+  const label = marker ? marker.date : candidate?.iso ?? (candidate ? "date?" : "+ date");
 
-  const color = marker ? "green" : candidate?.confidence === "ambiguous" ? "orange" : "blue";
-  const label = marker ? marker.date : candidate?.iso ?? "date?";
+  const toggle = () => {
+    setOpened((o) => {
+      if (!o) setDraft(marker?.date ?? candidate?.iso ?? "");
+      return !o;
+    });
+  };
 
   return (
     <Popover opened={opened} onChange={setOpened} withinPortal>
@@ -566,10 +577,10 @@ function DateChip({
         <Badge
           ml={6}
           size="sm"
-          variant={marker ? "filled" : "dot"}
+          variant={marker ? "filled" : candidate ? "dot" : "outline"}
           color={color}
-          style={{ cursor: "pointer", flexShrink: 0 }}
-          onClick={() => setOpened((o) => !o)}
+          style={{ cursor: "pointer", flexShrink: 0, opacity: marker || candidate ? 1 : 0.4 }}
+          onClick={toggle}
         >
           📅 {label}
         </Badge>
@@ -584,7 +595,7 @@ function DateChip({
           {candidate?.confidence === "ambiguous" && candidate.ambiguous_isos && !marker && (
             <Group gap="xs">
               {candidate.ambiguous_isos.map((iso) => (
-                <Button key={iso} size="xs" variant="light" onClick={() => onConfirm(iso, candidate.raw)}>
+                <Button key={iso} size="xs" variant="light" onClick={() => { onConfirm(iso, candidate.raw); setOpened(false); }}>
                   {iso}
                 </Button>
               ))}
@@ -608,6 +619,11 @@ function DateChip({
               Remove marker
             </Button>
           )}
+          {candidate && !marker && (
+            <Button size="xs" color="gray" variant="subtle" onClick={() => { onDismiss(); setOpened(false); }}>
+              Not a date
+            </Button>
+          )}
         </Stack>
       </Popover.Dropdown>
     </Popover>
@@ -622,6 +638,11 @@ export default function TranscriptionReview() {
   const [flags, setFlags] = useState<ReviewFlag[]>([]);
   const [dateMarkers, setDateMarkers] = useState<DateMarker[]>([]);
   const [dateCandidates, setDateCandidates] = useState<DateCandidate[]>([]);
+  // Session-only: a candidate the human looked at and decided isn't
+  // really a date, without creating a marker for it. Not persisted --
+  // nothing is stored for "this isn't a date," so re-opening the page
+  // later re-runs detection and asks again. Reset on every openPage.
+  const [dismissedCandidateLines, setDismissedCandidateLines] = useState<Set<number>>(new Set());
   const [editingLineN, setEditingLineN] = useState<number | null>(null);
   const [activeFlagId, setActiveFlagId] = useState<string | null>(null);
   const [imgNaturalSize, setImgNaturalSize] = useState<{ w: number; h: number } | null>(null);
@@ -664,7 +685,14 @@ export default function TranscriptionReview() {
 
   useEffect(() => {
     if (!projectId) return;
-    api.reviewQueue(projectId).then(setQueue);
+    api.reviewQueue(projectId).then((items) => {
+      setQueue(items);
+      // Opening the review queue should drop you straight into the
+      // first page instead of an empty screen -- nobody actually wants
+      // to click the first queue item by hand every time.
+      if (items.length > 0) openPage(items[0].page_id);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
   // A one-shot measurement in onLoad used to set imgRenderedSize --
@@ -721,6 +749,7 @@ export default function TranscriptionReview() {
       setFlags(p.flags);
       setDateMarkers(p.date_markers ?? []);
       setDateCandidates(p.date_candidates ?? []);
+      setDismissedCandidateLines(new Set());
       setEditingLineN(null);
       setActiveFlagId(null);
       setImgNaturalSize(null);
@@ -762,8 +791,20 @@ export default function TranscriptionReview() {
     setEditingLineN(newN);
   };
 
+  // Every open flag and every still-unaddressed date candidate (not yet
+  // confirmed into a marker, and not dismissed as "not actually a date")
+  // has to be dealt with before a page can be marked reviewed -- the
+  // whole point of flags/candidates is that they're the things a human
+  // is supposed to look at, so "reviewed" shouldn't mean "I clicked
+  // save" while some are still sitting there unaddressed.
+  const openFlags = flags.filter((f) => f.status === "open" && f.text !== "");
+  const unaddressedDateCandidates = dateCandidates.filter(
+    (c) => !dismissedCandidateLines.has(c.line_n) && !dateMarkers.some((m) => m.line_n === c.line_n)
+  );
+  const canMarkReviewed = openFlags.length === 0 && unaddressedDateCandidates.length === 0;
+
   const save = () => {
-    if (!projectId || !current) return;
+    if (!projectId || !current || !canMarkReviewed) return;
     api
       .updatePageText(
         projectId,
@@ -771,8 +812,15 @@ export default function TranscriptionReview() {
         lines.map((l) => ({ n: l.n, text: l.text, new_paragraph: l.new_paragraph }))
       )
       .then(() => {
-        setQueue((q) => q.filter((item) => item.page_id !== current.page_id));
-        setCurrent(null);
+        const remaining = queue.filter((item) => item.page_id !== current.page_id);
+        setQueue(remaining);
+        // Finishing a page should drop straight into the next one in
+        // the queue, not back to a blank screen.
+        if (remaining.length > 0) {
+          openPage(remaining[0].page_id);
+        } else {
+          setCurrent(null);
+        }
       });
   };
 
@@ -989,7 +1037,8 @@ export default function TranscriptionReview() {
               const top = line.y !== null && scale !== null ? line.y * scale : null;
               const isEditing = editingLineN === line.n;
               const lineMarker = dateMarkers.find((m) => m.line_n === line.n) ?? null;
-              const lineCandidate = lineMarker ? null : dateCandidates.find((c) => c.line_n === line.n) ?? null;
+              const lineCandidate =
+                lineMarker || dismissedCandidateLines.has(line.n) ? null : dateCandidates.find((c) => c.line_n === line.n) ?? null;
 
               let content: React.ReactNode = line.text;
               if (!isEditing && lineFlags.length) {
@@ -1064,11 +1113,11 @@ export default function TranscriptionReview() {
                     size="compact-xs"
                     variant="subtle"
                     color="gray"
-                    title="Insert a line before this one (e.g. a date the transcription missed)"
-                    style={{ opacity: 0.35, minWidth: 18, padding: 0 }}
+                    title="Insert a line above this one (e.g. a date the transcription missed)"
+                    style={{ opacity: 0.35, minWidth: 18, padding: 0, fontSize: 11 }}
                     onClick={() => insertLineBefore(line.n)}
                   >
-                    +
+                    +↑
                   </Button>
                   {isEditing ? (
                     <Group gap={4} wrap="nowrap" align="flex-start">
@@ -1177,6 +1226,7 @@ export default function TranscriptionReview() {
                     candidate={lineCandidate}
                     onConfirm={(iso, rawText) => confirmDateMarker(line.n, iso, rawText)}
                     onRemove={() => lineMarker && removeDateMarker(lineMarker.id)}
+                    onDismiss={() => setDismissedCandidateLines((prev) => new Set(prev).add(line.n))}
                   />
                 </Group>
                 </Box>
@@ -1188,9 +1238,18 @@ export default function TranscriptionReview() {
       )}
 
       {current && (
-        <Button onClick={save} pos="fixed" bottom={24} right={24}>
-          Save &amp; mark reviewed
-        </Button>
+        <Tooltip
+          label={
+            !canMarkReviewed
+              ? `Still open: ${openFlags.length} flagged word${openFlags.length === 1 ? "" : "s"}, ${unaddressedDateCandidates.length} date${unaddressedDateCandidates.length === 1 ? "" : "s"}`
+              : "Save & mark reviewed"
+          }
+          disabled={canMarkReviewed}
+        >
+          <Button onClick={save} disabled={!canMarkReviewed} pos="fixed" bottom={24} right={24}>
+            Save &amp; mark reviewed
+          </Button>
+        </Tooltip>
       )}
     </Group>
   );

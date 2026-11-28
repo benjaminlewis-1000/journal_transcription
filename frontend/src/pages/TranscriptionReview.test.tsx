@@ -71,9 +71,40 @@ describe("TranscriptionReview", () => {
     expect(screen.queryByText("wrld")).not.toBeInTheDocument();
   });
 
-  it("clicking elsewhere on a line makes the whole line editable, and saves per-line", async () => {
+  it("disables Save until the open flag is resolved and the detected date is addressed", async () => {
+    const page: ReviewPage = {
+      ...PAGE,
+      date_markers: [],
+      date_candidates: [{ line_n: 2, raw: "second line", iso: "2010-03-25", confidence: "high", ambiguous_isos: null }],
+    };
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
-    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    vi.mocked(api.getPage).mockResolvedValue(page);
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    vi.mocked(api.createDateMarker).mockResolvedValue({ id: "m1", line_n: 2, date: "2010-03-25", raw_text: "second line" });
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    const saveButton = await screen.findByRole("button", { name: /save/i });
+    expect(saveButton).toBeDisabled();
+
+    await user.click(await screen.findByText("wrld"));
+    await user.click(await screen.findByRole("button", { name: "world" }));
+    await waitFor(() => expect(api.resolveFlag).toHaveBeenCalled());
+    expect(saveButton).toBeDisabled(); // flag resolved, but the date candidate is still unaddressed
+
+    await user.click(await screen.findByText(/2010-03-25/));
+    await user.click(await screen.findByRole("button", { name: "Confirm" }));
+    await waitFor(() => expect(api.createDateMarker).toHaveBeenCalled());
+
+    expect(saveButton).not.toBeDisabled();
+  });
+
+  it("clicking elsewhere on a line makes the whole line editable, and saves per-line", async () => {
+    const page: ReviewPage = { ...PAGE, flags: [] }; // no open flags -- save gating is covered by its own test below
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(page);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
 
     const user = userEvent.setup();
@@ -517,7 +548,7 @@ describe("TranscriptionReview", () => {
     await openQueuePage(/pg1/);
     await screen.findByText("second line");
 
-    const insertButtons = screen.getAllByTitle(/Insert a line before this one/);
+    const insertButtons = screen.getAllByTitle(/Insert a line above this one/);
     await user.click(insertButtons[0]); // before line 1 (n: 1), new line lands at n: 0.5
 
     await waitFor(() =>
