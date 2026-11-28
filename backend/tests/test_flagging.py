@@ -158,6 +158,25 @@ def test_collect_flags_splits_a_phrase_that_straddles_a_line_break():
     assert all(f.alts == ["he was cutting mulch"] for f in flags)
 
 
+def test_collect_flags_splits_a_phrase_anchored_to_the_later_of_its_two_lines():
+    # Reproduces the real page's second failure mode (95ed77af): the
+    # model anchored "the field is white there" to line 6, but "the" is
+    # actually the last word of line 5 -- the opposite direction from
+    # the "he was cutting much" case (anchored to the *earlier* line).
+    page_json = {
+        "uncertain": [{"line": 6, "text": "the field is white there", "alts": [], "reason": "unclear"}],
+        "lines": [
+            {"n": 5, "text": "~6 months ago. He says the"},
+            {"n": 6, "text": "field is white there, by the way."},
+        ],
+    }
+    flags = collect_flags(page_json)
+    assert len(flags) == 2
+    by_line = {f.line: f.text for f in flags}
+    assert by_line[5] == "the"
+    assert by_line[6] == "field is white there"
+
+
 def test_collect_flags_leaves_a_normal_single_line_flag_alone():
     page_json = {
         "uncertain": [{"line": 1, "text": "Danni", "alts": ["Dani"], "reason": "unclear"}],

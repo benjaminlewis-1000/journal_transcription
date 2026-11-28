@@ -153,35 +153,50 @@ def flags_from_vision(ocr_words: list[dict]) -> list[FlaggedSpan]:
 def _split_cross_line_flag(flag: FlaggedSpan, lines_by_n: dict[int, str]) -> list[FlaggedSpan]:
     """The model transcribes physical line breaks, but doesn't always
     flag `uncertain`/`awkward`/`non_english` text within just one line's
-    own bounds -- confirmed on a real page ("he was cutting much"
-    flagged with a single `line`, where "much" was actually the first
-    word of the *next* line). `_context_for_flag` in pages_review.py
-    then can't find the phrase verbatim in its own line at all, and
-    bails with zero context, which is why these show up as "no
-    confident match" instead of a normal flag.
+    own bounds -- confirmed on two real pages, in *both* possible
+    directions: "he was cutting much" flagged on its first line, where
+    "much" was actually the first word of the *next* line; and "the
+    field is white there" flagged on line 6, where "the" was actually
+    the *last* word of line 5 -- the model anchored `line` to wherever
+    most of the phrase sits, not necessarily its first word. Either way,
+    `_context_for_flag` in pages_review.py can't find the phrase
+    verbatim in its own line at all, and bails with zero context, which
+    is why these show up as "no confident match" instead of a normal
+    flag.
 
-    If some non-empty prefix of the flagged text is a suffix of its own
-    line, and the remaining suffix is a prefix of the next line, split
-    it into two single-line flags at that boundary instead -- each one
-    then has a real, line-local, verbatim-matchable `text`, so the
-    existing single-line matching in pages_review.py's `_context_for_flag`
-    / `locate_phrase` just works on both halves unmodified.
+    Checks both directions: a prefix of the text ending its own line
+    with the remainder starting the next one, or the text's own line
+    starting with a suffix of it with the remainder ending the previous
+    one. Whichever matches, split into two single-line flags at that
+    boundary -- each then has a real, line-local, verbatim-matchable
+    `text`, so the existing single-line matching in pages_review.py's
+    `_context_for_flag` / `locate_phrase` just works on both halves
+    unmodified.
     """
     line_text = lines_by_n.get(flag.line, "")
     if flag.text in line_text:
         return [flag]
-    next_text = lines_by_n.get(flag.line + 1)
-    if next_text is None:
-        return [flag]
     words = flag.text.split()
-    for split_i in range(len(words) - 1, 0, -1):
-        first_part = " ".join(words[:split_i])
-        second_part = " ".join(words[split_i:])
-        if line_text.endswith(first_part) and next_text.startswith(second_part):
-            return [
-                FlaggedSpan(line=flag.line, text=first_part, reason=flag.reason, alts=flag.alts, source=flag.source, kind=flag.kind, lang=flag.lang),
-                FlaggedSpan(line=flag.line + 1, text=second_part, reason=flag.reason, alts=flag.alts, source=flag.source, kind=flag.kind, lang=flag.lang),
-            ]
+    next_text = lines_by_n.get(flag.line + 1)
+    if next_text is not None:
+        for split_i in range(len(words) - 1, 0, -1):
+            first_part = " ".join(words[:split_i])
+            second_part = " ".join(words[split_i:])
+            if line_text.endswith(first_part) and next_text.startswith(second_part):
+                return [
+                    FlaggedSpan(line=flag.line, text=first_part, reason=flag.reason, alts=flag.alts, source=flag.source, kind=flag.kind, lang=flag.lang),
+                    FlaggedSpan(line=flag.line + 1, text=second_part, reason=flag.reason, alts=flag.alts, source=flag.source, kind=flag.kind, lang=flag.lang),
+                ]
+    prev_text = lines_by_n.get(flag.line - 1)
+    if prev_text is not None:
+        for split_i in range(1, len(words)):
+            first_part = " ".join(words[:split_i])
+            second_part = " ".join(words[split_i:])
+            if prev_text.endswith(first_part) and line_text.startswith(second_part):
+                return [
+                    FlaggedSpan(line=flag.line - 1, text=first_part, reason=flag.reason, alts=flag.alts, source=flag.source, kind=flag.kind, lang=flag.lang),
+                    FlaggedSpan(line=flag.line, text=second_part, reason=flag.reason, alts=flag.alts, source=flag.source, kind=flag.kind, lang=flag.lang),
+                ]
     return [flag]
 
 
