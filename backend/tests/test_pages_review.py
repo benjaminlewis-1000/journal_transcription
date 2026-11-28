@@ -348,6 +348,58 @@ def test_build_review_detail_shifts_the_whole_page_down_when_extrapolation_goes_
     assert by_n[2]["y"] - by_n[1]["y"] == pytest.approx(100.0)
 
 
+def test_build_review_detail_pins_the_grid_to_the_real_first_and_last_row(db_session, tmp_path):
+    """_apply_even_spacing_cadence fits its uniform grid through the
+    second-from-start and second-from-end real anchors (on purpose, to
+    not trust a possibly-misdetected edge row in isolation) -- but with
+    nothing pinning the fitted grid back to the real first/last row
+    afterward, that fit can drift past where those two anchors actually,
+    really are. Confirmed live on a page where this put the transcript's
+    total rendered height past the bottom of its own source image: the
+    first and last line must land exactly on the real first/last row
+    that map_line_to_row anchors them to, by construction, no matter how
+    the inner grid is fit.
+    """
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "First real line here", "new_paragraph": True},
+            {"n": 2, "text": "Second real line here", "new_paragraph": False},
+            {"n": 3, "text": "Third real line here", "new_paragraph": False},
+            {"n": 4, "text": "Fourth real line here", "new_paragraph": False},
+        ]
+    }
+    page = _make_page_with_run(db_session, tmp_path, raw_json)
+
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db_session.add(ocr_run)
+    db_session.flush()
+    # Deliberately uneven real spacing (10 -> 150 -> 500 -> 650) so the
+    # second-from-each-end fit (150 -> 500, pitch ~117) would, uncorrected,
+    # put line 4 at ~617 -- past the real last row at 650... and line 1
+    # at ~33, short of the real first row at 10. Pinning must correct both.
+    words = [
+        ("First", 10), ("real", 10), ("line", 10), ("here", 10),
+        ("Second", 150), ("real", 150), ("line", 150), ("here", 150),
+        ("Third", 500), ("real", 500), ("line", 500), ("here", 500),
+        ("Fourth", 650), ("real", 650), ("line", 650), ("here", 650),
+    ]
+    for i, (text, y) in enumerate(words):
+        db_session.add(
+            OcrWord(
+                ocr_run_id=ocr_run.id,
+                line=0,
+                text=text,
+                bbox={"vertices": [{"x": i * 100, "y": y}, {"x": i * 100 + 90, "y": y}, {"x": i * 100 + 90, "y": y + 20}, {"x": i * 100, "y": y + 20}]},
+            )
+        )
+    db_session.commit()
+
+    detail = build_review_detail(db_session, page)
+    by_n = {l["n"]: l for l in detail["lines"]}
+    assert by_n[1]["y"] == pytest.approx(10)
+    assert by_n[4]["y"] == pytest.approx(650)
+
+
 def test_build_review_detail_falls_back_to_raw_lines_when_never_edited(db_session, tmp_path):
     raw_json = {"lines": [{"n": 1, "text": "Never touched", "new_paragraph": True}]}
     page = _make_page_with_run(db_session, tmp_path, raw_json)

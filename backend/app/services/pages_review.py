@@ -281,7 +281,25 @@ def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple
             approx = estimate_bbox_by_word_index(cumulative_before[line["n"]], counts[line["n"]], total_words, ocr_words)
             anchors[i] = approx["y0"] if approx else None
     else:
+        # map_line_to_row anchors both ends exactly (line 0 -> row 0, the
+        # last line -> the last row, see its own docstring), so before
+        # cadence-smoothing overwrites them, anchors[0]/anchors[-1] are
+        # already the real, actually-detected top/bottom row positions --
+        # worth keeping as the true bounds to pin back to afterward, since
+        # the whole point of fitting through the second-from-each-end
+        # points is to not simply trust these two in isolation.
+        real_first, real_last = anchors[0], anchors[-1]
         _apply_even_spacing_cadence(anchors)
+        # Rescale the smoothed grid so its own first/last values land
+        # exactly on those real bounds again -- keeps the robust pitch
+        # derived from the inner, more-trustworthy anchors, but stops the
+        # transcript's total rendered height from drifting past what the
+        # real OCR actually detected at the top and bottom of the page
+        # (confirmed live: without this, a1968365's transcript rendered
+        # taller than its own source image).
+        if real_first is not None and real_last is not None and anchors[-1] != anchors[0]:
+            scale = (real_last - real_first) / (anchors[-1] - anchors[0])
+            anchors = [real_first + (a - anchors[0]) * scale for a in anchors]
 
     return anchors, flag_results
 
