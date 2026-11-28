@@ -50,7 +50,7 @@ def test_get_page_returns_lines_and_flags(client, db_session, tmp_path):
 
     assert resp.status_code == 200
     body = resp.json()
-    assert body["lines"] == [{"n": 1, "text": "Hello world", "new_paragraph": True, "y": None}]
+    assert body["lines"] == [{"n": 1, "text": "Hello world", "new_paragraph": True, "y": None, "inserted": False}]
     assert body["flags"][0]["text"] == "Hello"
     assert body["flags"][0]["kind"] == "uncertain"
     assert body["model"] == "claude-sonnet-5-5"
@@ -267,3 +267,67 @@ def test_create_non_english_flag_tags_a_word_the_model_never_flagged_at_all(clie
 
     detail = client.get(f"/projects/{project.id}/pages/{page.id}", headers=auth_headers(AUTH_SUBJECT)).json()
     assert any(f["kind"] == "non_english" and f["lang"] == "pt" for f in detail["flags"])
+
+
+def test_create_date_marker_and_list_it(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "10/27/2008"}, {"n": 2, "text": "Dear diary..."}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    resp = client.post(
+        f"/projects/{project.id}/pages/{page.id}/date-markers",
+        json={"line_n": 1, "date": "2008-10-27", "raw_text": "10/27/2008"},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["line_n"] == 1
+    assert body["date"] == "2008-10-27"
+    assert body["raw_text"] == "10/27/2008"
+
+    listed = client.get(f"/projects/{project.id}/pages/{page.id}/date-markers", headers=auth_headers(AUTH_SUBJECT)).json()
+    assert len(listed) == 1
+    assert listed[0]["id"] == body["id"]
+
+
+def test_create_date_marker_on_same_line_replaces_the_previous_one(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "March 25"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    client.post(
+        f"/projects/{project.id}/pages/{page.id}/date-markers",
+        json={"line_n": 1, "date": "2010-03-24"},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+    resp = client.post(
+        f"/projects/{project.id}/pages/{page.id}/date-markers",
+        json={"line_n": 1, "date": "2010-03-25"},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+    assert resp.status_code == 200
+
+    listed = client.get(f"/projects/{project.id}/pages/{page.id}/date-markers", headers=auth_headers(AUTH_SUBJECT)).json()
+    assert len(listed) == 1  # replaced, not duplicated
+    assert listed[0]["date"] == "2010-03-25"
+
+
+def test_delete_date_marker(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "March 25"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    created = client.post(
+        f"/projects/{project.id}/pages/{page.id}/date-markers",
+        json={"line_n": 1, "date": "2010-03-25"},
+        headers=auth_headers(AUTH_SUBJECT),
+    ).json()
+
+    resp = client.delete(
+        f"/projects/{project.id}/pages/{page.id}/date-markers/{created['id']}",
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+    assert resp.status_code == 200
+
+    listed = client.get(f"/projects/{project.id}/pages/{page.id}/date-markers", headers=auth_headers(AUTH_SUBJECT)).json()
+    assert listed == []

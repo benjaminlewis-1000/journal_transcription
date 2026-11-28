@@ -223,6 +223,7 @@ class Page(Base):
     runs: Mapped[list["Run"]] = relationship(back_populates="page")
     text: Mapped["PageText"] = relationship(back_populates="page", uselist=False)
     ocr_runs: Mapped[list["OcrRun"]] = relationship(back_populates="page")
+    date_markers: Mapped[list["DateMarker"]] = relationship(back_populates="page", order_by="DateMarker.line_n")
 
 
 class Batch(Base):
@@ -296,6 +297,35 @@ class Span(Base):
     run: Mapped["Run"] = relationship(back_populates="spans")
 
 
+class DateMarker(Base):
+    """A confirmed date, anchored to one line of one page. Unlike the old
+    page-level `date_header`, a page can carry any number of these -- the
+    top of a page can continue the previous page's date while a marker
+    partway down starts a new one, and in principle a page could have
+    several. `stitch.py` reads these (sorted by `line_n`) as the only
+    source of entry-boundary dates; `date_header`/`starts_new_entry`
+    (one-marker-per-page) is retired. `line_n` matches the `n` of some
+    line in the page's current lines (see pages_review.py) -- including
+    an inserted line (fractional n) added specifically to hold a date the
+    model missed, e.g. a header that never made it into the transcription.
+    """
+
+    __tablename__ = "date_markers"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), nullable=False)
+    line_n: Mapped[float] = mapped_column(Float, nullable=False)
+    date: Mapped[date] = mapped_column(Date, nullable=False)
+    # The text the marker was read from/confirmed against, kept for
+    # display/audit even though `date` is the only field stitch.py reads.
+    raw_text: Mapped[str | None] = mapped_column(String, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+
+    page: Mapped["Page"] = relationship(back_populates="date_markers")
+
+    __table_args__ = (UniqueConstraint("page_id", "line_n", name="uq_date_marker_page_line"),)
+
+
 # --- Phase 2: Vision OCR (stub tables, unused until phase 2 work starts) ---
 
 
@@ -366,6 +396,14 @@ class EntryPage(Base):
     entry_id: Mapped[str] = mapped_column(ForeignKey("entries.id"), primary_key=True)
     page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), primary_key=True)
     order: Mapped[int] = mapped_column(Integer, nullable=False)
+    # None/None = the entry spans the whole page, as always. Set only
+    # when a DateMarker splits this page mid-way: start_line is the
+    # marker's line_n that opened this entry's segment on this page (None
+    # if the entry just continues onto this page from a previous one),
+    # end_line is the next marker's line_n that closed it (None if the
+    # entry runs to the end of this page).
+    start_line: Mapped[float | None] = mapped_column(Float, nullable=True)
+    end_line: Mapped[float | None] = mapped_column(Float, nullable=True)
 
     entry: Mapped["Entry"] = relationship(back_populates="entry_pages")
 

@@ -10,7 +10,6 @@ from app.db import get_db
 from app.models import Entry, Notebook
 from app.schemas import EntryOut
 from app.services import export as export_service
-from app.services.dates import reflow_inferred_dates
 from app.services.stitch import stitch_notebook
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["entries"])
@@ -30,16 +29,6 @@ def list_entries(project_id: str, notebook_id: str, current: CurrentUser = Depen
     return db.query(Entry).filter_by(notebook_id=notebook_id).order_by(Entry.date).all()
 
 
-@router.put("/entries/{entry_id}/date")
-def set_manual_date(project_id: str, entry_id: str, date: str, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
-    entry = db.get(Entry, entry_id)
-    if entry is None:
-        raise HTTPException(status_code=404)
-    entry.date = date
-    entry.date_source = "manual"
-    db.commit()
-    reflow_inferred_dates(db, entry.notebook_id)
-    return {"ok": True}
 
 
 @router.post("/notebooks/{notebook_id}/export")

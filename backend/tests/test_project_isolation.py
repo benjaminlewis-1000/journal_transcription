@@ -68,3 +68,17 @@ def test_admin_bypasses_project_membership(client, db_session):
     project_a, page_a = _make_project_with_page(db_session, "Mine", "/a")
     resp = client.get(f"/projects/{project_a.id}/pages/{page_a.id}", headers=auth_headers("root", "journal-admins"))
     assert resp.status_code == 200
+
+
+def test_member_cannot_create_a_date_marker_on_another_projects_page(client, db_session):
+    project_a, page_a = _make_project_with_page(db_session, "Mine", "/a")
+    project_b, _ = _make_project_with_page(db_session, "Grandpas", "/b")
+    _make_member(db_session, "mom", project_a.id, "editor")
+    _make_member(db_session, "mom", project_b.id, "editor")
+
+    resp = client.post(
+        f"/projects/{project_b.id}/pages/{page_a.id}/date-markers",
+        json={"line_n": 1, "date": "2010-03-25"},
+        headers=auth_headers("mom"),
+    )
+    assert resp.status_code == 404

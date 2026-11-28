@@ -1,8 +1,9 @@
 import zipfile
+from datetime import date
 
 import pytest
 
-from app.models import Notebook, Page, PageText, Project, Run, Scan
+from app.models import DateMarker, Notebook, Page, PageText, Project, Run, Scan
 from app.services import export as export_service
 
 
@@ -21,10 +22,11 @@ def _build_notebook_with_two_entries(db):
         page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status="transcribed")
         db.add(page)
         db.flush()
-        run = Run(page_id=page.id, engine="batch", model="test", raw_json={"date_header": {"iso": iso}})
+        run = Run(page_id=page.id, engine="batch", model="test", raw_json={"lines": [{"n": 1, "text": text}]})
         db.add(run)
         db.flush()
         db.add(PageText(page_id=page.id, run_id=run.id, text=text))
+        db.add(DateMarker(page_id=page.id, line_n=1, date=date.fromisoformat(iso)))
         db.flush()
 
     from app.services.stitch import stitch_notebook

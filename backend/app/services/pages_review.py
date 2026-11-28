@@ -192,6 +192,24 @@ def _accepted_run(page: Page) -> Run | None:
     return next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
 
 
+def effective_lines(page: Page) -> list[dict]:
+    """The page's current lines, in order by `n` -- raw_lines (the
+    accepted run's immutable transcription output) overlaid by
+    page.text.lines_json, same as build_review_detail's own overlay
+    except this also picks up lines lines_json has that raw_lines never
+    did at all: an inserted line (see PageLinesUpdate), added at a
+    fractional `n` between two real lines to hold text/a date the model
+    missed. assemble_paragraph_text and stitch_notebook both need that
+    inserted line to actually show up, not just raw_lines' own shape.
+    """
+    accepted_run = _accepted_run(page)
+    raw_lines = accepted_run.raw_json.get("lines", []) if accepted_run else []
+    by_n: dict[float, dict] = {line["n"]: line for line in raw_lines}
+    if page.text and page.text.lines_json:
+        by_n.update({line["n"]: line for line in page.text.lines_json})
+    return [by_n[n] for n in sorted(by_n.keys())]
+
+
 def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike]) -> tuple[list[float | None], list[tuple[dict | None, bool]]]:
     """The actual positioning work (see module docstring) -- pulled out
     on its own so `ensure_review_cache` can call it once and persist the
@@ -319,23 +337,38 @@ def build_review_detail(db: Session, page: Page) -> dict:
         for s in spans
     ]
 
-    # page.text.lines_json (if any human edit has ever been saved) holds
-    # the actual edited text per line number -- raw_lines' own text is
-    # the original, immutable transcription output, never updated by an
-    # edit (see PUT .../text in app/routers/pages.py). Overlaid by `n`
-    # rather than swapped in wholesale: anchors/flags above are indexed
-    # against raw_lines' own order, which an edit never changes the
-    # shape of (same line numbers, just possibly different text).
-    edited_by_n = {line["n"]: line for line in (page.text.lines_json or [])} if page.text else {}
-    lines = [
-        {
-            "n": line["n"],
-            "text": edited_by_n.get(line["n"], line).get("text", line["text"]),
-            "new_paragraph": edited_by_n.get(line["n"], line).get("new_paragraph", line.get("new_paragraph", False)),
-            "y": anchors[i],
-        }
-        for i, line in enumerate(raw_lines)
-    ]
+    # anchors/flags above are indexed against raw_lines' own order (an
+    # edit never changes that shape, only text) -- anchor_by_n lets the
+    # merged line list below (which can also contain an *inserted* line
+    # raw_lines never had at all, see effective_lines) look an anchor up
+    # by `n` instead of position.
+    anchor_by_n = {raw_lines[i]["n"]: anchors[i] for i in range(len(raw_lines))}
+    raw_ns = set(anchor_by_n)
+    merged = effective_lines(page)
+    lines = []
+    for line in merged:
+        n = line["n"]
+        y = anchor_by_n.get(n)
+        if n not in raw_ns:
+            # An inserted line (not in raw_lines, so no computed anchor of
+            # its own) -- interpolate between its real neighbors' anchors
+            # so it still renders at roughly the right height on the page
+            # image, rather than collapsing to the top.
+            before = [v for k, v in anchor_by_n.items() if k < n and v is not None]
+            after = [v for k, v in anchor_by_n.items() if k > n and v is not None]
+            if before and after:
+                y = (max(before) + min(after)) / 2
+            elif before:
+                y = max(before)
+            elif after:
+                y = min(after)
+        lines.append({
+            "n": n,
+            "text": line["text"],
+            "new_paragraph": line.get("new_paragraph", False),
+            "y": y,
+            "inserted": n not in raw_ns,
+        })
 
     return {
         "page_id": page.id,

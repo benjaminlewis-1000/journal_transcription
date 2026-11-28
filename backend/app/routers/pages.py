@@ -4,8 +4,8 @@ from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_project_role
 from app.db import get_db
-from app.models import Notebook, Page, PageText, Run, Span
-from app.schemas import FlagResolve, NonEnglishFlagCreate, PageLinesUpdate
+from app.models import DateMarker, Notebook, Page, PageText, Run, Span
+from app.schemas import DateMarkerIn, DateMarkerOut, FlagResolve, NonEnglishFlagCreate, PageLinesUpdate
 from app.services.pages_review import assemble_paragraph_text, build_review_detail, ensure_review_cache
 
 router = APIRouter(prefix="/projects/{project_id}/pages", tags=["pages"])
@@ -192,6 +192,47 @@ def create_non_english_flag(project_id: str, page_id: str, body: NonEnglishFlagC
         "bbox": span.bbox,
         "bbox_approx": bool(span.bbox_approx),
     }
+
+
+@router.post("/{page_id}/date-markers", response_model=DateMarkerOut)
+def create_date_marker(project_id: str, page_id: str, body: DateMarkerIn, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    """A human-confirmed date, anchored to one line of this page --
+    stitch.py reads these (not the model's own per-page date_header) as
+    the only source of entry-boundary dates, so a page can carry any
+    number of them. Re-confirming the same line (same page_id+line_n)
+    replaces the previous marker's date rather than erroring, since the
+    review screen's "confirm this candidate" and "edit this marker" are
+    the same action from the human's side.
+    """
+    _get_page_in_project(db, project_id, page_id)
+    existing = db.query(DateMarker).filter_by(page_id=page_id, line_n=body.line_n).one_or_none()
+    if existing is not None:
+        existing.date = body.date
+        existing.raw_text = body.raw_text
+        marker = existing
+    else:
+        marker = DateMarker(page_id=page_id, line_n=body.line_n, date=body.date, raw_text=body.raw_text)
+        db.add(marker)
+    db.commit()
+    db.refresh(marker)
+    return marker
+
+
+@router.get("/{page_id}/date-markers", response_model=list[DateMarkerOut])
+def list_date_markers(project_id: str, page_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
+    _get_page_in_project(db, project_id, page_id)
+    return db.query(DateMarker).filter_by(page_id=page_id).order_by(DateMarker.line_n).all()
+
+
+@router.delete("/{page_id}/date-markers/{marker_id}")
+def delete_date_marker(project_id: str, page_id: str, marker_id: str, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    _get_page_in_project(db, project_id, page_id)
+    marker = db.get(DateMarker, marker_id)
+    if marker is None or marker.page_id != page_id:
+        raise HTTPException(status_code=404)
+    db.delete(marker)
+    db.commit()
+    return {"ok": True}
 
 
 @router.post("/bulk-approve")

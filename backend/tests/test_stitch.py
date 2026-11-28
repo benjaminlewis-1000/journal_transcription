@@ -1,4 +1,6 @@
-from app.models import Notebook, Page, PageText, Project, Run, Scan
+from datetime import date
+
+from app.models import DateMarker, Notebook, Page, PageText, Project, Run, Scan
 from app.services.stitch import stitch_notebook
 
 
@@ -20,6 +22,11 @@ def _add_page(db, notebook, seq, raw_json, text, status="transcribed"):
     return page
 
 
+def _add_marker(db, page, line_n, iso, raw_text=None):
+    db.add(DateMarker(page_id=page.id, line_n=line_n, date=date.fromisoformat(iso), raw_text=raw_text))
+    db.flush()
+
+
 def _setup_notebook(db):
     project = Project(name="Mission", source_type="local", source_path_or_folder_id="/x")
     db.add(project)
@@ -30,34 +37,66 @@ def _setup_notebook(db):
     return notebook
 
 
-def test_stitch_starts_a_new_entry_on_each_date_header(db_session):
+def test_stitch_starts_a_new_entry_on_each_date_marker(db_session):
     notebook = _setup_notebook(db_session)
-    _add_page(
+    p0 = _add_page(
         db_session, notebook, 0,
-        {"date_header": {"iso": "2010-03-25"}, "starts_mid_sentence": False, "ends_mid_sentence": False},
+        {"lines": [{"n": 1, "text": "First entry text."}], "starts_mid_sentence": False, "ends_mid_sentence": False},
         "First entry text.",
     )
-    _add_page(
+    _add_marker(db_session, p0, 1, "2010-03-25")
+    p1 = _add_page(
         db_session, notebook, 1,
-        {"date_header": {"iso": "2010-03-26"}, "starts_mid_sentence": False, "ends_mid_sentence": False},
+        {"lines": [{"n": 1, "text": "Second entry text."}], "starts_mid_sentence": False, "ends_mid_sentence": False},
         "Second entry text.",
     )
+    _add_marker(db_session, p1, 1, "2010-03-26")
 
     entries = stitch_notebook(db_session, notebook)
-    assert [e.date.isoformat() if hasattr(e.date, "isoformat") else e.date for e in entries] == ["2010-03-25", "2010-03-26"]
-    assert entries[0].date_source == "header"
+    assert [e.date.isoformat() for e in entries] == ["2010-03-25", "2010-03-26"]
+    assert entries[0].date_source == "manual"
+
+
+def test_stitch_splits_a_single_page_into_multiple_entries(db_session):
+    """A page can carry more than one date change -- the top continues
+    the previous entry, a marker partway down starts a new one, and a
+    second marker further down starts yet another, all on one page.
+    """
+    notebook = _setup_notebook(db_session)
+    p0 = _add_page(
+        db_session, notebook, 0,
+        {"lines": [{"n": 1, "text": "Tail of yesterday."}]},
+        "Tail of yesterday.",
+    )
+    _add_marker(db_session, p0, 1, "2010-03-25")
+
+    lines = [
+        {"n": 1, "text": "Still the 25th."},
+        {"n": 2, "text": "Now the 26th starts."},
+        {"n": 3, "text": "And the 27th starts here."},
+    ]
+    p1 = _add_page(db_session, notebook, 1, {"lines": lines}, "unused")
+    _add_marker(db_session, p1, 2, "2010-03-26")
+    _add_marker(db_session, p1, 3, "2010-03-27")
+
+    entries = stitch_notebook(db_session, notebook)
+    assert [e.date.isoformat() for e in entries] == ["2010-03-25", "2010-03-26", "2010-03-27"]
+    assert entries[0].text == "Tail of yesterday.\nStill the 25th."
+    assert entries[1].text == "Now the 26th starts."
+    assert entries[2].text == "And the 27th starts here."
 
 
 def test_stitch_joins_sentence_across_a_page_break(db_session):
     notebook = _setup_notebook(db_session)
-    _add_page(
+    p0 = _add_page(
         db_session, notebook, 0,
-        {"date_header": {"iso": "2010-03-25"}, "starts_mid_sentence": False, "ends_mid_sentence": True},
+        {"lines": [{"n": 1, "text": "He went out in the"}], "starts_mid_sentence": False, "ends_mid_sentence": True},
         "He went out in the",
     )
+    _add_marker(db_session, p0, 1, "2010-03-25")
     _add_page(
         db_session, notebook, 1,
-        {"date_header": None, "starts_mid_sentence": True, "ends_mid_sentence": False},
+        {"lines": [{"n": 1, "text": "rain anyway."}], "starts_mid_sentence": True, "ends_mid_sentence": False},
         "rain anyway.",
     )
 
@@ -68,9 +107,11 @@ def test_stitch_joins_sentence_across_a_page_break(db_session):
 
 def test_stitch_stops_at_first_unfinished_page(db_session):
     notebook = _setup_notebook(db_session)
-    _add_page(db_session, notebook, 0, {"date_header": {"iso": "2010-03-25"}}, "Done page.", status="transcribed")
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Done page."}]}, "Done page.", status="transcribed")
+    _add_marker(db_session, p0, 1, "2010-03-25")
     _add_page(db_session, notebook, 1, {}, "", status="ready")  # not transcribed yet
-    _add_page(db_session, notebook, 2, {"date_header": {"iso": "2010-03-27"}}, "Later page.", status="transcribed")
+    p2 = _add_page(db_session, notebook, 2, {"lines": [{"n": 1, "text": "Later page."}]}, "Later page.", status="transcribed")
+    _add_marker(db_session, p2, 1, "2010-03-27")
 
     entries = stitch_notebook(db_session, notebook)
     # Only the contiguous finished prefix (page 0) should be stitched.
@@ -82,16 +123,43 @@ def test_stitch_is_idempotent_and_rebuilds_from_scratch(db_session):
     from app.models import Entry
 
     notebook = _setup_notebook(db_session)
-    _add_page(db_session, notebook, 0, {"date_header": {"iso": "2010-03-25"}}, "Text v1.")
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Text v1."}]}, "Text v1.")
+    _add_marker(db_session, p0, 1, "2010-03-25")
 
     stitch_notebook(db_session, notebook)
     assert db_session.query(Entry).count() == 1
 
-    # Fix the page text and re-stitch: should still be exactly one entry, updated.
+    # Fix the page text (as the review screen's PUT .../text would, via
+    # a lines_json overlay -- page_text.text alone is a derived field
+    # once a page has a marker, since stitch reassembles text from the
+    # page's current lines, not the stale blob) and re-stitch: should
+    # still be exactly one entry, updated.
     page_text = db_session.query(PageText).one()
+    page_text.lines_json = [{"n": 1, "text": "Text v2, corrected."}]
     page_text.text = "Text v2, corrected."
     db_session.commit()
 
     stitch_notebook(db_session, notebook)
     assert db_session.query(Entry).count() == 1
     assert db_session.query(Entry).one().text == "Text v2, corrected."
+
+
+def test_manual_date_marker_survives_a_re_stitch(db_session):
+    """The old page-level date_header design had a confirmed bug: a
+    human's manual date fix was silently wiped by any later re-stitch.
+    A DateMarker is durable across re-stitching by construction, since
+    stitch_notebook reads it fresh every time rather than copying a
+    value onto the Entry row that a rebuild then discards.
+    """
+    from app.models import Entry
+
+    notebook = _setup_notebook(db_session)
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Some text."}]}, "Some text.")
+    _add_marker(db_session, p0, 1, "2010-03-25")
+
+    stitch_notebook(db_session, notebook)
+    stitch_notebook(db_session, notebook)  # re-stitch, as the UI's "Re-stitch" button would trigger
+
+    entry = db_session.query(Entry).one()
+    assert entry.date == date(2010, 3, 25)
+    assert entry.date_source == "manual"

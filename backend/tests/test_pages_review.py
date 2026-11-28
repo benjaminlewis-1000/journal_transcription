@@ -62,7 +62,7 @@ def test_build_review_detail_without_ocr_leaves_bbox_none(db_session, tmp_path):
 
     detail = build_review_detail(db_session, page)
 
-    assert detail["lines"] == [{"n": 1, "text": "Hello world", "new_paragraph": True, "y": None}]
+    assert detail["lines"] == [{"n": 1, "text": "Hello world", "new_paragraph": True, "y": None, "inserted": False}]
     assert detail["flags"][0]["bbox"] is None
     assert detail["flags"][0]["kind"] == "uncertain"
 

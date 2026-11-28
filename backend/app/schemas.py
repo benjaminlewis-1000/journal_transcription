@@ -82,9 +82,29 @@ class PageTextUpdate(BaseModel):
 
 
 class ReviewLineUpdate(BaseModel):
-    n: int
+    # float, not int: an inserted line (see PageLinesUpdate) sits between
+    # two existing lines at a fractional n (e.g. 13.5 between 13 and 14)
+    # rather than renumbering everything after it.
+    n: float
     text: str
     new_paragraph: bool = False
+
+
+class DateMarkerIn(BaseModel):
+    line_n: float
+    date: date
+    raw_text: str | None = None
+
+
+class DateMarkerOut(BaseModel):
+    id: str
+    page_id: str
+    line_n: float
+    date: date
+    raw_text: str | None
+
+    class Config:
+        from_attributes = True
 
 
 class PageLinesUpdate(BaseModel):
