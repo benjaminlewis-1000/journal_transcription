@@ -54,7 +54,7 @@ def test_a_non_spread_scan_becomes_a_single_page_automatically(client, db_sessio
     # A Page exists already (no split line to draw), but it's still
     # unreviewed by a human -- shows up in the queue as a "single" kind
     # entry rather than being skipped entirely.
-    resp = client.get(f"/projects/{project_id}/notebooks/{notebook.id}/split-queue", headers=headers)
+    resp = client.get(f"/projects/{project_id}/scans/split-queue", headers=headers)
     assert [item["scan_id"] for item in resp.json()] == [scan.id]
     assert resp.json()[0]["kind"] == "single"
 
@@ -79,7 +79,7 @@ def test_a_spread_scan_is_left_pending_for_manual_split_review(client, db_sessio
     assert scan.split_status == "pending"
     assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 0
 
-    resp = client.get(f"/projects/{project_id}/notebooks/{notebook.id}/split-queue", headers=headers)
+    resp = client.get(f"/projects/{project_id}/scans/split-queue", headers=headers)
     assert [item["scan_id"] for item in resp.json()] == [scan.id]
 
 
@@ -106,7 +106,7 @@ def test_approve_single_marks_a_non_spread_scan_human_reviewed(client, db_sessio
     db_session.refresh(scan)
     assert scan.human_reviewed is True
     # Leaves the queue once reviewed.
-    resp = client.get(f"/projects/{project_id}/notebooks/{notebook.id}/split-queue", headers=headers)
+    resp = client.get(f"/projects/{project_id}/scans/split-queue", headers=headers)
     assert resp.json() == []
 
 
@@ -391,7 +391,7 @@ def test_unapprove_split_puts_a_spread_scan_back_in_the_queue(client, db_session
     assert scan.split_status == "pending"
     assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 0
     # Back in the queue, as if never approved.
-    resp = client.get(f"/projects/{project_id}/notebooks/{notebook.id}/split-queue", headers=headers)
+    resp = client.get(f"/projects/{project_id}/scans/split-queue", headers=headers)
     assert [item["scan_id"] for item in resp.json()] == [scan.id]
 
 
@@ -421,7 +421,7 @@ def test_unapprove_split_on_a_single_page_scan_keeps_its_page(client, db_session
     db_session.refresh(scan)
     assert scan.human_reviewed is False
     assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 1
-    resp = client.get(f"/projects/{project_id}/notebooks/{notebook.id}/split-queue", headers=headers)
+    resp = client.get(f"/projects/{project_id}/scans/split-queue", headers=headers)
     assert [item["scan_id"] for item in resp.json()] == [scan.id]
 
 

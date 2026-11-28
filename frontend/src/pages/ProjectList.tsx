@@ -46,23 +46,24 @@ function ProjectCard({ project, notebooks }: { project: Project; notebooks: Note
 
         <SubmitBatchButton projectId={project.id} />
 
+        <Group gap="xs">
+          <Button component={Link} to={`/projects/${project.id}/split`} size="xs" variant="subtle">
+            Split
+          </Button>
+          <Button component={Link} to={`/projects/${project.id}/review`} size="xs" variant="subtle">
+            Review
+          </Button>
+        </Group>
+
         <Stack gap={4}>
           {notebooks.map((nb) => (
             <Group key={nb.id} justify="space-between">
               <Text size="sm">
                 {nb.label} <Text span c="dimmed" size="xs">({nb.layout})</Text>
               </Text>
-              <Group gap="xs">
-                <Button component={Link} to={`/projects/${project.id}/notebooks/${nb.id}/split`} size="xs" variant="subtle">
-                  Split
-                </Button>
-                <Button component={Link} to={`/projects/${project.id}/review`} size="xs" variant="subtle">
-                  Review
-                </Button>
-                <Button component={Link} to={`/projects/${project.id}/notebooks/${nb.id}/entries`} size="xs" variant="subtle">
-                  Read
-                </Button>
-              </Group>
+              <Button component={Link} to={`/projects/${project.id}/notebooks/${nb.id}/entries`} size="xs" variant="subtle">
+                Read
+              </Button>
             </Group>
           ))}
           {notebooks.length === 0 && (

@@ -49,7 +49,7 @@ def test_owner_can_reach_an_editor_route(client, db_session):
     project, notebook = _make_project(db_session)
     _add_member(db_session, "ben", project.id, "owner")
 
-    resp = client.get(f"/projects/{project.id}/notebooks/{notebook.id}/split-queue", headers=auth_headers("ben"))
+    resp = client.get(f"/projects/{project.id}/scans/split-queue", headers=auth_headers("ben"))
     assert resp.status_code == 200
 
 

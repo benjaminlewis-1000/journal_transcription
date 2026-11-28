@@ -191,7 +191,7 @@ const HOTKEY_HINT = (
 );
 
 export default function SplitReview() {
-  const { projectId, notebookId } = useParams();
+  const { projectId } = useParams();
   const [items, setItems] = useState<SplitQueueItem[]>([]);
   const [selected, setSelected] = useState(0);
   const [expanded, setExpanded] = useState(false);
@@ -206,22 +206,22 @@ export default function SplitReview() {
   useActivityHeartbeat(projectId ?? null);
 
   const reload = useCallback(() => {
-    if (!projectId || !notebookId) return;
-    api.splitQueue(projectId, notebookId).then(setItems);
-  }, [projectId, notebookId]);
+    if (!projectId) return;
+    api.splitQueue(projectId).then(setItems);
+  }, [projectId]);
 
   // Keeps the modal pinned to the same scan across a reload (rotation
   // changes the scan's score/position in the sorted queue) instead of
   // silently showing whatever ends up at the old numeric index.
   const reloadKeepingSelection = useCallback((scanId: string) => {
-    if (!projectId || !notebookId) return;
-    api.splitQueue(projectId, notebookId).then((fresh) => {
+    if (!projectId) return;
+    api.splitQueue(projectId).then((fresh) => {
       setItems(fresh);
       const idx = fresh.findIndex((it) => it.scan_id === scanId);
       if (idx === -1) setExpanded(false);
       else setSelected(idx);
     });
-  }, [projectId, notebookId]);
+  }, [projectId]);
 
   useEffect(reload, [reload]);
 
@@ -338,7 +338,7 @@ export default function SplitReview() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, selected]);
 
-  if (!projectId || !notebookId) return null;
+  if (!projectId) return null;
 
   const selectedItem = items[selected];
 
@@ -387,7 +387,7 @@ export default function SplitReview() {
               <ScanImage projectId={projectId} item={item} height={160} />
             </Card.Section>
             <Text size="xs" c="dimmed" mt={4} truncate>
-              {item.filename} · {item.kind} · score {item.score?.toFixed(2) ?? "–"}
+              {item.notebook_label} · {item.filename} · {item.kind} · score {item.score?.toFixed(2) ?? "–"}
             </Text>
           </Card>
         ))}
@@ -398,7 +398,7 @@ export default function SplitReview() {
         onClose={() => setExpanded(false)}
         size="xl"
         fullScreen={isMobile}
-        title={selectedItem?.filename}
+        title={selectedItem ? `${selectedItem.notebook_label} · ${selectedItem.filename}` : undefined}
       >
         <Stack gap="sm">
           {!isMobile && HOTKEY_HINT}

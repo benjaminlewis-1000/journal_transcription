@@ -3,7 +3,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_project_role
 from app.db import get_db
-from app.models import Notebook, Page, Scan
+from app.models import Notebook, Page
 from app.schemas import NotebookLayoutUpdate, NotebookOut
 
 router = APIRouter(prefix="/projects/{project_id}/notebooks", tags=["notebooks"])
@@ -22,55 +22,6 @@ def set_layout(project_id: str, notebook_id: str, body: NotebookLayoutUpdate, cu
     notebook.layout = body.layout
     db.commit()
     return {"ok": True}
-
-
-@router.get("/{notebook_id}/split-queue")
-def split_queue(project_id: str, notebook_id: str, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
-    """Everything still needing a human look before its pages can ever
-    be submitted for real transcription (see Scan.human_reviewed) --
-    spread scans with a split line to confirm, worst score first, *and*
-    single-page scans that were auto-turned into a Page with zero human
-    involvement (a rotated page, or a spread the algorithm missed, can
-    hide in there just as easily as a bad split can).
-    """
-    spreads = (
-        db.query(Scan)
-        .filter_by(notebook_id=notebook_id, is_spread=True, split_status="pending")
-        .order_by(Scan.split_score.asc())
-        .all()
-    )
-    singles = (
-        db.query(Scan)
-        .filter_by(notebook_id=notebook_id, is_spread=False, human_reviewed=False)
-        .filter(Scan.split_score.isnot(None))
-        .order_by(Scan.discovered_at.asc())
-        .all()
-    )
-    return [
-        {
-            "scan_id": s.id,
-            "filename": s.filename,
-            "kind": "spread",
-            "split_x": s.split_x,
-            "split_x_bottom": s.split_x_bottom,
-            "score": s.split_score,
-            "width": s.width,
-            "rotation": s.rotation,
-        }
-        for s in spreads
-    ] + [
-        {
-            "scan_id": s.id,
-            "filename": s.filename,
-            "kind": "single",
-            "split_x": None,
-            "split_x_bottom": None,
-            "score": s.split_score,
-            "width": s.width,
-            "rotation": s.rotation,
-        }
-        for s in singles
-    ]
 
 
 @router.post("/{notebook_id}/reorder")

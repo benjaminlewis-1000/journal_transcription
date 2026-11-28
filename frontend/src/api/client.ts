@@ -58,6 +58,8 @@ export interface Notebook {
 
 export interface SplitQueueItem {
   scan_id: string;
+  notebook_id: string;
+  notebook_label: string;
   filename: string;
   kind: "spread" | "single";
   split_x: number | null;
@@ -115,8 +117,7 @@ export const api = {
   ingestStatus: (projectId: string) => request<IngestStatus | null>(`/projects/${projectId}/ingest-status`),
 
   listNotebooks: (projectId: string) => request<Notebook[]>(`/projects/${projectId}/notebooks`),
-  splitQueue: (projectId: string, notebookId: string) =>
-    request<SplitQueueItem[]>(`/projects/${projectId}/notebooks/${notebookId}/split-queue`),
+  splitQueue: (projectId: string) => request<SplitQueueItem[]>(`/projects/${projectId}/scans/split-queue`),
 
   approveSplit: (projectId: string, scanId: string) =>
     request(`/projects/${projectId}/scans/${scanId}/approve-split`, { method: "POST" }),

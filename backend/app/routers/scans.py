@@ -10,11 +10,78 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, require_project_role
 from app.config import get_settings
 from app.db import get_db
-from app.models import OcrRun, OcrWord, Page, PageText, Project, Scan
+from app.models import Notebook, OcrRun, OcrWord, Page, PageText, Project, Scan
 from app.schemas import LayoutFix, RotationFix, SplitFix
 from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_split, split_image
 
 router = APIRouter(prefix="/projects/{project_id}/scans", tags=["scans"])
+
+
+@router.get("/split-queue")
+def split_queue(
+    project_id: str,
+    notebook_id: str | None = None,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    db: Session = Depends(get_db),
+):
+    """Everything still needing a human look before its pages can ever
+    be submitted for real transcription (see Scan.human_reviewed) --
+    spread scans with a split line to confirm, worst score first, *and*
+    single-page scans that were auto-turned into a Page with zero human
+    involvement (a rotated page, or a spread the algorithm missed, can
+    hide in there just as easily as a bad split can).
+
+    Unified across every notebook in the project by default -- same
+    reasoning as pages.py's review_queue: an admin reviewing splits
+    shouldn't have to open each notebook in turn to find what's pending.
+    `notebook_id` narrows to one journal when that's actually wanted.
+    """
+    spreads_q = (
+        db.query(Scan)
+        .join(Notebook, Scan.notebook_id == Notebook.id)
+        .filter(Notebook.project_id == project_id, Scan.is_spread.is_(True), Scan.split_status == "pending")
+    )
+    singles_q = (
+        db.query(Scan)
+        .join(Notebook, Scan.notebook_id == Notebook.id)
+        .filter(Notebook.project_id == project_id, Scan.is_spread.is_(False), Scan.human_reviewed.is_(False))
+        .filter(Scan.split_score.isnot(None))
+    )
+    if notebook_id:
+        spreads_q = spreads_q.filter(Scan.notebook_id == notebook_id)
+        singles_q = singles_q.filter(Scan.notebook_id == notebook_id)
+    spreads = spreads_q.order_by(Notebook.sort_key, Scan.split_score.asc()).all()
+    singles = singles_q.order_by(Notebook.sort_key, Scan.discovered_at.asc()).all()
+
+    return [
+        {
+            "scan_id": s.id,
+            "notebook_id": s.notebook_id,
+            "notebook_label": s.notebook.label,
+            "filename": s.filename,
+            "kind": "spread",
+            "split_x": s.split_x,
+            "split_x_bottom": s.split_x_bottom,
+            "score": s.split_score,
+            "width": s.width,
+            "rotation": s.rotation,
+        }
+        for s in spreads
+    ] + [
+        {
+            "scan_id": s.id,
+            "notebook_id": s.notebook_id,
+            "notebook_label": s.notebook.label,
+            "filename": s.filename,
+            "kind": "single",
+            "split_x": None,
+            "split_x_bottom": None,
+            "score": s.split_score,
+            "width": s.width,
+            "rotation": s.rotation,
+        }
+        for s in singles
+    ]
 
 
 def _next_seq(db: Session, notebook_id: str) -> int:

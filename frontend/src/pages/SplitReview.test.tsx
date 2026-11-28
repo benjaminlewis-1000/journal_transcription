@@ -13,16 +13,16 @@ vi.mock("../hooks/useActivityHeartbeat", () => ({ useActivityHeartbeat: () => un
 vi.mock("@mantine/notifications", () => ({ notifications: { show: vi.fn() } }));
 
 const ITEMS: SplitQueueItem[] = [
-  { scan_id: "s1", filename: "page_0001.jpg", kind: "spread", split_x: 1000, split_x_bottom: null, score: 0.9, width: 2000, rotation: 0 },
-  { scan_id: "s2", filename: "page_0002.jpg", kind: "spread", split_x: 950, split_x_bottom: null, score: 0.3, width: 2000, rotation: 0 },
+  { scan_id: "s1", notebook_id: "nb1", notebook_label: "nb", filename: "page_0001.jpg", kind: "spread", split_x: 1000, split_x_bottom: null, score: 0.9, width: 2000, rotation: 0 },
+  { scan_id: "s2", notebook_id: "nb1", notebook_label: "nb", filename: "page_0002.jpg", kind: "spread", split_x: 950, split_x_bottom: null, score: 0.3, width: 2000, rotation: 0 },
 ];
 
 function renderSplitReview() {
   return render(
     <MantineProvider theme={theme}>
-      <MemoryRouter initialEntries={["/projects/p1/notebooks/nb1/split"]}>
+      <MemoryRouter initialEntries={["/projects/p1/split"]}>
         <Routes>
-          <Route path="/projects/:projectId/notebooks/:notebookId/split" element={<SplitReview />} />
+          <Route path="/projects/:projectId/split" element={<SplitReview />} />
         </Routes>
       </MemoryRouter>
     </MantineProvider>
@@ -58,6 +58,8 @@ describe("SplitReview", () => {
     // real scans range from ~2300 to ~3700px wide.
     const wideItem: SplitQueueItem = {
       scan_id: "s3",
+      notebook_id: "nb1",
+      notebook_label: "nb",
       filename: "wide.jpg",
       kind: "spread",
       split_x: 1840,
@@ -93,6 +95,8 @@ describe("SplitReview", () => {
   it("approves a 'single' kind item via approveSingle, not approveSplit", async () => {
     const singleItem: SplitQueueItem = {
       scan_id: "s4",
+      notebook_id: "nb1",
+      notebook_label: "nb",
       filename: "single.jpg",
       kind: "single",
       split_x: null,
@@ -116,6 +120,8 @@ describe("SplitReview", () => {
   it("lets the admin mark a 'single' item as actually a spread from the expanded view", async () => {
     const singleItem: SplitQueueItem = {
       scan_id: "s4",
+      notebook_id: "nb1",
+      notebook_label: "nb",
       filename: "single.jpg",
       kind: "single",
       split_x: null,
@@ -251,6 +257,8 @@ describe("SplitReview", () => {
   it("warns before approving a split line that's tilted more than 5% of the image width", async () => {
     const skewedItem: SplitQueueItem = {
       scan_id: "s5",
+      notebook_id: "nb1",
+      notebook_label: "nb",
       filename: "skewed.jpg",
       kind: "spread",
       split_x: 1000,
@@ -274,6 +282,8 @@ describe("SplitReview", () => {
   it("approves anyway once confirmed past the skew warning", async () => {
     const skewedItem: SplitQueueItem = {
       scan_id: "s5",
+      notebook_id: "nb1",
+      notebook_label: "nb",
       filename: "skewed.jpg",
       kind: "spread",
       split_x: 1000,
@@ -299,6 +309,8 @@ describe("SplitReview", () => {
   it("does not warn for a mild diagonal correction under the threshold", async () => {
     const mildItem: SplitQueueItem = {
       scan_id: "s6",
+      notebook_id: "nb1",
+      notebook_label: "nb",
       filename: "mild.jpg",
       kind: "spread",
       split_x: 1000,

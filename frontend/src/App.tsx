@@ -137,7 +137,7 @@ export default function App() {
           <Routes>
             <Route path="/" element={<ProjectList />} />
             <Route path="/account" element={<AccountPage />} />
-            <Route path="/projects/:projectId/notebooks/:notebookId/split" element={<SplitReview />} />
+            <Route path="/projects/:projectId/split" element={<SplitReview />} />
             <Route path="/projects/:projectId/review" element={<TranscriptionReview />} />
             <Route path="/projects/:projectId/notebooks/:notebookId/entries" element={<EntryReader />} />
             <Route path="/admin" element={<AdminPanel />} />
