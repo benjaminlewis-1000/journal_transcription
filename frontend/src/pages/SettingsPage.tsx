@@ -83,6 +83,7 @@ export default function SettingsPage() {
         notifications.show({ message: "Credential uploaded", color: "green", icon: <IconCheck size={16} /> });
         setClaudeCliCheck(null);
         reload();
+        refreshSetupStatus();
       })
       .catch((err: Error) => notifications.show({ message: err.message, color: "red", icon: <IconX size={16} /> }))
       .finally(() => {
@@ -95,7 +96,10 @@ export default function SettingsPage() {
     setClaudeCliBusy(true);
     api
       .checkClaudeCli()
-      .then(setClaudeCliCheck)
+      .then((result) => {
+        setClaudeCliCheck(result);
+        refreshSetupStatus();
+      })
       .catch((err: Error) => notifications.show({ message: err.message, color: "red", icon: <IconX size={16} /> }))
       .finally(() => setClaudeCliBusy(false));
   };
