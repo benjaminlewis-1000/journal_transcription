@@ -428,7 +428,17 @@ function FlagPopover({
   // Prefills from whichever member already has a language tagged -- a
   // model-detected "non_english" flag, or any flag a human tagged earlier.
   const [langValue, setLangValue] = useState<string | null>(flags.find((f) => f.lang)?.lang ?? null);
+  // `every` (not `some`): only a *purely* struck-through group hides the
+  // normal accept/alts UI entirely (see below) -- a group that's struck
+  // *and* something else (e.g. the model also flagged the same
+  // placeholder text as "uncertain", with its own alt guesses) still
+  // needs the Remove option, which `hasStruck` covers instead. Confirmed
+  // live on page f05fd8fe: a struck + uncertain pair landed on the same
+  // placeholder text, `isStruck` (then `every`-based, with no `hasStruck`
+  // fallback) was false, so the Remove button never rendered at all and
+  // "[struck word]" got committed into the final text verbatim.
   const isStruck = flags.every((f) => f.kind === "struck");
+  const hasStruck = flags.some((f) => f.kind === "struck");
   const allResolved = flags.every((f) => f.status !== "open");
   const isTaggedNonEnglish = flags.some((f) => f.lang);
   const color = allResolved
@@ -437,7 +447,7 @@ function FlagPopover({
       : FLAG_COLOR.resolved
     : isOpen
       ? FLAG_COLOR.active
-      : isStruck
+      : hasStruck
         ? FLAG_COLOR.struck
         : FLAG_COLOR.open;
   // A single flag's own options are unchanged from before grouping existed
@@ -462,8 +472,8 @@ function FlagPopover({
             // strikethrough here too -- immediately readable as "this was
             // crossed out," rather than looking like just another
             // uncertain/awkward highlight the same yellow underline gives.
-            borderBottom: isStruck ? undefined : `2px solid var(--mantine-color-${color}-6)`,
-            textDecoration: isStruck ? `line-through 2px var(--mantine-color-${color}-7)` : undefined,
+            borderBottom: hasStruck ? undefined : `2px solid var(--mantine-color-${color}-6)`,
+            textDecoration: hasStruck ? `line-through 2px var(--mantine-color-${color}-7)` : undefined,
             cursor: "pointer",
             borderRadius: 2,
             fontSize: fontSizePx,
@@ -481,21 +491,29 @@ function FlagPopover({
               {f.kind === "non_english" && f.lang ? languageName(f.lang) : f.reason}
             </Text>
           ))}
-          {isStruck ? (
+          {hasStruck && (
             <Group gap="xs">
               <Button size="xs" color={FLAG_COLOR.struck} onClick={() => onResolve("")}>
                 Remove
               </Button>
-              <Button size="xs" variant="light" onClick={() => onResolve(null)}>
-                Keep anyway
-              </Button>
+              {isStruck && (
+                <Button size="xs" variant="light" onClick={() => onResolve(null)}>
+                  Keep anyway
+                </Button>
+              )}
             </Group>
-          ) : (
+          )}
+          {!isStruck && (
             <>
               <Group gap="xs">
-                <Button size="xs" variant="light" onClick={() => onResolve(null)}>
-                  Accept as-is
-                </Button>
+                {/* "Keep anyway" above already covers this when the group
+                    is also struck -- no need for a second "accept this
+                    exact text" button that does the same thing. */}
+                {!hasStruck && (
+                  <Button size="xs" variant="light" onClick={() => onResolve(null)}>
+                    Accept as-is
+                  </Button>
+                )}
                 {altOptions.map((alt) => (
                   <Button key={alt} size="xs" variant="outline" onClick={() => onResolve(alt)}>
                     {alt}

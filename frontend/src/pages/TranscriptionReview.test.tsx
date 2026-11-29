@@ -438,6 +438,47 @@ describe("TranscriptionReview", () => {
     );
   });
 
+  it("still offers Remove when a struck flag overlaps a differently-kinded flag on the same text", async () => {
+    // Reproduces a real page (f05fd8fe): the model flagged the exact
+    // same placeholder text ("[struck word]") as both `struck` (from
+    // `strikethrough[]`) and `uncertain` (from `uncertain[]`, with its
+    // own alt guesses) -- same bbox, so they land in one merged popover
+    // group. The old `isStruck = flags.every(...)` check went false for
+    // a mixed group, so the Remove button never rendered at all and the
+    // placeholder got committed into the final text verbatim with no way
+    // to strip it.
+    const bbox = { x0: 10, y0: 10, x1: 50, y1: 20 };
+    const page: ReviewPage = {
+      ...PAGE,
+      lines: [{ n: 1, text: "something [struck word] me", new_paragraph: true, y: null }],
+      flags: [
+        { id: "f1", line: 1, text: "[struck word]", alts: [], reason: "struck through in the handwriting", status: "open", kind: "struck", lang: null, bbox, bbox_approx: false },
+        { id: "f2", line: 1, text: "[struck word]", alts: ["to", "it"], reason: "illegible", status: "open", kind: "uncertain", lang: null, bbox, bbox_approx: false },
+      ],
+    };
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(page);
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    const struckSpan = await screen.findByText("[struck word]");
+    await user.click(struckSpan);
+    // Both this and the alt options are now offered side by side.
+    expect(await screen.findByRole("button", { name: "Remove" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "to" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Remove" }));
+
+    expect(screen.queryByText("[struck word]")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /save/i }));
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [{ n: 1, text: "something me", new_paragraph: true }])
+    );
+  });
+
   it("marks an existing flag as non-English without changing its text", async () => {
     // Reproduces a real page (028a6b16): "mole" was flagged as both
     // uncertain and awkward -- it's actually a correctly-spelled
