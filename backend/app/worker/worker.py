@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import logging
 import time
+from datetime import datetime, timedelta
 
 from app.config import get_settings
 from app.db import SessionLocal
@@ -21,6 +22,28 @@ log = logging.getLogger("journal.worker")
 
 POLL_INTERVAL_SECONDS = 60
 VISION_OCR_BATCH_SIZE = 20  # per tick, so one slow/failing page can't stall the whole queue indefinitely
+# Past this many consecutive poll/collect exceptions (network error, an
+# expired/inaccessible batch on Anthropic's side, ...), or this long
+# since submission with no resolution either way, a batch is given up
+# on rather than retried every tick forever with no visible signal.
+MAX_BATCH_POLL_FAILURES = 5
+BATCH_STALE_HOURS = 72
+
+
+def _fail_batch(db, batch: Batch, reason: str) -> None:
+    from app.services.batch_submit import record_transcription_failure
+
+    batch.status = "failed"
+    batch.error = reason
+    for run in batch.runs:
+        page = db.get(Page, run.page_id)
+        # Only the ones this batch never actually resolved -- a run
+        # whose page already moved on (collected successfully, or
+        # already re-submitted in a later batch) shouldn't be double-
+        # counted against its retry limit just because this stale batch
+        # is finally being cleaned up.
+        if page is not None and page.status == "submitted":
+            record_transcription_failure(page, reason)
 
 
 def poll_batches(db) -> None:
@@ -29,6 +52,11 @@ def poll_batches(db) -> None:
     itself is a no-op, cheaply, for a batch that's still in_progress).
     Retrieving results costs nothing beyond what the original run
     already billed, so polling/collecting eagerly here has no downside.
+
+    A batch that can't be resolved at all -- repeated poll/collect
+    exceptions, or just stuck "submitted" for days with no exception
+    but also no "ended" -- is given up on via `_fail_batch` rather than
+    looping here forever with nothing ever surfacing to an admin.
     """
     from app.services.batch_collect import collect_batch_results
 
@@ -37,9 +65,16 @@ def poll_batches(db) -> None:
             result = collect_batch_results(db, batch)
         except Exception:
             log.exception("failed to poll/collect batch %s", batch.id)
+            batch.poll_failures += 1
+            if batch.poll_failures >= MAX_BATCH_POLL_FAILURES:
+                _fail_batch(db, batch, "repeated poll/collect failures -- see worker logs")
+            db.commit()
             continue
         if result["status"] == "ended":
             log.info("batch %s collected: %d page(s)", batch.id, result["collected"])
+        elif batch.submitted_at and datetime.utcnow() - batch.submitted_at > timedelta(hours=BATCH_STALE_HOURS):
+            _fail_batch(db, batch, f"still '{result['status']}' after {BATCH_STALE_HOURS}h")
+            db.commit()
 
 
 def run_auto_discovery(db) -> None:

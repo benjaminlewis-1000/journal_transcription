@@ -8,6 +8,7 @@ from __future__ import annotations
 from sqlalchemy.orm import Session
 
 from app.models import Batch, Page, Project, Run
+from app.services.batch_submit import record_transcription_failure
 from app.services.pages_review import ensure_review_cache
 from app.services.pricing import compute_cost
 from app.services.transcribe import BatchEngine
@@ -18,9 +19,11 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
     """Safe to call repeatedly -- a batch not yet `ended` is a no-op, and
     an already-`collected` batch has no `submitted` pages left to touch.
     An individual request that came back `errored`/`expired` (not
-    `succeeded`) resets its page to "ready" rather than leaving it
-    stuck -- not billed, so it's picked up by the next batch submission
-    automatically, no separate retry logic needed.
+    `succeeded`), or one that parsed to nothing, counts against that
+    page's own retry limit (see record_transcription_failure) rather
+    than being silently resubmitted forever -- not billed, so a retry is
+    free, but a page that keeps failing the same way eventually needs a
+    human to notice instead of cycling ready -> submitted -> ready.
     """
     project = db.get(Project, batch.project_id)
     engine = BatchEngine(project.credential_owner_id if project else None)
@@ -39,7 +42,10 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
         page_json = entry["transcription"]
         if entry["status"] != "succeeded" or page_json is None:
             page = db.get(Page, page_id)
-            page.status = "ready"  # errored/expired/unparseable, not billed -> retry
+            reason = entry.get("error") or (
+                "model response wasn't valid JSON" if entry["status"] == "succeeded" else f"batch request {entry['status']}"
+            )
+            record_transcription_failure(page, reason)
             continue
 
         run.raw_json = page_json

@@ -139,6 +139,34 @@ def test_no_cli_credential_error_recorded_is_fine(db_session, monkeypatch):
     assert not any(i.id == "claude_cli_credential_inactive" for i in issues)
 
 
+def test_errored_pages_are_flagged_per_project_for_their_own_admin_only(db_session, monkeypatch):
+    from app.models import Notebook, Page, Scan
+
+    project_a = Project(name="Mission", source_type="local", source_path_or_folder_id="/a", credential_owner_id=ADMIN_ID)
+    project_b = Project(name="Someone else's", source_type="local", source_path_or_folder_id="/b", credential_owner_id="a-different-admin")
+    db_session.add_all([project_a, project_b])
+    db_session.flush()
+    nb_a = Notebook(project_id=project_a.id, label="nb-a", sort_key="nb-a")
+    nb_b = Notebook(project_id=project_b.id, label="nb-b", sort_key="nb-b")
+    db_session.add_all([nb_a, nb_b])
+    db_session.flush()
+    for i, (nb, status) in enumerate([(nb_a, "errored"), (nb_a, "errored"), (nb_a, "ready"), (nb_b, "errored")]):
+        scan = Scan(notebook_id=nb.id, filename=f"s{i}.jpg", source_ref=f"/x/s{i}.jpg", file_hash=f"h{i}")
+        db_session.add(scan)
+        db_session.flush()
+        db_session.add(Page(scan_id=scan.id, notebook_id=nb.id, seq=i, image_path=f"/x/p{i}.jpg", status=status))
+    db_session.commit()
+    _mock_settings(monkeypatch)
+
+    issues = check_setup(db_session, ADMIN_ID)
+    matching = [i for i in issues if i.id == f"transcription_failures_{project_a.id}"]
+    assert len(matching) == 1
+    assert "2 pages" in matching[0].title
+    assert matching[0].action == {"label": "View failed pages", "to": f"/projects/{project_a.id}/failed"}
+    # The other admin's own errored page isn't this admin's to see.
+    assert not any(i.id == f"transcription_failures_{project_b.id}" for i in issues)
+
+
 def test_fully_configured_project_has_no_issues(db_session, monkeypatch, tmp_path):
     key_file = tmp_path / "key.json"
     key_file.write_text("{}")

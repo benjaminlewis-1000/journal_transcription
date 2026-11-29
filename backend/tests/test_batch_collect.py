@@ -60,6 +60,7 @@ def test_collect_unwraps_real_sdk_result_shape_including_json_fence():
         "custom_id": "page-1",
         "status": "succeeded",
         "transcription": {"lines": [{"n": 1, "text": "hello"}]},
+        "error": None,
         "tokens_in": 100,
         "tokens_out": 50,
         "tokens_cache_write": 0,
@@ -67,6 +68,21 @@ def test_collect_unwraps_real_sdk_result_shape_including_json_fence():
     }
     assert results[1]["status"] == "errored"
     assert results[1]["transcription"] is None
+
+
+def test_collect_captures_the_per_request_error_message():
+    # Previously discarded entirely -- a failed request just reset its
+    # page to "ready" with nothing recorded about why.
+    engine = BatchEngine.__new__(BatchEngine)
+    entry = SimpleNamespace(
+        custom_id="page-2",
+        result=SimpleNamespace(type="errored", error=SimpleNamespace(message="overloaded_error: rate limited")),
+    )
+    engine._client = SimpleNamespace(messages=SimpleNamespace(batches=_FakeSDKBatches([entry])))
+
+    results = engine.collect("fake-batch-id")
+
+    assert results[0]["error"] == "overloaded_error: rate limited"
 
 
 def test_collect_treats_unparseable_text_as_no_transcription():

@@ -38,6 +38,28 @@ from app.services.transcribe import (
     split_into_batches,
 )
 
+# A page that fails this many times in a row is parked at
+# status="errored" instead of being silently resubmitted forever --
+# see record_transcription_failure.
+MAX_TRANSCRIPTION_ATTEMPTS = 3
+
+
+def record_transcription_failure(page: Page, reason: str) -> None:
+    """Shared by every failure path (a bad per-request batch result, an
+    unparseable response, a whole batch that never resolved, a CLI
+    engine error) -- increments the page's own attempt counter and
+    either sends it back to "ready" for the next submission to pick up,
+    or, past MAX_TRANSCRIPTION_ATTEMPTS, parks it at "errored" so it
+    stops being silently resubmitted forever and surfaces in the admin
+    setup-status banner (see setup_check.py) instead.
+    """
+    page.transcription_attempts += 1
+    page.last_transcription_error = reason
+    if page.transcription_attempts >= MAX_TRANSCRIPTION_ATTEMPTS:
+        page.status = "errored"
+    else:
+        page.status = "ready"
+
 log = logging.getLogger("journal.batch_submit")
 
 # A ready page waiting this long gets submitted regardless of
@@ -217,7 +239,9 @@ def submit_ready_pages(
     created = []
     for chunk in chunks:
         api_batch_id = engine.submit(chunk, model)
-        batch = Batch(project_id=project.id, api_batch_id=api_batch_id, model=model, status="submitted")
+        batch = Batch(
+            project_id=project.id, api_batch_id=api_batch_id, model=model, status="submitted", submitted_at=datetime.utcnow()
+        )
         db.add(batch)
         db.flush()
         for page_input in chunk:
@@ -263,8 +287,11 @@ def submit_ready_pages_via_cli(
     page up to that point is already committed, and whatever's left over
     stays `ready` for the next call (or the next tick) to pick up, same
     resume-cleanly behavior the CLI command has always had. A page whose
-    response fails to parse is skipped (left `ready`, not failed) rather
-    than aborting the rest of the run.
+    response fails to parse is skipped rather than aborting the rest of
+    the run, counting against its own retry limit the same as any
+    other transcription failure (see record_transcription_failure) --
+    `ready` again if it's still got attempts left, `errored` once it
+    doesn't.
 
     `check_enabled=False` skips the transcription_enabled gate entirely
     -- only the CLI command's own `--ignore-enabled-gate` (one explicit,
@@ -316,7 +343,8 @@ def submit_ready_pages_via_cli(
             # looping through the rest one at a time.
             credential_error = str(exc)
             break
-        except (json.JSONDecodeError, KeyError):
+        except (json.JSONDecodeError, KeyError) as exc:
+            record_transcription_failure(page, f"claude -p response wasn't valid JSON: {exc}")
             skipped += 1
             continue
         finally:

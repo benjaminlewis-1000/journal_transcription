@@ -193,9 +193,9 @@ class BatchEngine:
         self._client.messages.batches.cancel(api_batch_id)
 
     def collect(self, api_batch_id: str) -> list[dict]:
-        """Returns [{"custom_id", "status", "transcription", "tokens_in",
-        "tokens_out"}] for each finished request. Results are
-        downloadable for 29 days — collect promptly.
+        """Returns [{"custom_id", "status", "transcription", "error",
+        "tokens_in", "tokens_out"}] for each finished request. Results
+        are downloadable for 29 days — collect promptly.
 
         `entry.result` is a typed SDK object, not a dict -- on
         "succeeded" its `.message.content` is a list of content blocks
@@ -210,6 +210,7 @@ class BatchEngine:
         for entry in self._client.messages.batches.results(api_batch_id):
             result = entry.result
             transcription = None
+            error = None
             tokens_in = tokens_out = tokens_cache_write = tokens_cache_read = None
             if result.type == "succeeded":
                 text_blocks = [b.text for b in result.message.content if b.type == "text"]
@@ -222,11 +223,17 @@ class BatchEngine:
                     transcription = _parse_transcription_json("".join(text_blocks))
                 except (json.JSONDecodeError, IndexError):
                     transcription = None
+            elif result.type == "errored" and getattr(result, "error", None) is not None:
+                # Anthropic's own reason this one request failed --
+                # previously discarded entirely, just reset to "ready"
+                # with nothing recorded about why.
+                error = getattr(result.error, "message", None) or str(result.error)
             results.append(
                 {
                     "custom_id": entry.custom_id,
                     "status": result.type,
                     "transcription": transcription,
+                    "error": error,
                     "tokens_in": tokens_in,
                     "tokens_out": tokens_out,
                     "tokens_cache_write": tokens_cache_write,

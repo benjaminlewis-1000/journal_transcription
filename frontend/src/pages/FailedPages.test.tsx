@@ -1,0 +1,64 @@
+import { MantineProvider } from "@mantine/core";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import FailedPages from "./FailedPages";
+import { api, FailedPageItem } from "../api/client";
+import { theme } from "../theme";
+
+vi.mock("../api/client");
+vi.mock("@mantine/notifications", () => ({ notifications: { show: vi.fn() } }));
+
+function renderFailedPages() {
+  return render(
+    <MantineProvider theme={theme}>
+      <MemoryRouter initialEntries={["/projects/p1/failed"]}>
+        <Routes>
+          <Route path="/projects/:projectId/failed" element={<FailedPages />} />
+        </Routes>
+      </MemoryRouter>
+    </MantineProvider>
+  );
+}
+
+const ITEMS: FailedPageItem[] = [
+  { page_id: "pg1", notebook_id: "nb1", notebook_label: "Journal 1", seq: 3, attempts: 3, last_error: "model response wasn't valid JSON" },
+  { page_id: "pg2", notebook_id: "nb1", notebook_label: "Journal 1", seq: 9, attempts: 3, last_error: null },
+];
+
+describe("FailedPages", () => {
+  it("lists each failed page's notebook, position, and last error", async () => {
+    vi.mocked(api.failedPages).mockResolvedValue(ITEMS);
+
+    renderFailedPages();
+
+    await waitFor(() => expect(screen.getByText(/Journal 1 · page 3/)).toBeInTheDocument());
+    expect(screen.getByText(/Journal 1 · page 9/)).toBeInTheDocument();
+    expect(screen.getByText(/model response wasn't valid JSON/)).toBeInTheDocument();
+    expect(screen.getByText(/no error detail recorded/i)).toBeInTheDocument();
+  });
+
+  it("shows an empty state once loaded with nothing failed", async () => {
+    vi.mocked(api.failedPages).mockResolvedValue([]);
+
+    renderFailedPages();
+
+    await waitFor(() => expect(screen.getByText(/nothing failed/i)).toBeInTheDocument());
+  });
+
+  it("retries a failed page and reloads the list", async () => {
+    vi.mocked(api.failedPages).mockResolvedValueOnce(ITEMS).mockResolvedValueOnce([ITEMS[1]]);
+    vi.mocked(api.retryTranscription).mockResolvedValue({ ok: true });
+    const user = userEvent.setup();
+
+    renderFailedPages();
+    await waitFor(() => expect(screen.getByText(/Journal 1 · page 3/)).toBeInTheDocument());
+
+    const retryButtons = screen.getAllByRole("button", { name: /retry/i });
+    await user.click(retryButtons[0]);
+
+    expect(api.retryTranscription).toHaveBeenCalledWith("p1", "pg1");
+    await waitFor(() => expect(api.failedPages).toHaveBeenCalledTimes(2));
+  });
+});

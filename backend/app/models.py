@@ -233,6 +233,15 @@ class Page(Base):
     # text but has a sketch worth keeping, without skipping its
     # transcription.
     include_image: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # How many times transcription has failed for this page (a bad
+    # per-request batch result, an unparseable response, or a whole
+    # batch that never resolved) -- reset to 0 on a successful
+    # transcription or an explicit manual retry. Once it reaches
+    # MAX_TRANSCRIPTION_ATTEMPTS (see batch_submit.py), the page is
+    # parked at status="errored" instead of being silently resubmitted
+    # forever, and surfaces in the admin setup-status banner.
+    transcription_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    last_transcription_error: Mapped[str | None] = mapped_column(String, nullable=True)
 
     __table_args__ = (UniqueConstraint("notebook_id", "seq", name="uq_page_seq_per_notebook"),)
 
@@ -252,9 +261,18 @@ class Batch(Base):
     api_batch_id: Mapped[str | None] = mapped_column(String, nullable=True)
     model: Mapped[str] = mapped_column(String, nullable=False)
     settings: Mapped[dict] = mapped_column(JSON, default=dict)
+    # Was declared but never actually set anywhere -- fixed alongside
+    # adding poll_failures below, since a staleness check needs a real
+    # "submitted at" to measure from.
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     ended_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
-    status: Mapped[str] = mapped_column(String, default="submitted")
+    status: Mapped[str] = mapped_column(String, default="submitted")  # submitted|collected|failed
+    # Consecutive poll/collect exceptions (network error, an expired/
+    # inaccessible batch on Anthropic's side, etc) -- past
+    # MAX_BATCH_POLL_FAILURES the batch is given up on (status="failed")
+    # rather than retried every tick forever with no visible signal.
+    poll_failures: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    error: Mapped[str | None] = mapped_column(String, nullable=True)
 
     runs: Mapped[list["Run"]] = relationship(back_populates="batch")
 

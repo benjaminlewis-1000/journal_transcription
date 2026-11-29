@@ -26,3 +26,8 @@ def attach_transcription(db: Session, page: Page, run: Run, page_json: dict) -> 
         db.add(Span(run_id=run.id, line=flag.line, text=flag.text, alts=flag.alts, reason=flag.reason, source=flag.source, kind=flag.kind, lang=flag.lang))
 
     page.status = "transcribed"
+    # A real success -- clear any retry history from earlier failed
+    # attempts (see batch_submit.record_transcription_failure) so a
+    # page that eventually succeeds doesn't keep showing a stale error.
+    page.transcription_attempts = 0
+    page.last_transcription_error = None

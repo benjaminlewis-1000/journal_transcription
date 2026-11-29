@@ -374,6 +374,48 @@ def test_deferred_pages_lists_only_deferred_pages_in_the_project(client, db_sess
     assert resp.json()[0]["include_image"] is True
 
 
+def test_failed_pages_lists_errored_pages_and_retry_resets_them(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    page.status = "errored"
+    page.transcription_attempts = 3
+    page.last_transcription_error = "model response wasn't valid JSON"
+    db_session.commit()
+
+    resp = client.get(f"/projects/{project.id}/pages/failed", headers=auth_headers(AUTH_SUBJECT))
+    assert resp.status_code == 200
+    assert resp.json() == [
+        {
+            "page_id": page.id,
+            "notebook_id": page.notebook_id,
+            "notebook_label": page.notebook.label,
+            "seq": page.seq,
+            "attempts": 3,
+            "last_error": "model response wasn't valid JSON",
+        }
+    ]
+
+    resp = client.post(f"/projects/{project.id}/pages/{page.id}/retry-transcription", headers=auth_headers(AUTH_SUBJECT))
+    assert resp.status_code == 200
+    db_session.refresh(page)
+    assert page.status == "ready"
+    assert page.transcription_attempts == 0
+    assert page.last_transcription_error is None
+
+    resp = client.get(f"/projects/{project.id}/pages/failed", headers=auth_headers(AUTH_SUBJECT))
+    assert resp.json() == []
+
+
+def test_retry_transcription_refuses_a_page_that_hasnt_failed(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    resp = client.post(f"/projects/{project.id}/pages/{page.id}/retry-transcription", headers=auth_headers(AUTH_SUBJECT))
+    assert resp.status_code == 400
+
+
 def test_include_image_can_be_set_independently_of_defer(client, db_session, tmp_path):
     # A normally-transcribed page can still opt into having its image
     # shown too (an "inset image"), without being deferred at all.

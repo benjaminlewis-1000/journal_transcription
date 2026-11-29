@@ -1,0 +1,71 @@
+import { Badge, Button, Card, SimpleGrid, Stack, Text, Title } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
+import { useCallback, useEffect, useState } from "react";
+import { useParams } from "react-router-dom";
+import { api, FailedPageItem } from "../api/client";
+
+export default function FailedPages() {
+  const { projectId } = useParams();
+  const [items, setItems] = useState<FailedPageItem[]>([]);
+  const [loaded, setLoaded] = useState(false);
+
+  const reload = useCallback(() => {
+    if (!projectId) return;
+    api.failedPages(projectId).then((data) => {
+      setItems(data);
+      setLoaded(true);
+    });
+  }, [projectId]);
+
+  useEffect(reload, [reload]);
+
+  const retry = (item: FailedPageItem) => {
+    if (!projectId) return;
+    api.retryTranscription(projectId, item.page_id).then(() => {
+      notifications.show({ message: `${item.notebook_label}, page ${item.seq} queued for another attempt`, color: "green" });
+      reload();
+    });
+  };
+
+  return (
+    <Stack gap="md" p="md">
+      <Title order={3}>Failed pages</Title>
+      <Text size="sm" c="dimmed">
+        Pages that failed transcription 3 times in a row and won't be retried automatically anymore. Fix whatever
+        caused it (if anything's fixable) and retry, or leave it -- it won't block anything else.
+      </Text>
+      {loaded && items.length === 0 && (
+        <Text size="sm" c="dimmed">
+          Nothing failed right now.
+        </Text>
+      )}
+      <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }}>
+        {items.map((item) => (
+          <Card key={item.page_id} withBorder padding="xs">
+            <Card.Section>
+              <img
+                src={`/api/projects/${projectId}/pages/${item.page_id}/image`}
+                alt={`${item.notebook_label} page ${item.seq}`}
+                style={{ width: "100%", height: 160, objectFit: "contain", background: "#eee" }}
+              />
+            </Card.Section>
+            <Stack gap={4} mt={4}>
+              <Text size="xs" c="dimmed" truncate>
+                {item.notebook_label} · page {item.seq}
+              </Text>
+              <Badge size="xs" color="red" variant="light" w="fit-content">
+                {item.attempts} attempt{item.attempts !== 1 ? "s" : ""}
+              </Badge>
+              <Text size="xs" c="red">
+                {item.last_error ?? "(no error detail recorded)"}
+              </Text>
+              <Button size="compact-xs" variant="default" onClick={() => retry(item)}>
+                Retry
+              </Button>
+            </Stack>
+          </Card>
+        ))}
+      </SimpleGrid>
+    </Stack>
+  );
+}

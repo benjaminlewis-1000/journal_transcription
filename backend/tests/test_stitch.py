@@ -190,6 +190,34 @@ def test_stitch_omits_a_page_break_merged_mid_sentence(db_session):
     assert entries[0].page_breaks == []
 
 
+def test_stitch_splits_a_new_entry_across_a_gap_in_stitched_pages(db_session):
+    # Reproduces a real page (Journal 1): page 0 is reviewed with no
+    # marker of its own (an undated opening -- "USA", "July 4", etc),
+    # page 1 is skipped (not yet reviewed), page 2 is reviewed with no
+    # marker either. Page 2's text has nothing to do with page 0's --
+    # merging them into one entry just because page 1 was invisible to
+    # this walk would silently imply continuity that was never verified.
+    notebook = _setup_notebook(db_session)
+    _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "USA. July 4."}]}, "USA. July 4.")
+    _add_page(db_session, notebook, 1, {}, "", status="ready")  # not reviewed yet
+    _add_page(db_session, notebook, 2, {"lines": [{"n": 1, "text": "Unrelated later page."}]}, "Unrelated later page.")
+
+    entries = stitch_notebook(db_session, notebook)
+    assert [e.text for e in entries] == ["USA. July 4.", "Unrelated later page."]
+
+
+def test_stitch_does_not_split_consecutive_pages_with_no_gap(db_session):
+    # Sanity check for the fix above: two genuinely back-to-back pages
+    # (no skipped page between them) still merge into one entry as
+    # before.
+    notebook = _setup_notebook(db_session)
+    _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "First page."}]}, "First page.")
+    _add_page(db_session, notebook, 1, {"lines": [{"n": 1, "text": "Second page."}]}, "Second page.")
+
+    entries = stitch_notebook(db_session, notebook)
+    assert [e.text for e in entries] == ["First page.\nSecond page."]
+
+
 def test_stitch_is_idempotent_and_rebuilds_from_scratch(db_session):
     from app.models import Entry
 

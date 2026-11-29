@@ -113,7 +113,21 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
         else:
             entry.segments.append((page_id, start, end, text))
 
+    prev_seq: int | None = None
     for page in stitchable:
+        if prev_seq is not None and page.seq != prev_seq + 1 and open_entry is not None:
+            # At least one page between the last one actually stitched
+            # and this one was skipped (not reviewed, deferred, or stuck
+            # -- see `stitchable` above) -- there's no way to know this
+            # page's text genuinely continues the previous one's, so
+            # don't silently merge them into one entry across whatever's
+            # missing. Forces a real entry boundary here instead, even
+            # though both sides might still end up sharing the same
+            # forward-filled inferred date.
+            entries.append(flush(open_entry))
+            open_entry = None
+        prev_seq = page.seq
+
         page_text: PageText | None = page.text
         if page_text is None:
             continue

@@ -127,6 +127,15 @@ export interface Entry {
   page_breaks: PageBreak[] | null;
 }
 
+export interface FailedPageItem {
+  page_id: string;
+  notebook_id: string;
+  notebook_label: string;
+  seq: number;
+  attempts: number;
+  last_error: string | null;
+}
+
 export interface DeferredPageItem {
   page_id: string;
   notebook_id: string;
@@ -190,6 +199,9 @@ export const api = {
       body: JSON.stringify({ include_image: includeImage }),
     }),
   deferredPages: (projectId: string) => request<DeferredPageItem[]>(`/projects/${projectId}/pages/deferred`),
+  failedPages: (projectId: string) => request<FailedPageItem[]>(`/projects/${projectId}/pages/failed`),
+  retryTranscription: (projectId: string, pageId: string) =>
+    request<{ ok: boolean }>(`/projects/${projectId}/pages/${pageId}/retry-transcription`, { method: "POST" }),
   approveRow: (projectId: string, scanIds: string[]) =>
     request(`/projects/${projectId}/scans/approve-row`, { method: "POST", body: JSON.stringify(scanIds) }),
   unapproveSplit: (projectId: string, scanId: string) =>

@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Project
+from app.models import Notebook, Page, Project
 
 
 @dataclass
@@ -46,6 +46,8 @@ def check_setup(db: Session, user_id: str | None = None) -> list[SetupIssue]:
                 action={"label": "Create a project", "to": "/admin#projects"},
             )
         )
+
+    issues.extend(_check_transcription_failures(db, projects))
 
     # Same credential backs both Drive access and Vision OCR (see
     # drive_client.get_shared_credentials), so either needing it is reason
@@ -146,3 +148,35 @@ def _check_drive_credentials(settings, vision_enabled: bool = False) -> list[Set
             steps=["Fix GOOGLE_AUTH_MODE in .env."],
         )
     ]
+
+
+def _check_transcription_failures(db: Session, projects: list[Project]) -> list[SetupIssue]:
+    """A page past MAX_TRANSCRIPTION_ATTEMPTS lands at status="errored"
+    (see batch_submit.record_transcription_failure) instead of being
+    silently resubmitted forever -- this is the only place that ever
+    surfaces to an admin, so it has to actually fire here rather than
+    staying invisible until someone happens to notice a notebook is
+    missing pages. One issue per affected project (not pooled into one),
+    since the fix-it link is necessarily project-scoped.
+    """
+    issues: list[SetupIssue] = []
+    for project in projects:
+        count = (
+            db.query(Page)
+            .join(Notebook, Page.notebook_id == Notebook.id)
+            .filter(Notebook.project_id == project.id, Page.status == "errored")
+            .count()
+        )
+        if count:
+            issues.append(
+                SetupIssue(
+                    id=f"transcription_failures_{project.id}",
+                    severity="error",
+                    title=f"{count} page{'s' if count != 1 else ''} in '{project.name}' failed transcription",
+                    detail="Each failed 3 times in a row and won't be retried automatically anymore. "
+                    "Fix the underlying cause (if any) and retry them manually.",
+                    steps=["Open the project's Failed Pages screen and retry (or investigate) each one."],
+                    action={"label": "View failed pages", "to": f"/projects/{project.id}/failed"},
+                )
+            )
+    return issues

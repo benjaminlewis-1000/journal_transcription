@@ -96,6 +96,61 @@ def deferred_pages(
     ]
 
 
+@router.get("/failed")
+def failed_pages(
+    project_id: str,
+    notebook_id: str | None = None,
+    current: CurrentUser = Depends(require_project_role("viewer")),
+    db: Session = Depends(get_db),
+):
+    """Every page that exhausted its transcription retries (see
+    batch_submit.MAX_TRANSCRIPTION_ATTEMPTS) and is parked at
+    status="errored" -- surfaced here (and in the admin setup-status
+    banner, see setup_check.py) instead of silently never showing up
+    anywhere again.
+    """
+    query = db.query(Page).join(Notebook, Page.notebook_id == Notebook.id).filter(
+        Notebook.project_id == project_id, Page.status == "errored"
+    )
+    if notebook_id:
+        query = query.filter(Page.notebook_id == notebook_id)
+    pages = query.order_by(Notebook.sort_key, Page.seq).all()
+    return [
+        {
+            "page_id": page.id,
+            "notebook_id": page.notebook_id,
+            "notebook_label": page.notebook.label,
+            "seq": page.seq,
+            "attempts": page.transcription_attempts,
+            "last_error": page.last_transcription_error,
+        }
+        for page in pages
+    ]
+
+
+@router.post("/{page_id}/retry-transcription")
+def retry_transcription(
+    project_id: str,
+    page_id: str,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    db: Session = Depends(get_db),
+):
+    """Resets an errored page's retry count and sends it back to
+    "ready" so the next auto-submit tick (or a manual submit) picks it
+    up fresh -- for after a human has actually fixed whatever was wrong
+    (a bad credential, a since-resolved Anthropic outage, etc), not a
+    substitute for fixing the underlying cause.
+    """
+    page = _get_page_in_project(db, project_id, page_id)
+    if page.status != "errored":
+        raise HTTPException(status_code=400, detail="page hasn't failed -- nothing to retry")
+    page.status = "ready"
+    page.transcription_attempts = 0
+    page.last_transcription_error = None
+    db.commit()
+    return {"ok": True}
+
+
 @router.post("/{page_id}/include-image")
 def set_include_image(
     project_id: str,
