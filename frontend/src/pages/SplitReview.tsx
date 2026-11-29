@@ -230,8 +230,19 @@ const GridTile = memo(function GridTile({
         borderWidth: isSelected ? 2 : 1,
       }}
     >
-      <Card.Section>
+      <Card.Section pos="relative">
         <ScanImage projectId={projectId} item={item} height={160} lazy />
+        {item.deferred && (
+          <Text
+            size="xs"
+            fw={600}
+            c="white"
+            px={6}
+            style={{ position: "absolute", top: 4, left: 4, background: "var(--mantine-color-orange-6)", borderRadius: 4 }}
+          >
+            Deferred
+          </Text>
+        )}
       </Card.Section>
       <Text size="xs" c="dimmed" mt={4} truncate>
         {item.notebook_label} · {item.filename} · {item.kind} · score {item.score?.toFixed(2) ?? "–"}
@@ -331,9 +342,21 @@ export default function SplitReview() {
       .catch((err: Error) => notifications.show({ message: err.message, color: "red" }));
   };
 
+  // A spread's two Pages don't exist until approval, so "defer this
+  // half" (a cover/doodle half-page) has to ride along on the approve
+  // call itself -- these reset whenever the selection changes so a
+  // stray toggle never silently carries over onto the next scan.
+  const [deferLeft, setDeferLeft] = useState(false);
+  const [deferRight, setDeferRight] = useState(false);
+  useEffect(() => {
+    setDeferLeft(false);
+    setDeferRight(false);
+  }, [selected]);
+
   const doApprove = (item: SplitQueueItem) => {
     if (!projectId) return;
-    const approve = item.kind === "single" ? api.approveSingle(projectId, item.scan_id) : api.approveSplit(projectId, item.scan_id);
+    const approve =
+      item.kind === "single" ? api.approveSingle(projectId, item.scan_id) : api.approveSplit(projectId, item.scan_id, deferLeft, deferRight);
     approve.then(() => {
       setRecentApprovals((prev) => [{ scanId: item.scan_id, filename: item.filename }, ...prev].slice(0, 10));
       notifications.show({
@@ -363,6 +386,12 @@ export default function SplitReview() {
       }
     }
     doApprove(item);
+  };
+
+  const toggleDeferSingle = () => {
+    const item = items[selected];
+    if (!item || !projectId || !item.page_id) return;
+    api.deferPage(projectId, item.page_id, !item.deferred).then(() => reload());
   };
 
   const markNotASpread = () => {
@@ -533,6 +562,38 @@ export default function SplitReview() {
               </Button>
             )}
           </Group>
+          {selectedItem?.kind === "spread" ? (
+            // A spread's Pages don't exist until approval -- defer-left/
+            // defer-right ride along on the next Approve click instead of
+            // acting immediately, unlike a single's toggle below.
+            <Group gap="xs">
+              <Text size="xs" c="dimmed">
+                Defer from transcription (cover/doodle, shown as an image only):
+              </Text>
+              <Button
+                variant={deferLeft ? "filled" : "default"}
+                color="orange"
+                size="xs"
+                onClick={() => setDeferLeft((v) => !v)}
+              >
+                Left {deferLeft ? "✓" : ""}
+              </Button>
+              <Button
+                variant={deferRight ? "filled" : "default"}
+                color="orange"
+                size="xs"
+                onClick={() => setDeferRight((v) => !v)}
+              >
+                Right {deferRight ? "✓" : ""}
+              </Button>
+            </Group>
+          ) : (
+            selectedItem?.page_id && (
+              <Button variant={selectedItem.deferred ? "filled" : "default"} color="orange" size="xs" onClick={toggleDeferSingle}>
+                {selectedItem.deferred ? "Deferred (cover/doodle) ✓ -- click to undo" : "Defer from transcription (cover/doodle)"}
+              </Button>
+            )
+          )}
         </Stack>
       </Modal>
 

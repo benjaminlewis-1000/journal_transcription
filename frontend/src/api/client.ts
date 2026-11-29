@@ -67,6 +67,11 @@ export interface SplitQueueItem {
   score: number | null;
   width: number | null;
   rotation: number;
+  // Only ever set for kind === "single" -- a spread's Pages don't exist
+  // until it's approved, so there's nothing to defer yet (see
+  // approveSplit's deferLeft/deferRight instead).
+  page_id: string | null;
+  deferred: boolean;
 }
 
 export interface ReviewLine {
@@ -138,10 +143,28 @@ export const api = {
   listNotebooks: (projectId: string) => request<Notebook[]>(`/projects/${projectId}/notebooks`),
   splitQueue: (projectId: string) => request<SplitQueueItem[]>(`/projects/${projectId}/scans/split-queue`),
 
-  approveSplit: (projectId: string, scanId: string) =>
-    request(`/projects/${projectId}/scans/${scanId}/approve-split`, { method: "POST" }),
+  approveSplit: (projectId: string, scanId: string, deferLeft = false, deferRight = false) =>
+    request(`/projects/${projectId}/scans/${scanId}/approve-split`, {
+      method: "POST",
+      body: JSON.stringify({ defer_left: deferLeft, defer_right: deferRight }),
+    }),
   approveSingle: (projectId: string, scanId: string) =>
     request(`/projects/${projectId}/scans/${scanId}/approve-single`, { method: "POST" }),
+  // Marks (or unmarks) a page as not journal content worth transcribing
+  // -- a cover, a doodle, etc. Also sets include_image, since the whole
+  // point of deferring is to still show the image somewhere.
+  deferPage: (projectId: string, pageId: string, deferred: boolean) =>
+    request<{ ok: boolean; deferred: boolean; include_image: boolean }>(`/projects/${projectId}/pages/${pageId}/defer`, {
+      method: "POST",
+      body: JSON.stringify({ deferred }),
+    }),
+  // Independent of deferPage -- lets a normally-transcribed page opt
+  // into showing its image too ("inset image").
+  setIncludeImage: (projectId: string, pageId: string, includeImage: boolean) =>
+    request<{ ok: boolean; include_image: boolean }>(`/projects/${projectId}/pages/${pageId}/include-image`, {
+      method: "POST",
+      body: JSON.stringify({ include_image: includeImage }),
+    }),
   approveRow: (projectId: string, scanIds: string[]) =>
     request(`/projects/${projectId}/scans/approve-row`, { method: "POST", body: JSON.stringify(scanIds) }),
   unapproveSplit: (projectId: string, scanId: string) =>

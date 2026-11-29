@@ -13,8 +13,8 @@ vi.mock("../hooks/useActivityHeartbeat", () => ({ useActivityHeartbeat: () => un
 vi.mock("@mantine/notifications", () => ({ notifications: { show: vi.fn() } }));
 
 const ITEMS: SplitQueueItem[] = [
-  { scan_id: "s1", notebook_id: "nb1", notebook_label: "nb", filename: "page_0001.jpg", kind: "spread", split_x: 1000, split_x_bottom: null, score: 0.9, width: 2000, rotation: 0 },
-  { scan_id: "s2", notebook_id: "nb1", notebook_label: "nb", filename: "page_0002.jpg", kind: "spread", split_x: 950, split_x_bottom: null, score: 0.3, width: 2000, rotation: 0 },
+  { scan_id: "s1", notebook_id: "nb1", notebook_label: "nb", filename: "page_0001.jpg", kind: "spread", split_x: 1000, split_x_bottom: null, score: 0.9, width: 2000, rotation: 0, page_id: null, deferred: false },
+  { scan_id: "s2", notebook_id: "nb1", notebook_label: "nb", filename: "page_0002.jpg", kind: "spread", split_x: 950, split_x_bottom: null, score: 0.3, width: 2000, rotation: 0, page_id: null, deferred: false },
 ];
 
 function renderSplitReview() {
@@ -49,7 +49,7 @@ describe("SplitReview", () => {
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
 
-    await waitFor(() => expect(api.approveSplit).toHaveBeenCalledWith("p1", "s1"));
+    await waitFor(() => expect(api.approveSplit).toHaveBeenCalledWith("p1", "s1", false, false));
   });
 
   it("positions the split-line overlay using each scan's own width, not a fixed assumption", async () => {
@@ -67,6 +67,8 @@ describe("SplitReview", () => {
       score: 0.7,
       width: 3680,
       rotation: 0,
+      page_id: null,
+      deferred: false,
     };
     vi.mocked(api.splitQueue).mockResolvedValue([wideItem]);
 
@@ -96,6 +98,8 @@ describe("SplitReview", () => {
       score: 0.9,
       width: 2000,
       rotation: 0,
+      page_id: null,
+      deferred: false,
     }));
     vi.mocked(api.splitQueue).mockResolvedValue(manyItems);
 
@@ -132,6 +136,8 @@ describe("SplitReview", () => {
       score: null,
       width: null,
       rotation: 0,
+      page_id: null,
+      deferred: false,
     };
     vi.mocked(api.splitQueue).mockResolvedValue([singleItem]);
     vi.mocked(api.approveSingle).mockResolvedValue({ ok: true });
@@ -143,6 +149,52 @@ describe("SplitReview", () => {
 
     await waitFor(() => expect(api.approveSingle).toHaveBeenCalledWith("p1", "s4"));
     expect(api.approveSplit).not.toHaveBeenCalled();
+  });
+
+  it("lets the admin defer a 'single' page (a cover/doodle) from the expanded view", async () => {
+    const singleItem: SplitQueueItem = {
+      scan_id: "s4",
+      notebook_id: "nb1",
+      notebook_label: "nb",
+      filename: "cover.jpg",
+      kind: "single",
+      split_x: null,
+      split_x_bottom: null,
+      score: null,
+      width: null,
+      rotation: 0,
+      page_id: "pg4",
+      deferred: false,
+    };
+    vi.mocked(api.splitQueue).mockResolvedValue([singleItem]);
+    vi.mocked(api.deferPage).mockResolvedValue({ ok: true, deferred: true, include_image: true });
+    const user = userEvent.setup();
+
+    renderSplitReview();
+    await waitFor(() => expect(screen.getByText(/cover.jpg/)).toBeInTheDocument());
+    await user.dblClick(screen.getByAltText("cover.jpg"));
+
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: /defer from transcription/i }));
+
+    expect(api.deferPage).toHaveBeenCalledWith("p1", "pg4", true);
+    await waitFor(() => expect(api.splitQueue).toHaveBeenCalledTimes(2));
+  });
+
+  it("includes defer-left/defer-right flags when approving a spread with either toggled on", async () => {
+    vi.mocked(api.splitQueue).mockResolvedValue(ITEMS);
+    vi.mocked(api.approveSplit).mockResolvedValue(undefined);
+    const user = userEvent.setup();
+
+    renderSplitReview();
+    await waitFor(() => expect(screen.getByText(/page_0001.jpg/)).toBeInTheDocument());
+    await user.dblClick(screen.getByAltText("page_0001.jpg"));
+
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByRole("button", { name: "Left" }));
+    await user.click(within(dialog).getByRole("button", { name: /approve/i }));
+
+    expect(api.approveSplit).toHaveBeenCalledWith("p1", "s1", true, false);
   });
 
   it("lets the admin mark a 'single' item as actually a spread from the expanded view", async () => {
@@ -157,6 +209,8 @@ describe("SplitReview", () => {
       score: null,
       width: null,
       rotation: 0,
+      page_id: null,
+      deferred: false,
     };
     vi.mocked(api.splitQueue).mockResolvedValue([singleItem]);
     vi.mocked(api.fixLayout).mockResolvedValue({ ok: true, is_spread: true });
@@ -259,7 +313,7 @@ describe("SplitReview", () => {
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
 
-    await waitFor(() => expect(api.approveSplit).toHaveBeenCalledWith("p1", "s1"));
+    await waitFor(() => expect(api.approveSplit).toHaveBeenCalledWith("p1", "s1", false, false));
     expect(vi.mocked(notifications.show)).toHaveBeenCalled();
     expect(await screen.findByRole("button", { name: /undo page_0001\.jpg/i })).toBeInTheDocument();
   });
@@ -294,6 +348,8 @@ describe("SplitReview", () => {
       score: 0.6,
       width: 2000,
       rotation: 0,
+      page_id: null,
+      deferred: false,
     };
     vi.mocked(api.splitQueue).mockResolvedValue([skewedItem]);
     vi.mocked(api.approveSplit).mockResolvedValue(undefined);
@@ -319,6 +375,8 @@ describe("SplitReview", () => {
       score: 0.6,
       width: 2000,
       rotation: 0,
+      page_id: null,
+      deferred: false,
     };
     vi.mocked(api.splitQueue).mockResolvedValue([skewedItem]);
     vi.mocked(api.approveSplit).mockResolvedValue(undefined);
@@ -331,7 +389,7 @@ describe("SplitReview", () => {
 
     await user.click(screen.getByRole("button", { name: /approve anyway/i }));
 
-    expect(api.approveSplit).toHaveBeenCalledWith("p1", "s5");
+    expect(api.approveSplit).toHaveBeenCalledWith("p1", "s5", false, false);
   });
 
   it("does not warn for a mild diagonal correction under the threshold", async () => {
@@ -346,6 +404,8 @@ describe("SplitReview", () => {
       score: 0.8,
       width: 2000,
       rotation: 0,
+      page_id: null,
+      deferred: false,
     };
     vi.mocked(api.splitQueue).mockResolvedValue([mildItem]);
     vi.mocked(api.approveSplit).mockResolvedValue(undefined);
@@ -355,7 +415,7 @@ describe("SplitReview", () => {
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
 
-    await waitFor(() => expect(api.approveSplit).toHaveBeenCalledWith("p1", "s6"));
+    await waitFor(() => expect(api.approveSplit).toHaveBeenCalledWith("p1", "s6", false, false));
     expect(screen.queryByText(/very skewed/i)).not.toBeInTheDocument();
   });
 });
