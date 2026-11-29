@@ -2,8 +2,14 @@
 rebuilds from accepted `page_text` rows and each page's confirmed
 `DateMarker`s, so fixing a page's text or a date marker and re-running
 just updates the result. Never joins text across notebooks.
-Runs only over a contiguous range of finished pages: if an earlier page is
-still pending, stitching stops before it and resumes once that page is done.
+
+Only ever includes pages a human has actually reviewed (status
+"reviewed") -- anything else (still "ready"/"submitted", merely machine-
+"transcribed" but not yet reviewed, deferred, or stuck on a failed/empty
+run) is skipped over, not blocking: the reading only ever shows verified
+text, in page order, and a page that's never going to finish (a stuck
+batch run, say) no longer silently holds back every later page in the
+notebook the way an old contiguous-prefix design used to.
 
 Entry boundaries are line-level, not page-level: a page with no markers
 just extends whatever entry was open, same as before `date_header` was
@@ -34,7 +40,7 @@ class _OpenEntry:
     segments: list[tuple[str, float | None, float | None, str]] = field(default_factory=list)
 
 
-READY_FOR_STITCH = {"transcribed", "reviewed"}
+READY_FOR_STITCH = {"reviewed"}
 
 
 def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> list[Entry]:
@@ -45,16 +51,8 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
         .all()
     )
 
-    contiguous: list[Page] = []
-    for page in pages:
-        if page.deferred:
-            # Never transcribed, never will be -- skip over it rather
-            # than treating it as "not ready yet," which would otherwise
-            # permanently block every later page in the notebook.
-            continue
-        if page.status not in READY_FOR_STITCH:
-            break  # stop at the first unfinished page; resume once it's done
-        contiguous.append(page)
+    stitchable = [page for page in pages if page.status in READY_FOR_STITCH]
+    pages_by_id = {page.id: page for page in pages}
 
     # Always rebuilds from scratch: drop this notebook's existing entries
     # before regenerating, so a fixed page, marker, or date just updates
@@ -68,11 +66,26 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
     open_entry: _OpenEntry | None = None
 
     def flush(entry: _OpenEntry) -> Entry:
+        # Assessment-only page-break offsets -- see Entry.page_breaks.
+        # One "\n" joins each pair of segments (mirroring the join
+        # below), so each break's offset is the running length so far
+        # plus that separator; a segment merged mid-sentence into the
+        # previous one (see merge_or_append) never shows up as its own
+        # tuple here, so it has no recoverable break point either.
+        page_breaks = []
+        offset = 0
+        for i, (page_id, _start, _end, text) in enumerate(entry.segments):
+            if i > 0:
+                offset += 1
+                page = pages_by_id.get(page_id)
+                page_breaks.append({"offset": offset, "page_seq": page.seq if page else None})
+            offset += len(text)
         row = Entry(
             notebook_id=notebook.id,
             date=entry.date_value,
             date_source=entry.date_source,
             text="\n".join(seg[3] for seg in entry.segments),
+            page_breaks=page_breaks,
         )
         db.add(row)
         db.flush()
@@ -100,7 +113,7 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
         else:
             entry.segments.append((page_id, start, end, text))
 
-    for page in contiguous:
+    for page in stitchable:
         page_text: PageText | None = page.text
         if page_text is None:
             continue

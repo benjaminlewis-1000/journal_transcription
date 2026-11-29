@@ -157,6 +157,11 @@ class EntryOut(BaseModel):
     date: date | None
     date_source: str
     text: str
+    # Assessment-only (see Entry.page_breaks docstring) -- each entry
+    # {"offset": <char index into text>, "page_seq": <int | None>} per
+    # page-boundary within this entry's text, for a toggleable marker in
+    # the reading screen, not meant to affect any exported output.
+    page_breaks: list[dict] | None
 
     class Config:
         from_attributes = True

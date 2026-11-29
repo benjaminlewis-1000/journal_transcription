@@ -416,6 +416,17 @@ class Entry(Base):
     date: Mapped[date | None] = mapped_column(Date, nullable=True)
     date_source: Mapped[str] = mapped_column(String, default="inferred")  # header|inferred|manual
     text: Mapped[str] = mapped_column(Text, nullable=False)
+    # Where one page's contribution to `text` ends and the next begins --
+    # a list of {"offset": <char index into text>, "page_seq": <int>}, one
+    # per segment boundary (not the first segment's own start, since
+    # there's nothing before it to mark a break from). Assessment-only:
+    # the reading screen can render a toggleable marker at each offset so
+    # a human can see which page an inferred/undated stretch actually
+    # came from, but nothing in export reads this. A segment two pages
+    # merged mid-sentence (see stitch.py's merge_or_append) has no
+    # recoverable split point, so it has no entry here even though two
+    # pages contributed to it.
+    page_breaks: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
     notebook: Mapped["Notebook"] = relationship(back_populates="entries")
     entry_pages: Mapped[list["EntryPage"]] = relationship(back_populates="entry")

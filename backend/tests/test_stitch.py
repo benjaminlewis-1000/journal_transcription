@@ -4,7 +4,7 @@ from app.models import DateMarker, Notebook, Page, PageText, Project, Run, Scan
 from app.services.stitch import stitch_notebook
 
 
-def _add_page(db, notebook, seq, raw_json, text, status="transcribed"):
+def _add_page(db, notebook, seq, raw_json, text, status="reviewed"):
     scan = Scan(notebook_id=notebook.id, filename=f"s{seq}.jpg", source_ref=f"/x/s{seq}.jpg", file_hash=f"hash{seq}")
     db.add(scan)
     db.flush()
@@ -105,36 +105,89 @@ def test_stitch_joins_sentence_across_a_page_break(db_session):
     assert entries[0].text == "He went out in the rain anyway."
 
 
-def test_stitch_stops_at_first_unfinished_page(db_session):
+def test_stitch_skips_an_unreviewed_page_without_blocking_later_pages(db_session):
+    # Only human-reviewed pages ever get stitched -- a page that's still
+    # "ready"/"submitted", or even machine-"transcribed" but not yet
+    # reviewed, is skipped over rather than blocking every later page in
+    # the notebook (the old behavior: a stuck page -- e.g. an empty/
+    # failed batch run that never advances past "ready" -- silently
+    # held the whole notebook's reading hostage forever).
     notebook = _setup_notebook(db_session)
-    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Done page."}]}, "Done page.", status="transcribed")
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Done page."}]}, "Done page.")
     _add_marker(db_session, p0, 1, "2010-03-25")
-    _add_page(db_session, notebook, 1, {}, "", status="ready")  # not transcribed yet
-    p2 = _add_page(db_session, notebook, 2, {"lines": [{"n": 1, "text": "Later page."}]}, "Later page.", status="transcribed")
-    _add_marker(db_session, p2, 1, "2010-03-27")
+    _add_page(db_session, notebook, 1, {}, "", status="ready")  # stuck -- never transcribed
+    _add_page(db_session, notebook, 2, {"lines": [{"n": 1, "text": "Not reviewed yet."}]}, "Not reviewed yet.", status="transcribed")
+    p3 = _add_page(db_session, notebook, 3, {"lines": [{"n": 1, "text": "Later page."}]}, "Later page.")
+    _add_marker(db_session, p3, 1, "2010-03-27")
 
     entries = stitch_notebook(db_session, notebook)
-    # Only the contiguous finished prefix (page 0) should be stitched.
-    assert len(entries) == 1
-    assert entries[0].text == "Done page."
+    assert [e.text for e in entries] == ["Done page.", "Later page."]
 
 
 def test_stitch_skips_a_deferred_page_without_blocking_later_pages(db_session):
     # A deferred page (a cover/doodle a human marked "don't transcribe" --
-    # see Page.deferred) never reaches "transcribed"/"reviewed" status,
-    # since nothing ever submits it. Unlike a genuinely not-yet-done page
-    # (test_stitch_stops_at_first_unfinished_page above), it must not
-    # permanently block every later page in the notebook from stitching.
+    # see Page.deferred) never reaches "reviewed" status, since nothing
+    # ever submits it -- same skip-not-block behavior as any other
+    # unreviewed page above, just via a different reason for never
+    # reaching "reviewed".
     notebook = _setup_notebook(db_session)
-    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Done page."}]}, "Done page.", status="transcribed")
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Done page."}]}, "Done page.")
     _add_marker(db_session, p0, 1, "2010-03-25")
     cover = _add_page(db_session, notebook, 1, {}, "", status="ready")
     cover.deferred = True
-    p2 = _add_page(db_session, notebook, 2, {"lines": [{"n": 1, "text": "Later page."}]}, "Later page.", status="transcribed")
+    p2 = _add_page(db_session, notebook, 2, {"lines": [{"n": 1, "text": "Later page."}]}, "Later page.")
     _add_marker(db_session, p2, 1, "2010-03-27")
 
     entries = stitch_notebook(db_session, notebook)
     assert [e.text for e in entries] == ["Done page.", "Later page."]
+
+
+def test_stitch_records_page_breaks_for_assessment(db_session):
+    # Assessment-only (Entry.page_breaks) -- lets the reading screen show
+    # where one page's contribution ends and the next begins, e.g. to
+    # sanity-check an inferred date. Page 1 has no marker of its own, so
+    # it just extends page 0's entry -- the break should land right at
+    # the join between their two texts.
+    notebook = _setup_notebook(db_session)
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "First page text."}]}, "First page text.")
+    _add_marker(db_session, p0, 1, "2010-03-25")
+    _add_page(db_session, notebook, 1, {"lines": [{"n": 1, "text": "Second page text."}]}, "Second page text.")
+
+    entries = stitch_notebook(db_session, notebook)
+    assert len(entries) == 1
+    assert entries[0].text == "First page text.\nSecond page text."
+    assert entries[0].page_breaks == [{"offset": 17, "page_seq": 1}]  # right after "First page text.\n"
+
+
+def test_stitch_page_breaks_are_empty_for_a_single_page_entry(db_session):
+    notebook = _setup_notebook(db_session)
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Just one page."}]}, "Just one page.")
+    _add_marker(db_session, p0, 1, "2010-03-25")
+
+    entries = stitch_notebook(db_session, notebook)
+    assert entries[0].page_breaks == []
+
+
+def test_stitch_omits_a_page_break_merged_mid_sentence(db_session):
+    # A sentence continuing across a page break merges into one segment
+    # (see merge_or_append) -- there's no recoverable split point inside
+    # that merged text, so no break is recorded for it either.
+    notebook = _setup_notebook(db_session)
+    p0 = _add_page(
+        db_session, notebook, 0,
+        {"lines": [{"n": 1, "text": "He went out in the"}], "starts_mid_sentence": False, "ends_mid_sentence": True},
+        "He went out in the",
+    )
+    _add_marker(db_session, p0, 1, "2010-03-25")
+    _add_page(
+        db_session, notebook, 1,
+        {"lines": [{"n": 1, "text": "rain anyway."}], "starts_mid_sentence": True, "ends_mid_sentence": False},
+        "rain anyway.",
+    )
+
+    entries = stitch_notebook(db_session, notebook)
+    assert entries[0].text == "He went out in the rain anyway."
+    assert entries[0].page_breaks == []
 
 
 def test_stitch_is_idempotent_and_rebuilds_from_scratch(db_session):

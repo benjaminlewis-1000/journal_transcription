@@ -111,6 +111,22 @@ export interface ReviewFlag {
   bbox_approx: boolean; // true when bbox is a word-count position estimate, not a confirmed OCR text match
 }
 
+export interface PageBreak {
+  offset: number; // character index into Entry.text
+  page_seq: number | null;
+}
+
+export interface Entry {
+  id: string;
+  date: string | null; // ISO yyyy-mm-dd
+  date_source: string; // header|inferred|manual
+  text: string;
+  // Assessment-only (see backend Entry.page_breaks) -- where one page's
+  // contribution ends and the next begins, for an optional visual
+  // marker in the reader. Never affects any exported output.
+  page_breaks: PageBreak[] | null;
+}
+
 export interface DeferredPageItem {
   page_id: string;
   notebook_id: string;
@@ -263,11 +279,11 @@ export const api = {
     request(`/projects/${projectId}/pages/bulk-approve`, { method: "POST", body: JSON.stringify(pageIds) }),
 
   listEntries: (projectId: string, notebookId: string) =>
-    request<{ id: string; date: string | null; date_source: string; text: string }[]>(
-      `/projects/${projectId}/notebooks/${notebookId}/entries`
-    ),
+    request<Entry[]>(`/projects/${projectId}/notebooks/${notebookId}/entries`),
   stitch: (projectId: string, notebookId: string, dryRun = false) =>
-    request(`/projects/${projectId}/notebooks/${notebookId}/stitch?dry_run=${dryRun}`, { method: "POST" }),
+    request<{ entries: number; dry_run: boolean }>(`/projects/${projectId}/notebooks/${notebookId}/stitch?dry_run=${dryRun}`, {
+      method: "POST",
+    }),
 
   // null = time spent on admin tasks (Admin panel / Settings), not inside a project.
   heartbeat: (projectId: string | null) =>

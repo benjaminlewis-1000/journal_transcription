@@ -25,7 +25,7 @@ def _build_notebook_with_two_entries(db):
         scan = Scan(notebook_id=notebook.id, filename=f"s{seq}.jpg", source_ref=f"/x/s{seq}.jpg", file_hash=f"h{seq}")
         db.add(scan)
         db.flush()
-        page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status="transcribed")
+        page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status="reviewed")
         db.add(page)
         db.flush()
         run = Run(page_id=page.id, engine="batch", model="test", raw_json={"lines": [{"n": 1, "text": text}]})

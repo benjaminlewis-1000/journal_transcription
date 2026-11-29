@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, require_project_role
 from app.config import get_settings
 from app.db import get_db
-from app.models import Entry, Notebook
+from app.models import Entry, Notebook, Page
 from app.schemas import EntryOut
 from app.services import export as export_service
 from app.services.stitch import stitch_notebook
@@ -26,7 +26,27 @@ def stitch(project_id: str, notebook_id: str, dry_run: bool = False, current: Cu
 
 @router.get("/notebooks/{notebook_id}/entries", response_model=list[EntryOut])
 def list_entries(project_id: str, notebook_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
-    return db.query(Entry).filter_by(notebook_id=notebook_id).order_by(Entry.date).all()
+    """Ordered by each entry's own lowest page `seq`, not by date -- an
+    undated entry (no marker of its own to infer a date from) would
+    otherwise sort to the very end (`ORDER BY date` puts NULLs last),
+    yanking it out of the notebook's actual reading order. Page `seq`
+    always reflects genuine physical order, so anchoring every entry
+    (dated or not) to its own first page keeps an undated aside exactly
+    where it was written -- right before whatever dated entry comes
+    next -- instead of dumped at the bottom regardless of when it
+    actually happened.
+    """
+    notebook = db.get(Notebook, notebook_id)
+    if notebook is None or notebook.project_id != project_id:
+        raise HTTPException(status_code=404)
+    entries = db.query(Entry).filter_by(notebook_id=notebook_id).all()
+    pages_by_id = {page.id: page for page in db.query(Page).filter_by(notebook_id=notebook_id).all()}
+
+    def anchor_seq(entry: Entry) -> float:
+        seqs = [pages_by_id[ep.page_id].seq for ep in entry.entry_pages if ep.page_id in pages_by_id]
+        return min(seqs) if seqs else float("inf")
+
+    return sorted(entries, key=anchor_seq)
 
 
 
