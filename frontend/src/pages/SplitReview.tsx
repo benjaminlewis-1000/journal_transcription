@@ -230,19 +230,8 @@ const GridTile = memo(function GridTile({
         borderWidth: isSelected ? 2 : 1,
       }}
     >
-      <Card.Section pos="relative">
+      <Card.Section>
         <ScanImage projectId={projectId} item={item} height={160} lazy />
-        {item.deferred && (
-          <Text
-            size="xs"
-            fw={600}
-            c="white"
-            px={6}
-            style={{ position: "absolute", top: 4, left: 4, background: "var(--mantine-color-orange-6)", borderRadius: 4 }}
-          >
-            Deferred
-          </Text>
-        )}
       </Card.Section>
       <Text size="xs" c="dimmed" mt={4} truncate>
         {item.notebook_label} · {item.filename} · {item.kind} · score {item.score?.toFixed(2) ?? "–"}
@@ -388,10 +377,13 @@ export default function SplitReview() {
     doApprove(item);
   };
 
-  const toggleDeferSingle = () => {
+  const deferSingle = () => {
     const item = items[selected];
     if (!item || !projectId || !item.page_id) return;
-    api.deferPage(projectId, item.page_id, !item.deferred).then(() => reload());
+    // Leaves split review entirely (see the backend endpoint) -- same
+    // index then naturally surfaces the next item once this one drops
+    // out of `items`, same as approving already does.
+    api.deferPage(projectId, item.page_id, true).then(() => reload());
   };
 
   const markNotASpread = () => {
@@ -588,9 +580,15 @@ export default function SplitReview() {
               </Button>
             </Group>
           ) : (
+            // Deferring leaves the queue entirely (see toggleDeferSingle /
+            // the backend's defer endpoint), so a deferred single is never
+            // actually seen here again -- this is only ever the "not yet
+            // deferred" state in practice. Managing an already-deferred
+            // page (undoing it, toggling its export image) lives on the
+            // Deferred Pages screen instead.
             selectedItem?.page_id && (
-              <Button variant={selectedItem.deferred ? "filled" : "default"} color="orange" size="xs" onClick={toggleDeferSingle}>
-                {selectedItem.deferred ? "Deferred (cover/doodle) ✓ -- click to undo" : "Defer from transcription (cover/doodle)"}
+              <Button variant="default" color="orange" size="xs" onClick={deferSingle}>
+                Defer from transcription (cover/doodle)
               </Button>
             )
           )}

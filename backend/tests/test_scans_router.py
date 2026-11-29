@@ -182,7 +182,7 @@ def test_approve_split_can_defer_one_half_as_a_cover_or_doodle(client, db_sessio
     assert pages["R"].include_image is False
 
 
-def test_split_queue_exposes_a_singles_page_id_and_deferred_state(client, db_session, tmp_path, monkeypatch):
+def test_split_queue_exposes_a_singles_page_id_and_deferring_leaves_the_queue(client, db_session, tmp_path, monkeypatch):
     headers = auth_headers("root", "journal-admins")
     project_id = _make_project(client, headers, tmp_path, monkeypatch)
     notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
@@ -203,9 +203,14 @@ def test_split_queue_exposes_a_singles_page_id_and_deferred_state(client, db_ses
     assert item["page_id"] == page.id
     assert item["deferred"] is False
 
+    # Deferring is a real decision (skip this one, it's not journal
+    # content) -- same as approving, it leaves split review rather than
+    # sitting there cluttering the queue forever.
     client.post(f"/projects/{project_id}/pages/{page.id}/defer", json={"deferred": True}, headers=headers)
     resp = client.get(f"/projects/{project_id}/scans/split-queue", headers=headers)
-    assert resp.json()[0]["deferred"] is True
+    assert resp.json() == []
+    db_session.refresh(scan)
+    assert scan.human_reviewed is True
 
 
 def test_approve_split_and_fix_split_bump_the_projects_split_activity_timestamp(client, db_session, tmp_path, monkeypatch):

@@ -111,6 +111,14 @@ export interface ReviewFlag {
   bbox_approx: boolean; // true when bbox is a word-count position estimate, not a confirmed OCR text match
 }
 
+export interface DeferredPageItem {
+  page_id: string;
+  notebook_id: string;
+  notebook_label: string;
+  seq: number;
+  include_image: boolean;
+}
+
 export interface ReviewPage {
   page_id: string;
   image_path: string;
@@ -165,6 +173,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ include_image: includeImage }),
     }),
+  deferredPages: (projectId: string) => request<DeferredPageItem[]>(`/projects/${projectId}/pages/deferred`),
   approveRow: (projectId: string, scanIds: string[]) =>
     request(`/projects/${projectId}/scans/approve-row`, { method: "POST", body: JSON.stringify(scanIds) }),
   unapproveSplit: (projectId: string, scanId: string) =>

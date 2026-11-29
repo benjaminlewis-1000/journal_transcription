@@ -15,6 +15,7 @@ import TimezoneReminderBanner from "./components/TimezoneReminderBanner";
 import { SetupStatusProvider } from "./context/SetupStatusContext";
 import AccountPage from "./pages/AccountPage";
 import AdminPanel from "./pages/AdminPanel";
+import DeferredPages from "./pages/DeferredPages";
 import EntryReader from "./pages/EntryReader";
 import ProjectList from "./pages/ProjectList";
 import SettingsPage from "./pages/SettingsPage";
@@ -138,6 +139,7 @@ export default function App() {
             <Route path="/" element={<ProjectList />} />
             <Route path="/account" element={<AccountPage />} />
             <Route path="/projects/:projectId/split" element={<SplitReview />} />
+            <Route path="/projects/:projectId/deferred" element={<DeferredPages />} />
             <Route path="/projects/:projectId/review" element={<TranscriptionReview />} />
             <Route path="/projects/:projectId/notebooks/:notebookId/entries" element={<EntryReader />} />
             <Route path="/admin" element={<AdminPanel />} />

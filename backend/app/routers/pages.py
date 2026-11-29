@@ -53,8 +53,47 @@ def defer_page(
         # to be transcribed normally now, but someone may still want
         # the image kept (see include_image's own toggle below).
         page.include_image = True
+        # Deferring is a real decision (skip this one, it's not journal
+        # content), same as approving -- so it also leaves split review,
+        # same way approve-single/approve-split already do, instead of
+        # cluttering that queue forever. A single's Page exists before
+        # its scan is ever approved, so without this it would otherwise
+        # just sit there "deferred" but still pending review. Un-
+        # deferring leaves this alone -- the scan was already reviewed
+        # either way.
+        page.scan.human_reviewed = True
     db.commit()
     return {"ok": True, "deferred": page.deferred, "include_image": page.include_image}
+
+
+@router.get("/deferred")
+def deferred_pages(
+    project_id: str,
+    notebook_id: str | None = None,
+    current: CurrentUser = Depends(require_project_role("viewer")),
+    db: Session = Depends(get_db),
+):
+    """Every page a human has marked "not journal content" (see
+    Page.deferred) -- lives in its own section of the site instead of
+    cluttering split review once decided, see TranscriptionReview.tsx's
+    sibling DeferredPages.tsx.
+    """
+    query = db.query(Page).join(Notebook, Page.notebook_id == Notebook.id).filter(
+        Notebook.project_id == project_id, Page.deferred.is_(True)
+    )
+    if notebook_id:
+        query = query.filter(Page.notebook_id == notebook_id)
+    pages = query.order_by(Notebook.sort_key, Page.seq).all()
+    return [
+        {
+            "page_id": page.id,
+            "notebook_id": page.notebook_id,
+            "notebook_label": page.notebook.label,
+            "seq": page.seq,
+            "include_image": page.include_image,
+        }
+        for page in pages
+    ]
 
 
 @router.post("/{page_id}/include-image")

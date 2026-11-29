@@ -53,6 +53,9 @@ function ProjectCard({ project, notebooks }: { project: Project; notebooks: Note
           <Button component={Link} to={`/projects/${project.id}/review`} size="xs" variant="subtle">
             Review
           </Button>
+          <Button component={Link} to={`/projects/${project.id}/deferred`} size="xs" variant="subtle">
+            Deferred
+          </Button>
         </Group>
 
         <Stack gap={4}>

@@ -344,11 +344,34 @@ def test_defer_page_also_sets_include_image_and_is_reversible(client, db_session
     db_session.refresh(page)
     assert page.deferred is True
     assert page.include_image is True
+    # Also leaves split review, same as approving -- see scan.py's
+    # split-queue tests for the full "drops out of the queue" behavior.
+    assert page.scan.human_reviewed is True
 
-    # Un-deferring leaves include_image alone -- someone may still want
-    # the image kept even once the page is transcribed normally.
+    # Un-deferring leaves include_image (and human_reviewed) alone --
+    # someone may still want the image kept even once the page is
+    # transcribed normally, and the scan was already reviewed either way.
     resp = client.post(f"/projects/{project.id}/pages/{page.id}/defer", json={"deferred": False}, headers=auth_headers(AUTH_SUBJECT))
     assert resp.json() == {"ok": True, "deferred": False, "include_image": True}
+
+
+def test_deferred_pages_lists_only_deferred_pages_in_the_project(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world"}]}
+    project, cover_page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    other_page = Page(
+        scan_id=cover_page.scan_id, notebook_id=cover_page.notebook_id, seq=1, side="single",
+        image_path=cover_page.image_path, status="ready",
+    )
+    db_session.add(other_page)
+    db_session.commit()
+
+    client.post(f"/projects/{project.id}/pages/{cover_page.id}/defer", json={}, headers=auth_headers(AUTH_SUBJECT))
+
+    resp = client.get(f"/projects/{project.id}/pages/deferred", headers=auth_headers(AUTH_SUBJECT))
+    assert resp.status_code == 200
+    assert [p["page_id"] for p in resp.json()] == [cover_page.id]
+    assert resp.json()[0]["include_image"] is True
 
 
 def test_include_image_can_be_set_independently_of_defer(client, db_session, tmp_path):
