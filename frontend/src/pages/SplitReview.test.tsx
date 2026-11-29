@@ -52,6 +52,28 @@ describe("SplitReview", () => {
     await waitFor(() => expect(api.approveSplit).toHaveBeenCalledWith("p1", "s1", false, false));
   });
 
+  it("removes the approved item from the grid immediately, without waiting for the API call to resolve", async () => {
+    // Confirmed real lag otherwise: the human had to sit watching the
+    // approve round trip finish before the next page would even show.
+    vi.mocked(api.splitQueue).mockResolvedValue(ITEMS);
+    let resolveApprove!: () => void;
+    vi.mocked(api.approveSplit).mockReturnValue(new Promise((resolve) => (resolveApprove = () => resolve(undefined))));
+
+    renderSplitReview();
+    await waitFor(() => expect(screen.getByText(/page_0001.jpg/)).toBeInTheDocument());
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+
+    // Gone from the grid right away, well before the pending API call
+    // resolves -- not waiting on it at all. (Its filename still appears
+    // in the "recently approved" undo strip, so check the grid tile's
+    // own alt text specifically, not any text match.)
+    await waitFor(() => expect(screen.queryByAltText("page_0001.jpg")).not.toBeInTheDocument());
+    expect(screen.getByAltText("page_0002.jpg")).toBeInTheDocument();
+
+    resolveApprove();
+  });
+
   it("positions the split-line overlay using each scan's own width, not a fixed assumption", async () => {
     // Regression: the overlay used to divide by a hardcoded 2000px,
     // which only happened to be right by coincidence for some scans --
@@ -178,7 +200,10 @@ describe("SplitReview", () => {
     await user.click(within(dialog).getByRole("button", { name: /defer from transcription/i }));
 
     expect(api.deferPage).toHaveBeenCalledWith("p1", "pg4", true);
-    await waitFor(() => expect(api.splitQueue).toHaveBeenCalledTimes(2));
+    // Optimistic -- removed from the list immediately, no reload needed
+    // on success (see deferSingle).
+    await waitFor(() => expect(screen.queryByText(/cover.jpg/)).not.toBeInTheDocument());
+    expect(api.splitQueue).toHaveBeenCalledTimes(1);
   });
 
   it("includes defer-left/defer-right flags when approving a spread with either toggled on", async () => {
@@ -333,7 +358,9 @@ describe("SplitReview", () => {
 
     expect(api.unapproveSplit).toHaveBeenCalledWith("p1", "s1");
     await waitFor(() => expect(screen.queryByRole("button", { name: /undo page_0001\.jpg/i })).not.toBeInTheDocument());
-    await waitFor(() => expect(api.splitQueue).toHaveBeenCalledTimes(3)); // initial + post-approve reload + post-undo reload
+    // Approving is now optimistic (no reload on success -- see doApprove),
+    // so only the initial load and the post-undo reload hit the API.
+    await waitFor(() => expect(api.splitQueue).toHaveBeenCalledTimes(2));
   });
 
   it("warns before approving a split line that's tilted more than 5% of the image width", async () => {
@@ -417,5 +444,29 @@ describe("SplitReview", () => {
 
     await waitFor(() => expect(api.approveSplit).toHaveBeenCalledWith("p1", "s6", false, false));
     expect(screen.queryByText(/very skewed/i)).not.toBeInTheDocument();
+  });
+
+  it("warms the browser cache for the next item's full-resolution image", async () => {
+    // So advancing to it (after approving, deferring, or arrowing down)
+    // doesn't also have to wait on that image's own fetch+decode.
+    vi.mocked(api.splitQueue).mockResolvedValue(ITEMS);
+    const imageSrcs: string[] = [];
+    const originalImage = window.Image;
+    class TrackedImage {
+      set src(value: string) {
+        imageSrcs.push(value);
+      }
+    }
+    // @ts-expect-error -- stand-in for the DOM Image constructor in jsdom
+    window.Image = TrackedImage;
+
+    try {
+      renderSplitReview();
+      await waitFor(() => expect(screen.getByText(/page_0001.jpg/)).toBeInTheDocument());
+
+      await waitFor(() => expect(imageSrcs).toContain("/api/projects/p1/scans/s2/thumbnail?r=0"));
+    } finally {
+      window.Image = originalImage;
+    }
   });
 });

@@ -305,6 +305,73 @@ def test_thumbnail_serves_rotated_image_on_the_fly(client, db_session, tmp_path,
     assert served.size == (1000, 700)  # width/height swapped by the 90-degree rotation
 
 
+def test_thumbnail_downscales_when_max_height_is_given(client, db_session, tmp_path, monkeypatch):
+    # The split-review grid shows this at 160px CSS height -- without
+    # max_height, every tile downloaded the full camera-resolution
+    # original regardless of how small it's actually displayed, which
+    # was the real cost behind split review still feeling like it
+    # "loads everything" even once the grid itself was virtualized.
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "big.jpg"
+    _single_page_image(img_path, width=1400, height=2000)
+    scan = Scan(notebook_id=notebook.id, filename="big.jpg", source_ref=str(img_path), file_hash="hbig")
+    db_session.add(scan)
+    db_session.commit()
+
+    resp = client.get(f"/projects/{project_id}/scans/{scan.id}/thumbnail?max_height=400", headers=headers)
+    assert resp.status_code == 200
+    served = Image.open(__import__("io").BytesIO(resp.content))
+    assert served.size == (280, 400)  # aspect ratio preserved
+
+
+def test_thumbnail_downscales_a_rotated_image_too(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "big_rot.jpg"
+    _single_page_image(img_path, width=700, height=1000)
+    scan = Scan(notebook_id=notebook.id, filename="big_rot.jpg", source_ref=str(img_path), file_hash="hbigrot", rotation=90)
+    db_session.add(scan)
+    db_session.commit()
+
+    resp = client.get(f"/projects/{project_id}/scans/{scan.id}/thumbnail?max_height=400", headers=headers)
+    assert resp.status_code == 200
+    served = Image.open(__import__("io").BytesIO(resp.content))
+    # Rotated to (1000, 700) first, same as the unscaled rotation test,
+    # then downscaled to max_height=400.
+    assert served.height == 400
+    assert served.width == 571  # round(1000 * 400/700)
+
+
+def test_thumbnail_without_max_height_stays_full_resolution(client, db_session, tmp_path, monkeypatch):
+    # The expanded/spine-editing view wants full resolution for precise
+    # placement -- confirms the default (no max_height) is unchanged.
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "big2.jpg"
+    _single_page_image(img_path, width=1400, height=2000)
+    scan = Scan(notebook_id=notebook.id, filename="big2.jpg", source_ref=str(img_path), file_hash="hbig2")
+    db_session.add(scan)
+    db_session.commit()
+
+    resp = client.get(f"/projects/{project_id}/scans/{scan.id}/thumbnail", headers=headers)
+    assert resp.status_code == 200
+    served = Image.open(__import__("io").BytesIO(resp.content))
+    assert served.size == (1400, 2000)
+
+
 def test_multiple_non_spread_scans_in_one_notebook_get_distinct_seq_numbers(client, db_session, tmp_path, monkeypatch):
     """Regression: _next_seq's COUNT query doesn't see pages added
     earlier in the same uncommitted batch (autoflush is off, see

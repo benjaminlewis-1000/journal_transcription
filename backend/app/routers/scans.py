@@ -151,23 +151,42 @@ def _create_single_page(db: Session, scan: Scan) -> Page:
 
 
 @router.get("/{scan_id}/thumbnail")
-def get_scan_image(project_id: str, scan_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
+def get_scan_image(
+    project_id: str,
+    scan_id: str,
+    max_height: int | None = None,
+    current: CurrentUser = Depends(require_project_role("viewer")),
+    db: Session = Depends(get_db),
+):
     """Serves the scan rotated per `scan.rotation`, applied on the fly --
     the cached file on disk is never rewritten, consistent with ingest
     never mutating originals. Checking `scan.notebook.project_id`
     against the path's `project_id` (not just requiring *some* project
     membership) keeps a guessed scan ID from leaking another project's
     page images to a member of a different project.
+
+    `max_height` (the split-review grid's tiles pass a small one, e.g.
+    400) downscales before serving -- without it, despite the name,
+    this endpoint served the full camera-resolution original even for a
+    160px-tall CSS thumbnail. Confirmed as the real cause of split
+    review still feeling like it "loads everything" even once the grid
+    itself was window-virtualized (that only limits how many <img> tags
+    are ever mounted at once -- it does nothing about how large each
+    one's own request is). Omitted for the expanded/spine-editing view,
+    which wants full resolution for precise placement.
     """
     scan = db.get(Scan, scan_id)
     if scan is None or scan.notebook.project_id != project_id:
         raise HTTPException(status_code=404)
-    if scan.rotation == 0:
+    if scan.rotation == 0 and max_height is None:
         return FileResponse(scan.source_ref)
 
     image = apply_rotation(Image.open(scan.source_ref), scan.rotation)
+    if max_height is not None and image.height > max_height:
+        scale = max_height / image.height
+        image = image.resize((round(image.width * scale), max_height))
     buf = io.BytesIO()
-    image.convert("RGB").save(buf, "JPEG", quality=90)
+    image.convert("RGB").save(buf, "JPEG", quality=90 if max_height is None else 80)
     buf.seek(0)
     return StreamingResponse(buf, media_type="image/jpeg")
 

@@ -40,11 +40,20 @@ function ScanImage({
   item,
   height,
   lazy = false,
+  maxHeight,
 }: {
   projectId: string;
   item: SplitQueueItem;
   height: number | string;
   lazy?: boolean;
+  // Downscales server-side (see get_scan_image's max_height param) --
+  // the grid passes a small value since its tiles are only ever shown
+  // at 160px CSS height; without it, every tile downloaded the full
+  // camera-resolution original, which was the real cost behind "split
+  // review still loads everything" even with the grid itself window-
+  // virtualized. Omitted for the expanded/spine-editing view below,
+  // which wants full resolution.
+  maxHeight?: number;
 }) {
   return (
     <div style={{ position: "relative", background: "#eee", height }}>
@@ -53,7 +62,7 @@ function ScanImage({
         // rendered server-side per scan.rotation (see get_scan_image) at
         // this same URL, so without this the browser (mobile Safari
         // especially) just keeps showing the pre-rotation bytes.
-        src={`/api/projects/${projectId}/scans/${item.scan_id}/thumbnail?r=${item.rotation}`}
+        src={`/api/projects/${projectId}/scans/${item.scan_id}/thumbnail?r=${item.rotation}${maxHeight ? `&max_height=${maxHeight}` : ""}`}
         alt={item.filename}
         loading={lazy ? "lazy" : undefined}
         style={{ width: "100%", height: "100%", objectFit: "contain" }}
@@ -231,7 +240,7 @@ const GridTile = memo(function GridTile({
       }}
     >
       <Card.Section>
-        <ScanImage projectId={projectId} item={item} height={160} lazy />
+        <ScanImage projectId={projectId} item={item} height={160} lazy maxHeight={400} />
       </Card.Section>
       <Text size="xs" c="dimmed" mt={4} truncate>
         {item.notebook_label} · {item.filename} · {item.kind} · score {item.score?.toFixed(2) ?? "–"}
@@ -344,22 +353,33 @@ export default function SplitReview() {
 
   const doApprove = (item: SplitQueueItem) => {
     if (!projectId) return;
+    // Optimistic: the approval itself (creating pages, re-scoring,
+    // etc.) happens server-side regardless, so there's no reason the
+    // human has to sit watching that round trip before the next page
+    // can show -- confirmed as a real, felt delay before this. Removing
+    // the item locally, right here, is also exactly what lets the next
+    // item slide into the same `selected` index with zero wait.
+    setItems((prev) => prev.filter((it) => it.scan_id !== item.scan_id));
+    setRecentApprovals((prev) => [{ scanId: item.scan_id, filename: item.filename }, ...prev].slice(0, 10));
+    notifications.show({
+      message: (
+        <Group gap="xs" justify="space-between" wrap="nowrap">
+          <Text size="sm">Approved {item.filename}</Text>
+          <Button size="compact-xs" variant="white" color="green" onClick={() => undoApproval(item.scan_id, item.filename)}>
+            Undo
+          </Button>
+        </Group>
+      ),
+      color: "green",
+      autoClose: 8000,
+    });
     const approve =
       item.kind === "single" ? api.approveSingle(projectId, item.scan_id) : api.approveSplit(projectId, item.scan_id, deferLeft, deferRight);
-    approve.then(() => {
-      setRecentApprovals((prev) => [{ scanId: item.scan_id, filename: item.filename }, ...prev].slice(0, 10));
-      notifications.show({
-        message: (
-          <Group gap="xs" justify="space-between" wrap="nowrap">
-            <Text size="sm">Approved {item.filename}</Text>
-            <Button size="compact-xs" variant="white" color="green" onClick={() => undoApproval(item.scan_id, item.filename)}>
-              Undo
-            </Button>
-          </Group>
-        ),
-        color: "green",
-        autoClose: 8000,
-      });
+    approve.catch((err: Error) => {
+      // The optimistic removal above was wrong -- it never actually
+      // went through server-side, so put it back rather than silently
+      // leaving it gone from the queue.
+      notifications.show({ message: `Failed to approve ${item.filename}: ${err.message}`, color: "red" });
       reload();
     });
   };
@@ -380,10 +400,15 @@ export default function SplitReview() {
   const deferSingle = () => {
     const item = items[selected];
     if (!item || !projectId || !item.page_id) return;
-    // Leaves split review entirely (see the backend endpoint) -- same
-    // index then naturally surfaces the next item once this one drops
-    // out of `items`, same as approving already does.
-    api.deferPage(projectId, item.page_id, true).then(() => reload());
+    // Optimistic, same reasoning as doApprove above -- leaves split
+    // review entirely (see the backend endpoint), and removing it here
+    // rather than waiting on the request is what lets the next item
+    // slide into the same `selected` index immediately.
+    setItems((prev) => prev.filter((it) => it.scan_id !== item.scan_id));
+    api.deferPage(projectId, item.page_id, true).catch((err: Error) => {
+      notifications.show({ message: `Failed to defer: ${err.message}`, color: "red" });
+      reload();
+    });
   };
 
   const markNotASpread = () => {
@@ -422,6 +447,21 @@ export default function SplitReview() {
     return () => window.removeEventListener("keydown", onKey);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [items, selected]);
+
+  // Warms the browser's own image cache for whatever's coming up next --
+  // the full-resolution image the expanded view will actually request
+  // (not the small grid thumbnail), since approving/deferring/arrowing
+  // down lands there next. Without this, advancing to the next page
+  // meant waiting on *that* image's own fetch+decode on top of the
+  // approve call itself. Same URL the expanded ScanImage/SpineEditor
+  // below build, so it's a straight cache hit once it's actually shown.
+  useEffect(() => {
+    if (!projectId) return;
+    const next = items[selected + 1];
+    if (!next) return;
+    const img = new Image();
+    img.src = `/api/projects/${projectId}/scans/${next.scan_id}/thumbnail?r=${next.rotation}`;
+  }, [projectId, items, selected]);
 
   const onTileSelect = useCallback(
     (scanId: string, expand: boolean) => {
