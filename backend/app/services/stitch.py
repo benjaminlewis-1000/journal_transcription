@@ -35,9 +35,18 @@ class _OpenEntry:
     date_value: date | None
     date_source: str
     # Each tuple is one page's contribution: (page_id, start_line,
-    # end_line, text) -- start_line/end_line are None for a page (or the
-    # part of one) this entry covers in full.
-    segments: list[tuple[str, float | None, float | None, str]] = field(default_factory=list)
+    # end_line, text, joined_without_break) -- start_line/end_line are
+    # None for a page (or the part of one) this entry covers in full.
+    # joined_without_break means this page's text picks up mid-sentence
+    # from the previous segment's (glued with a single space, not a
+    # line break) -- every page still gets its own tuple/EntryPage row
+    # and its own page_breaks entry regardless; only how the two texts
+    # are visually joined differs. (Previously these got collapsed into
+    # the *previous* segment's tuple, silently losing this page's own
+    # identity -- confirmed on a real page where that left a reviewed
+    # page with no EntryPage at all and no page-break marker even
+    # though it was genuinely consecutive with its neighbor.)
+    segments: list[tuple[str, float | None, float | None, str, bool]] = field(default_factory=list)
 
 
 READY_FOR_STITCH = {"reviewed"}
@@ -66,30 +75,37 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
     open_entry: _OpenEntry | None = None
 
     def flush(entry: _OpenEntry) -> Entry:
-        # Assessment-only page-break offsets -- see Entry.page_breaks.
-        # One "\n" joins each pair of segments (mirroring the join
-        # below), so each break's offset is the running length so far
-        # plus that separator; a segment merged mid-sentence into the
-        # previous one (see merge_or_append) never shows up as its own
-        # tuple here, so it has no recoverable break point either.
+        # Builds the joined text and assessment-only page-break offsets
+        # (see Entry.page_breaks) together, since a mid-sentence join
+        # (joined_without_break) changes both the same way: glued with
+        # a single space after stripping the boundary whitespace, not a
+        # "\n" -- the break still lands exactly where the new page's
+        # (lstripped) text begins either way.
+        text_so_far = entry.segments[0][3] if entry.segments else ""
         page_breaks = []
-        offset = 0
-        for i, (page_id, _start, _end, text) in enumerate(entry.segments):
-            if i > 0:
-                offset += 1
-                page = pages_by_id.get(page_id)
-                page_breaks.append({"offset": offset, "page_seq": page.seq if page else None})
-            offset += len(text)
+        for page_id, _start, _end, seg_text, joined in entry.segments[1:]:
+            if joined:
+                base = text_so_far.rstrip()
+                sep = " "
+                addition = seg_text.lstrip()
+            else:
+                base = text_so_far
+                sep = "\n"
+                addition = seg_text
+            page = pages_by_id.get(page_id)
+            page_breaks.append({"offset": len(base) + len(sep), "page_seq": page.seq if page else None})
+            text_so_far = base + sep + addition
+
         row = Entry(
             notebook_id=notebook.id,
             date=entry.date_value,
             date_source=entry.date_source,
-            text="\n".join(seg[3] for seg in entry.segments),
+            text=text_so_far,
             page_breaks=page_breaks,
         )
         db.add(row)
         db.flush()
-        for order, (page_id, start_line, end_line, _text) in enumerate(entry.segments):
+        for order, (page_id, start_line, end_line, _text, _joined) in enumerate(entry.segments):
             db.add(EntryPage(entry_id=row.id, page_id=page_id, order=order, start_line=start_line, end_line=end_line))
         return row
 
@@ -104,14 +120,12 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
         )
 
     def merge_or_append(entry: _OpenEntry, page_id: str, start: float | None, end: float | None, text: str, mid_sentence: bool) -> None:
-        if entry.segments and mid_sentence and start is None:
-            # Top of this page continues the previous page's unfinished
-            # sentence -- joined without a line break, same as before
-            # line-level markers existed.
-            prev_page_id, prev_start, prev_end, prev_text = entry.segments[-1]
-            entry.segments[-1] = (prev_page_id, prev_start, prev_end, prev_text.rstrip() + " " + text.lstrip())
-        else:
-            entry.segments.append((page_id, start, end, text))
+        # Always its own segment (and later its own EntryPage row/page-
+        # break) -- `joined` (mid_sentence here) only changes how flush()
+        # joins this page's text to the previous segment's, not whether
+        # this page gets tracked at all.
+        joined = bool(entry.segments and mid_sentence and start is None)
+        entry.segments.append((page_id, start, end, text, joined))
 
     prev_seq: int | None = None
     for page in stitchable:
@@ -165,7 +179,7 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
                 marker = markers[i - 1]
                 open_entry = open_new(marker.date.isoformat())
                 open_entry.date_source = "manual"
-                open_entry.segments.append((page.id, start, end, text))
+                open_entry.segments.append((page.id, start, end, text, False))
 
             if not is_last:
                 entries.append(flush(open_entry))

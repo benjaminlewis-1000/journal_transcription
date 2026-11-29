@@ -168,10 +168,15 @@ def test_stitch_page_breaks_are_empty_for_a_single_page_entry(db_session):
     assert entries[0].page_breaks == []
 
 
-def test_stitch_omits_a_page_break_merged_mid_sentence(db_session):
-    # A sentence continuing across a page break merges into one segment
-    # (see merge_or_append) -- there's no recoverable split point inside
-    # that merged text, so no break is recorded for it either.
+def test_stitch_still_records_a_page_break_for_a_mid_sentence_join(db_session):
+    # A sentence continuing across a page break joins with a space, not
+    # a line break -- but the second page still gets its own EntryPage
+    # row and its own page_breaks entry, right where its (lstripped)
+    # text begins. Previously the two pages' text got collapsed into a
+    # single segment, silently losing the second page's own identity --
+    # confirmed on a real page (Journal 1) where that left a genuinely
+    # consecutive, reviewed page with no EntryPage and no page-break
+    # marker at all.
     notebook = _setup_notebook(db_session)
     p0 = _add_page(
         db_session, notebook, 0,
@@ -187,7 +192,10 @@ def test_stitch_omits_a_page_break_merged_mid_sentence(db_session):
 
     entries = stitch_notebook(db_session, notebook)
     assert entries[0].text == "He went out in the rain anyway."
-    assert entries[0].page_breaks == []
+    assert entries[0].page_breaks == [{"offset": 19, "page_seq": 1}]  # right after "He went out in the "
+
+    pages_in_order = [ep.page_id for ep in sorted(entries[0].entry_pages, key=lambda ep: ep.order)]
+    assert len(pages_in_order) == 2  # both pages tracked, not collapsed into one
 
 
 def test_stitch_splits_a_new_entry_across_a_gap_in_stitched_pages(db_session):
