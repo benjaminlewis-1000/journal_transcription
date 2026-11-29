@@ -151,6 +151,63 @@ def test_approve_split_creates_left_and_right_pages(client, db_session, tmp_path
     assert scan.human_reviewed is True
 
 
+def test_approve_split_can_defer_one_half_as_a_cover_or_doodle(client, db_session, tmp_path, monkeypatch):
+    # A spread's two Pages don't exist until approval -- so "defer this
+    # half" (e.g. the right half is blank, the left is a cover doodle)
+    # has to be expressed on the approve call itself, not as a separate
+    # toggle beforehand.
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "spread_defer.jpg"
+    _spread_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="spread_defer.jpg", source_ref=str(img_path), file_hash="h3defer")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    resp = client.post(
+        f"/projects/{project_id}/scans/{scan.id}/approve-split",
+        json={"defer_left": True, "defer_right": False},
+        headers=headers,
+    )
+    assert resp.status_code == 200
+    pages = {p.side: p for p in db_session.query(Page).filter_by(scan_id=scan.id).all()}
+    assert pages["L"].deferred is True
+    assert pages["L"].include_image is True
+    assert pages["R"].deferred is False
+    assert pages["R"].include_image is False
+
+
+def test_split_queue_exposes_a_singles_page_id_and_deferred_state(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "single_for_defer.jpg"
+    _single_page_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="single_for_defer.jpg", source_ref=str(img_path), file_hash="hsingledefer")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    page = db_session.query(Page).filter_by(scan_id=scan.id).one()
+
+    resp = client.get(f"/projects/{project_id}/scans/split-queue", headers=headers)
+    item = resp.json()[0]
+    assert item["page_id"] == page.id
+    assert item["deferred"] is False
+
+    client.post(f"/projects/{project_id}/pages/{page.id}/defer", json={"deferred": True}, headers=headers)
+    resp = client.get(f"/projects/{project_id}/scans/split-queue", headers=headers)
+    assert resp.json()[0]["deferred"] is True
+
+
 def test_approve_split_and_fix_split_bump_the_projects_split_activity_timestamp(client, db_session, tmp_path, monkeypatch):
     """Drives the Batch API's split-activity cooldown (see
     BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_COOLDOWN_SECONDS) -- the worker's

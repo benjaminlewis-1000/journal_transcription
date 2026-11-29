@@ -5,7 +5,15 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, require_project_role
 from app.db import get_db
 from app.models import DateMarker, Notebook, Page, PageText, Run, Span
-from app.schemas import DateMarkerIn, DateMarkerOut, FlagResolve, NonEnglishFlagCreate, PageLinesUpdate
+from app.schemas import (
+    DateMarkerIn,
+    DateMarkerOut,
+    DeferPage,
+    FlagResolve,
+    NonEnglishFlagCreate,
+    PageLinesUpdate,
+    SetIncludeImage,
+)
 from app.services.pages_review import assemble_paragraph_text, build_review_detail, ensure_review_cache
 
 router = APIRouter(prefix="/projects/{project_id}/pages", tags=["pages"])
@@ -20,6 +28,52 @@ def _get_page_in_project(db: Session, project_id: str, page_id: str) -> Page:
     if page is None or page.notebook.project_id != project_id:
         raise HTTPException(status_code=404)
     return page
+
+
+@router.post("/{page_id}/defer")
+def defer_page(
+    project_id: str,
+    page_id: str,
+    body: DeferPage,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    db: Session = Depends(get_db),
+):
+    """Marks (or unmarks) a page as not journal content worth
+    transcribing -- a cover, a doodle, etc. Excluded from transcription
+    and Vision OCR (see batch_submit.py/worker.py), skipped rather than
+    blocking when stitching (stitch.py), and still included as a plain
+    image in exports (export.py) even though it's never transcribed.
+    """
+    page = _get_page_in_project(db, project_id, page_id)
+    page.deferred = body.deferred
+    if body.deferred:
+        # The whole point of deferring is to still show the image
+        # somewhere -- there's no text for export to show instead.
+        # Un-deferring leaves this alone: the page is presumably going
+        # to be transcribed normally now, but someone may still want
+        # the image kept (see include_image's own toggle below).
+        page.include_image = True
+    db.commit()
+    return {"ok": True, "deferred": page.deferred, "include_image": page.include_image}
+
+
+@router.post("/{page_id}/include-image")
+def set_include_image(
+    project_id: str,
+    page_id: str,
+    body: SetIncludeImage,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    db: Session = Depends(get_db),
+):
+    """Independent of `defer` -- lets a normally-transcribed page opt
+    into having its raw image shown in exports too (an "inset image"
+    alongside its transcribed text), not just a deferred, untranscribed
+    one.
+    """
+    page = _get_page_in_project(db, project_id, page_id)
+    page.include_image = body.include_image
+    db.commit()
+    return {"ok": True, "include_image": page.include_image}
 
 
 @router.get("/review-queue")

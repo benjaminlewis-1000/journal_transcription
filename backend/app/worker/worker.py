@@ -252,7 +252,7 @@ def run_vision_ocr_pending(db) -> None:
         .join(Notebook, Notebook.id == Page.notebook_id)
         .join(Project, Project.id == Notebook.project_id)
         .outerjoin(OcrRun, OcrRun.page_id == Page.id)
-        .filter(OcrRun.id.is_(None), Page.status != "split_pending")
+        .filter(OcrRun.id.is_(None), Page.status != "split_pending", Page.deferred.is_(False))
         .add_entity(Project)
         .all()
     )

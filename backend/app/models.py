@@ -215,6 +215,24 @@ class Page(Base):
     # separate "ready_at" field to let the batch-submit holding logic
     # measure how long a page has been waiting.
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # A human has decided this page isn't journal content worth
+    # transcribing (a cover, a doodle, etc) -- it's excluded from
+    # transcription and Vision OCR, and stitching skips over it rather
+    # than treating it as "not ready yet" (which would otherwise block
+    # every later page in the notebook from stitching). It still keeps
+    # its normal `status` ("ready" forever, since nothing ever submits
+    # it) so the split-review "untouched" checks are unaffected. Export
+    # still includes the page's image, just without any transcribed text.
+    deferred: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
+    # Independent of `deferred`: whether this page's raw image should
+    # appear in exports. A deferred page is set to True here by default
+    # at the point it's deferred (there's no text for it, so showing the
+    # image is the whole point), but it's a separate column rather than
+    # being implied by `deferred` -- it also lets a normally-transcribed
+    # page opt in on its own ("inset image"), e.g. a page that's mostly
+    # text but has a sketch worth keeping, without skipping its
+    # transcription.
+    include_image: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
 
     __table_args__ = (UniqueConstraint("notebook_id", "seq", name="uq_page_seq_per_notebook"),)
 

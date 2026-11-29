@@ -86,6 +86,26 @@ def test_auto_submit_fires_once_the_threshold_is_met(db_session, tmp_path, monke
     assert db_session.query(Batch).count() == 1
 
 
+def test_auto_submit_never_touches_a_deferred_page(db_session, tmp_path, monkeypatch):
+    # A deferred page (a cover/doodle a human marked "don't transcribe",
+    # see Page.deferred) stays "ready" forever -- it must never match
+    # the submittable-pages query just because of that status, or it'd
+    # get sent for real transcription spend nobody asked for.
+    monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
+    _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=1)
+    project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
+    pages = db_session.query(Page).join(Notebook).filter(Notebook.project_id == project.id).all()
+    pages[0].deferred = True
+    db_session.commit()
+
+    worker.run_batch_auto_submit(db_session)
+
+    db_session.refresh(pages[0])
+    db_session.refresh(pages[1])
+    assert pages[0].status == "ready"
+    assert pages[1].status == "submitted"
+
+
 def test_auto_submit_holds_a_small_fresh_batch(db_session, tmp_path, monkeypatch):
     monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
     _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=20)

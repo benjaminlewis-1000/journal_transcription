@@ -119,6 +119,24 @@ def test_stitch_stops_at_first_unfinished_page(db_session):
     assert entries[0].text == "Done page."
 
 
+def test_stitch_skips_a_deferred_page_without_blocking_later_pages(db_session):
+    # A deferred page (a cover/doodle a human marked "don't transcribe" --
+    # see Page.deferred) never reaches "transcribed"/"reviewed" status,
+    # since nothing ever submits it. Unlike a genuinely not-yet-done page
+    # (test_stitch_stops_at_first_unfinished_page above), it must not
+    # permanently block every later page in the notebook from stitching.
+    notebook = _setup_notebook(db_session)
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Done page."}]}, "Done page.", status="transcribed")
+    _add_marker(db_session, p0, 1, "2010-03-25")
+    cover = _add_page(db_session, notebook, 1, {}, "", status="ready")
+    cover.deferred = True
+    p2 = _add_page(db_session, notebook, 2, {"lines": [{"n": 1, "text": "Later page."}]}, "Later page.", status="transcribed")
+    _add_marker(db_session, p2, 1, "2010-03-27")
+
+    entries = stitch_notebook(db_session, notebook)
+    assert [e.text for e in entries] == ["Done page.", "Later page."]
+
+
 def test_stitch_is_idempotent_and_rebuilds_from_scratch(db_session):
     from app.models import Entry
 

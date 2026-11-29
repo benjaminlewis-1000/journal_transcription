@@ -77,6 +77,19 @@ class LayoutFix(BaseModel):
     is_spread: bool
 
 
+class DeferPage(BaseModel):
+    deferred: bool = True
+
+
+class SetIncludeImage(BaseModel):
+    include_image: bool = True
+
+
+class ApproveSplitBody(BaseModel):
+    defer_left: bool = False
+    defer_right: bool = False
+
+
 class PageTextUpdate(BaseModel):
     text: str
 

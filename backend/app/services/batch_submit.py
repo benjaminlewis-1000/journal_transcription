@@ -155,7 +155,12 @@ def _gather_submittable_pages(
     query = (
         db.query(Page)
         .join(Scan, Page.scan_id == Scan.id)
-        .filter(Page.notebook.has(project_id=project.id), Page.status == "ready", Scan.human_reviewed.is_(True))
+        .filter(
+            Page.notebook.has(project_id=project.id),
+            Page.status == "ready",
+            Page.deferred.is_(False),
+            Scan.human_reviewed.is_(True),
+        )
     )
     if notebook_id:
         query = query.filter(Page.notebook_id == notebook_id)

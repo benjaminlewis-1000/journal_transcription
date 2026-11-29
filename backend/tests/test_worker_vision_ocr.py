@@ -6,7 +6,7 @@ ADMIN_A = "admin-a"
 ADMIN_B = "admin-b"
 
 
-def _make_page(db, seq, owner_id=ADMIN_A, status="transcribed"):
+def _make_page(db, seq, owner_id=ADMIN_A, status="transcribed", deferred=False):
     project = Project(name=f"p-{owner_id}-{seq}", source_type="local", source_path_or_folder_id="/x", credential_owner_id=owner_id)
     db.add(project)
     db.flush()
@@ -16,7 +16,7 @@ def _make_page(db, seq, owner_id=ADMIN_A, status="transcribed"):
     scan = Scan(notebook_id=notebook.id, filename=f"s{seq}.jpg", source_ref=f"/x/s{seq}.jpg", file_hash=f"h{seq}")
     db.add(scan)
     db.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status=status)
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status=status, deferred=deferred)
     db.add(page)
     db.flush()
     return page
@@ -46,6 +46,20 @@ def test_processes_pages_without_an_existing_ocr_run(db_session, monkeypatch):
     worker.run_vision_ocr_pending(db_session)
 
     assert calls == [page.id]
+
+
+def test_skips_a_deferred_page(db_session, monkeypatch):
+    # A deferred page (a cover/doodle a human marked "don't transcribe")
+    # is never going anywhere near the review queue, so there's no point
+    # spending a Vision OCR call on it either.
+    _mock_vision_enabled(monkeypatch, enabled_for={ADMIN_A})
+    calls = []
+    monkeypatch.setattr("app.services.vision_ocr.run_vision_ocr", lambda db, page, owner_id: calls.append(page.id))
+
+    _make_page(db_session, 0, deferred=True)
+    worker.run_vision_ocr_pending(db_session)
+
+    assert calls == []
 
 
 def test_skips_pages_that_already_have_an_ocr_run(db_session, monkeypatch):

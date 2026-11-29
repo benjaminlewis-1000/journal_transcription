@@ -47,6 +47,11 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
 
     contiguous: list[Page] = []
     for page in pages:
+        if page.deferred:
+            # Never transcribed, never will be -- skip over it rather
+            # than treating it as "not ready yet," which would otherwise
+            # permanently block every later page in the notebook.
+            continue
         if page.status not in READY_FOR_STITCH:
             break  # stop at the first unfinished page; resume once it's done
         contiguous.append(page)

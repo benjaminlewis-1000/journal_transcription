@@ -11,7 +11,7 @@ from app.auth import CurrentUser, require_project_role
 from app.config import get_settings
 from app.db import get_db
 from app.models import Notebook, OcrRun, OcrWord, Page, PageText, Project, Scan
-from app.schemas import LayoutFix, RotationFix, SplitFix
+from app.schemas import ApproveSplitBody, LayoutFix, RotationFix, SplitFix
 from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_split, split_image
 
 router = APIRouter(prefix="/projects/{project_id}/scans", tags=["scans"])
@@ -79,6 +79,12 @@ def split_queue(
             "score": s.split_score,
             "width": s.width,
             "rotation": s.rotation,
+            # A single scan's Page already exists from the moment it was
+            # scored (_create_single_page), unlike a spread's -- so it can
+            # be deferred (marked "cover/doodle, don't transcribe") right
+            # from this queue, before or instead of approving it.
+            "page_id": s.pages[0].id if s.pages else None,
+            "deferred": s.pages[0].deferred if s.pages else False,
         }
         for s in singles
     ]
@@ -167,13 +173,28 @@ def get_scan_image(project_id: str, scan_id: str, current: CurrentUser = Depends
 
 
 @router.post("/{scan_id}/approve-split")
-def approve_split(project_id: str, scan_id: str, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+def approve_split(
+    project_id: str,
+    scan_id: str,
+    body: ApproveSplitBody | None = None,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    db: Session = Depends(get_db),
+):
     scan = db.get(Scan, scan_id)
     if scan is None:
         raise HTTPException(status_code=404)
     if scan.split_x is None:
         raise HTTPException(status_code=400, detail="scan has no proposed split yet")
     pages = _split_and_create_pages(db, scan, scan.split_x)
+    # A spread's two Pages don't exist until this moment, unlike a
+    # single's -- so "defer this half" (a cover/doodle half-page) has to
+    # be expressed here rather than as a separate toggle beforehand.
+    if body and body.defer_left:
+        pages[0].deferred = True
+        pages[0].include_image = True
+    if body and body.defer_right:
+        pages[1].deferred = True
+        pages[1].include_image = True
     scan.split_status = "reviewed"
     scan.human_reviewed = True
     scan.notebook.project.last_split_activity_at = datetime.utcnow()

@@ -2,9 +2,15 @@ import zipfile
 from datetime import date
 
 import pytest
+from PIL import Image
 
 from app.models import DateMarker, Notebook, Page, PageText, Project, Run, Scan
 from app.services import export as export_service
+
+
+def _write_test_image(path, color=(200, 150, 100)):
+    Image.new("RGB", (40, 60), color).save(path, "JPEG")
+    return str(path)
 
 
 def _build_notebook_with_two_entries(db):
@@ -69,6 +75,85 @@ def test_export_epub_full_edition_includes_page_markers(db_session, tmp_path):
             z.read(n).decode("utf-8") for n in z.namelist() if n.endswith(".xhtml")
         )
         assert "[page" in combined
+
+
+def test_export_epub_full_edition_gives_a_deferred_page_its_own_chapter(db_session, tmp_path):
+    """A deferred page (a cover, a doodle -- see Page.deferred) is never
+    transcribed, so it never joins any Entry -- export has to walk pages
+    directly to find it. Placed at seq 0, before either dated entry's
+    lowest-seq page (seq 1), it should become the very first chapter --
+    this is the "notebook cover" case: no date of its own, so date-sorting
+    alone could never place it correctly.
+    """
+    notebook = _build_notebook_with_two_entries(db_session)
+    # _build_notebook_with_two_entries used seq 0/1 for its two pages --
+    # a negative seq keeps the cover before both without having to
+    # renumber (and collide with) the existing ones.
+    cover_scan = Scan(notebook_id=notebook.id, filename="cover.jpg", source_ref="/x/cover.jpg", file_hash="hcover")
+    db_session.add(cover_scan)
+    db_session.flush()
+    cover = Page(
+        scan_id=cover_scan.id,
+        notebook_id=notebook.id,
+        seq=-1,
+        image_path=_write_test_image(tmp_path / "cover.jpg"),
+        status="ready",
+        deferred=True,
+        include_image=True,
+    )
+    db_session.add(cover)
+    db_session.commit()
+
+    out_path = export_service.export_epub(db_session, notebook, tmp_path / "nb03_cover.epub", edition="full")
+
+    with zipfile.ZipFile(out_path) as z:
+        names = z.namelist()
+        # Chapter files are written in spine order, not alphabetically --
+        # the cover's own image-only chapter comes first (anchor seq 0),
+        # before either dated entry (anchor seq >= 1).
+        xhtml_names = [n for n in names if n.endswith(".xhtml") and "nav" not in n]
+        assert any("image" in n for n in xhtml_names)
+        first_chapter = xhtml_names[0]
+        assert "image" in first_chapter
+        assert any(n.endswith(".jpg") for n in names)
+
+
+def test_export_epub_full_edition_insets_an_image_on_a_transcribed_page_that_opted_in(db_session, tmp_path):
+    """Independent of `deferred`: a normally-transcribed page can still
+    ask to have its own raw image shown too (Page.include_image), e.g. a
+    page that's mostly text but has a sketch worth keeping -- it stays
+    part of its entry's chapter (inset), not split into its own chapter.
+    """
+    notebook = _build_notebook_with_two_entries(db_session)
+    page = db_session.query(Page).filter_by(notebook_id=notebook.id, seq=0).one()
+    page.image_path = _write_test_image(tmp_path / "inset.jpg")
+    page.include_image = True
+    db_session.commit()
+
+    out_path = export_service.export_epub(db_session, notebook, tmp_path / "nb03_inset.epub", edition="full")
+
+    with zipfile.ZipFile(out_path) as z:
+        names = z.namelist()
+        assert any(n.endswith(".jpg") for n in names)
+        combined = "".join(z.read(n).decode("utf-8") for n in names if n.endswith(".xhtml"))
+        assert "<img" in combined
+        assert "First day of the week." in combined  # still transcribed normally
+
+
+def test_export_epub_text_edition_never_embeds_images(db_session, tmp_path):
+    """"text" edition stays "small, shareable" -- no scans at all, even
+    for a deferred/include_image page.
+    """
+    notebook = _build_notebook_with_two_entries(db_session)
+    page = db_session.query(Page).filter_by(notebook_id=notebook.id, seq=0).one()
+    page.image_path = _write_test_image(tmp_path / "inset.jpg")
+    page.include_image = True
+    db_session.commit()
+
+    out_path = export_service.export_epub(db_session, notebook, tmp_path / "nb03_text.epub", edition="text")
+
+    with zipfile.ZipFile(out_path) as z:
+        assert not any(n.endswith(".jpg") for n in z.namelist())
 
 
 def test_export_html_and_pdf_are_explicit_phase2_stubs(db_session, tmp_path):

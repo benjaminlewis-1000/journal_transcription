@@ -333,6 +333,39 @@ def test_delete_date_marker(client, db_session, tmp_path):
     assert listed == []
 
 
+def test_defer_page_also_sets_include_image_and_is_reversible(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    resp = client.post(f"/projects/{project.id}/pages/{page.id}/defer", json={}, headers=auth_headers(AUTH_SUBJECT))
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "deferred": True, "include_image": True}
+    db_session.refresh(page)
+    assert page.deferred is True
+    assert page.include_image is True
+
+    # Un-deferring leaves include_image alone -- someone may still want
+    # the image kept even once the page is transcribed normally.
+    resp = client.post(f"/projects/{project.id}/pages/{page.id}/defer", json={"deferred": False}, headers=auth_headers(AUTH_SUBJECT))
+    assert resp.json() == {"ok": True, "deferred": False, "include_image": True}
+
+
+def test_include_image_can_be_set_independently_of_defer(client, db_session, tmp_path):
+    # A normally-transcribed page can still opt into having its image
+    # shown too (an "inset image"), without being deferred at all.
+    raw_json = {"lines": [{"n": 1, "text": "Hello world"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    resp = client.post(f"/projects/{project.id}/pages/{page.id}/include-image", json={}, headers=auth_headers(AUTH_SUBJECT))
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": True, "include_image": True}
+    db_session.refresh(page)
+    assert page.include_image is True
+    assert page.deferred is False
+
+
 def test_get_page_surfaces_date_candidates_and_markers(client, db_session, tmp_path):
     raw_json = {"lines": [{"n": 1, "text": "October 27, 2008"}, {"n": 2, "text": "Dear diary"}]}
     project, page = _make_page_with_run(db_session, tmp_path, raw_json)
