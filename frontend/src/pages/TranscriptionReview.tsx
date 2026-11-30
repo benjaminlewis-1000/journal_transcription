@@ -889,6 +889,20 @@ export default function TranscriptionReview() {
     setLines((prev) => prev.map((l) => (l.n === n ? { ...l, text } : l)));
   };
 
+  // A structural toggle, not a text edit -- saves immediately rather
+  // than waiting for the input to blur, same as insertLineBefore/
+  // removeLine. The model sometimes guesses a paragraph break wrong in
+  // either direction (inserts one that shouldn't be there, or misses
+  // one that should), and there was previously no way to correct
+  // either case -- new_paragraph was only ever shown read-only (the
+  // indent cue), never editable.
+  const toggleNewParagraph = (n: number) => {
+    if (!projectId || !current) return;
+    const next = lines.map((l) => (l.n === n ? { ...l, new_paragraph: !l.new_paragraph } : l));
+    setLines(next);
+    autosaveLines(projectId, current.page_id, next);
+  };
+
   const resolveFlagGroup = (group: ReviewFlag[], replacement: string | null, lang?: string) => {
     if (!projectId || !current) return;
     const candidates = Array.from(new Set(group.flatMap((f) => [f.text, ...f.alts])));
@@ -1206,6 +1220,20 @@ export default function TranscriptionReview() {
                     onClick={() => insertLineBefore(line.n)}
                   >
                     +↑
+                  </Button>
+                  <Button
+                    size="compact-xs"
+                    variant={line.new_paragraph ? "light" : "subtle"}
+                    color={line.new_paragraph ? "blue" : "gray"}
+                    title={
+                      line.new_paragraph
+                        ? "Starts a new paragraph here -- click to merge with the previous line's paragraph"
+                        : "Continues the previous line's paragraph -- click to start a new paragraph here"
+                    }
+                    style={{ opacity: line.new_paragraph ? 0.7 : 0.35, minWidth: 18, padding: 0, fontSize: 11 }}
+                    onClick={() => toggleNewParagraph(line.n)}
+                  >
+                    ¶
                   </Button>
                   {line.inserted && (
                     <Button

@@ -479,6 +479,51 @@ describe("TranscriptionReview", () => {
     );
   });
 
+  it("toggles a paragraph break on and off, saving immediately", async () => {
+    // The model sometimes guesses a paragraph break wrong in either
+    // direction -- previously new_paragraph was only ever shown
+    // read-only (the indent cue), with no way to correct it.
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await screen.findByText("second line");
+
+    // Line 2 starts as new_paragraph: false -- add a break.
+    await user.click(screen.getByTitle(/continues the previous line's paragraph/i));
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenLastCalledWith(
+        "p1",
+        "pg1",
+        [
+          { n: 1, text: "Hello wrld", new_paragraph: true },
+          { n: 2, text: "second line", new_paragraph: true },
+        ],
+        false
+      )
+    );
+
+    // Line 1 starts as new_paragraph: true -- remove it (merge with
+    // whatever precedes it on the page). Line 2 is now also true (just
+    // toggled above), so both share this title -- line 1 is first in
+    // DOM order.
+    await user.click(screen.getAllByTitle(/starts a new paragraph here/i)[0]);
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenLastCalledWith(
+        "p1",
+        "pg1",
+        [
+          { n: 1, text: "Hello wrld", new_paragraph: false },
+          { n: 2, text: "second line", new_paragraph: true },
+        ],
+        false
+      )
+    );
+  });
+
   it("marks an existing flag as non-English without changing its text", async () => {
     // Reproduces a real page (028a6b16): "mole" was flagged as both
     // uncertain and awkward -- it's actually a correctly-spelled
