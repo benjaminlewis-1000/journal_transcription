@@ -95,3 +95,31 @@ def test_list_entries_includes_page_breaks(client, db_session):
     resp = client.get(f"/projects/{project.id}/notebooks/{notebook.id}/entries", headers=auth_headers(AUTH_SUBJECT))
     entry = resp.json()[0]
     assert entry["page_breaks"] == [{"offset": 7, "page_seq": 1}]
+
+
+def test_list_entries_includes_per_page_segments_for_editing(client, db_session):
+    # Each of an entry's own pages gets its own resolved text segment --
+    # lets the reading screen edit one page's contribution in isolation
+    # instead of the entry's combined, derived `text`.
+    project = Project(name="p", source_type="local", source_path_or_folder_id="/x")
+    db_session.add(project)
+    db_session.flush()
+    notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")
+    db_session.add(notebook)
+    db_session.flush()
+    _add_member(db_session, AUTH_SUBJECT, project.id, "viewer")
+
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "First."}, {"n": 2, "text": "page."}]}, "First. page.")
+    _add_marker(db_session, p0, 1, "2010-03-25")
+    _add_page(db_session, notebook, 1, {"lines": [{"n": 1, "text": "Second page."}]}, "Second page.")
+    stitch_notebook(db_session, notebook)
+
+    resp = client.get(f"/projects/{project.id}/notebooks/{notebook.id}/entries", headers=auth_headers(AUTH_SUBJECT))
+    entry = resp.json()[0]
+    assert len(entry["segments"]) == 2
+    assert entry["segments"][0]["page_seq"] == 0
+    assert entry["segments"][0]["text"] == "First. page."
+    assert entry["segments"][1]["page_seq"] == 1
+    assert entry["segments"][1]["text"] == "Second page."
+    assert entry["segments"][1]["start_line"] is None
+    assert entry["segments"][1]["end_line"] is None

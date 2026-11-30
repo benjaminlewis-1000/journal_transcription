@@ -1,9 +1,9 @@
-import { Box, Button, Divider, Group, ScrollArea, Stack, Switch, Text, Title } from "@mantine/core";
+import { Box, Button, Divider, Group, ScrollArea, Stack, Switch, Text, Textarea, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { IconRefresh } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, Entry } from "../api/client";
+import { api, Entry, EntrySegment } from "../api/client";
 
 function entryAnchorId(entryId: string): string {
   return `entry-${entryId}`;
@@ -42,11 +42,61 @@ function renderEntryText(entry: Entry, showBreaks: boolean): React.ReactNode {
   return parts;
 }
 
+// Per-page-segment editing (not one free-text box for the whole entry):
+// an entry's combined `text` is rebuilt from scratch on every re-stitch,
+// so editing it directly would be meaningless and, worse, ambiguous
+// about which underlying page a change belongs to once an entry spans
+// more than one. Each segment maps 1:1 to one page's own contribution
+// (see Entry.segments / PUT .../line-range), so saving one only ever
+// touches that page.
+function EditableSegment({
+  projectId,
+  segment,
+  onSaved,
+}: {
+  projectId: string;
+  segment: EntrySegment;
+  onSaved: () => void;
+}) {
+  const [draft, setDraft] = useState(segment.text);
+  const [saving, setSaving] = useState(false);
+  const dirty = draft !== segment.text;
+
+  const save = () => {
+    setSaving(true);
+    api
+      .updateLineRange(projectId, segment.page_id, segment.start_line, segment.end_line, draft)
+      .then(() => {
+        notifications.show({ message: `Page ${segment.page_seq} updated`, color: "green" });
+        onSaved();
+      })
+      .finally(() => setSaving(false));
+  };
+
+  return (
+    <Stack gap={4}>
+      <Text size="xs" c="dimmed">
+        Page {segment.page_seq}
+      </Text>
+      <Textarea value={draft} onChange={(e) => setDraft(e.currentTarget.value)} autosize minRows={2} />
+      <Group gap="xs">
+        <Button size="compact-xs" onClick={save} loading={saving} disabled={!dirty}>
+          Save
+        </Button>
+        <Button size="compact-xs" variant="default" onClick={() => setDraft(segment.text)} disabled={!dirty}>
+          Revert
+        </Button>
+      </Group>
+    </Stack>
+  );
+}
+
 export default function EntryReader() {
   const { projectId, notebookId } = useParams();
   const [entries, setEntries] = useState<Entry[]>([]);
   const [showBreaks, setShowBreaks] = useState(false);
   const [stitching, setStitching] = useState(false);
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
 
   const reload = () => {
     if (!projectId || !notebookId) return;
@@ -84,18 +134,34 @@ export default function EntryReader() {
           />
         </Group>
         <Stack gap="xl">
-          {entries.map((entry) => (
-            <Stack key={entry.id} gap={4} id={entryAnchorId(entry.id)}>
-              <Title order={4}>
-                {entry.date ?? "(undated)"}{" "}
-                <Text span size="sm" c="dimmed">
-                  {entry.date_source}
-                </Text>
-              </Title>
-              <Text style={{ whiteSpace: "pre-wrap" }}>{renderEntryText(entry, showBreaks)}</Text>
-              <Divider mt="md" />
-            </Stack>
-          ))}
+          {entries.map((entry) => {
+            const isEditing = editingEntryId === entry.id;
+            return (
+              <Stack key={entry.id} gap={4} id={entryAnchorId(entry.id)}>
+                <Group justify="space-between" align="center">
+                  <Title order={4}>
+                    {entry.date ?? "(undated)"}{" "}
+                    <Text span size="sm" c="dimmed">
+                      {entry.date_source}
+                    </Text>
+                  </Title>
+                  <Button size="compact-xs" variant="subtle" onClick={() => setEditingEntryId(isEditing ? null : entry.id)}>
+                    {isEditing ? "Done" : "Edit"}
+                  </Button>
+                </Group>
+                {isEditing ? (
+                  <Stack gap="md">
+                    {entry.segments.map((segment) => (
+                      <EditableSegment key={segment.page_id} projectId={projectId} segment={segment} onSaved={reload} />
+                    ))}
+                  </Stack>
+                ) : (
+                  <Text style={{ whiteSpace: "pre-wrap" }}>{renderEntryText(entry, showBreaks)}</Text>
+                )}
+                <Divider mt="md" />
+              </Stack>
+            );
+          })}
         </Stack>
       </Stack>
 

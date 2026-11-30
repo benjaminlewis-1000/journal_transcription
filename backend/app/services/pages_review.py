@@ -189,6 +189,17 @@ def assemble_paragraph_text(lines: list[dict]) -> str:
     return "\n\n".join(" ".join(p) for p in paragraphs)
 
 
+def segment_lines(lines: list[dict], start_line: float | None, end_line: float | None) -> list[dict]:
+    """The half-open-interval slice `[start_line, end_line)` over a
+    page's lines, by `n` -- the exact same condition stitch_notebook
+    uses to build an EntryPage's own contribution, factored out so a
+    reader can reproduce precisely which lines an entry's segment on
+    that page covers (e.g. to show/edit just that segment, not the
+    whole page). `None` on either end means unbounded on that side.
+    """
+    return [l for l in lines if (start_line is None or l["n"] >= start_line) and (end_line is None or l["n"] < end_line)]
+
+
 def _accepted_run(page: Page) -> Run | None:
     return next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
 

@@ -27,7 +27,7 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 from app.models import Entry, EntryPage, Notebook, Page, PageText
-from app.services.pages_review import assemble_paragraph_text, effective_lines
+from app.services.pages_review import assemble_paragraph_text, effective_lines, segment_lines
 
 
 @dataclass
@@ -164,7 +164,7 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
         bounds = [None] + [m.line_n for m in markers] + [None]
         for i in range(len(markers) + 1):
             start, end = bounds[i], bounds[i + 1]
-            seg_lines = [l for l in lines if (start is None or l["n"] >= start) and (end is None or l["n"] < end)]
+            seg_lines = segment_lines(lines, start, end)
             text = assemble_paragraph_text(seg_lines)
             is_last = i == len(markers)
 

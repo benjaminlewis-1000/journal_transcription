@@ -11,10 +11,12 @@ from app.schemas import (
     DeferPage,
     FlagResolve,
     NonEnglishFlagCreate,
+    PageLineRangeUpdate,
     PageLinesUpdate,
     SetIncludeImage,
 )
-from app.services.pages_review import assemble_paragraph_text, build_review_detail, ensure_review_cache
+from app.services.pages_review import assemble_paragraph_text, build_review_detail, effective_lines, ensure_review_cache
+from app.services.stitch import stitch_notebook
 
 router = APIRouter(prefix="/projects/{project_id}/pages", tags=["pages"])
 
@@ -263,6 +265,65 @@ def update_text(project_id: str, page_id: str, body: PageLinesUpdate, current: C
     if body.mark_reviewed:
         page.status = "reviewed"
     db.commit()
+    return {"ok": True}
+
+
+@router.put("/{page_id}/line-range")
+def update_line_range(
+    project_id: str,
+    page_id: str,
+    body: PageLineRangeUpdate,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    db: Session = Depends(get_db),
+):
+    """Replaces just one entry-segment's worth of a page's lines (see
+    EntryOut.segments) -- for fixing a mistake from the reading screen,
+    where an entry's own combined, derived text can span several pages
+    and editing it directly would be meaningless (it's rebuilt from
+    scratch on every re-stitch). `start_line`/`end_line` must be exactly
+    the segment's own bounds (an EntryPage's own start_line/end_line) --
+    anything outside that range on the page is left untouched.
+
+    The replacement text is split into paragraphs on blank lines, same
+    convention assemble_paragraph_text already reads back out -- each
+    becomes one new line, fit at a fresh fractional `n` strictly inside
+    (start_line, end_line) (same "insert a line between two real ones"
+    convention used elsewhere, see PageLinesUpdate), so this can't ever
+    land outside the segment it's meant to replace, and can't collide
+    with any line n outside it either. This necessarily discards the
+    original sub-segment line-by-line granularity (not recoverable once
+    paragraph-flowed -- see assemble_paragraph_text), but nothing in
+    page_text.text itself depended on it beyond what's already
+    reconstructed by paragraph breaks.
+    """
+    page = _get_page_in_project(db, project_id, page_id)
+    if page.text is None:
+        raise HTTPException(status_code=400, detail="page has no transcription run yet")
+
+    lines = effective_lines(page)
+    before = [l for l in lines if body.start_line is not None and l["n"] < body.start_line]
+    after = [l for l in lines if body.end_line is not None and l["n"] >= body.end_line]
+
+    paragraphs = [p.strip() for p in body.text.split("\n\n") if p.strip()]
+    lower = body.start_line if body.start_line is not None else (before[-1]["n"] if before else 0.0)
+    upper = body.end_line if body.end_line is not None else (after[0]["n"] if after else lower + len(paragraphs) + 1)
+    step = (upper - lower) / (len(paragraphs) + 1)
+    replacement = [{"n": lower + step * (i + 1), "text": p, "new_paragraph": True} for i, p in enumerate(paragraphs)]
+
+    new_lines = sorted(before + replacement + after, key=lambda l: l["n"])
+    page.text.text = assemble_paragraph_text(new_lines)
+    page.text.lines_json = new_lines
+    page.text.edited_by_human = True
+    page.text.edited_by_user_id = current.user.id
+    if body.mark_reviewed:
+        page.status = "reviewed"
+    db.commit()
+
+    # The entry this came from is a derived, rebuilt-from-scratch view
+    # (see stitch.py) -- re-stitch now so the reading screen's next
+    # reload already reflects the edit, rather than showing stale text
+    # until someone happens to hit "Re-stitch" themselves.
+    stitch_notebook(db, page.notebook)
     return {"ok": True}
 
 

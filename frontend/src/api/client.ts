@@ -116,6 +116,14 @@ export interface PageBreak {
   page_seq: number | null;
 }
 
+export interface EntrySegment {
+  page_id: string;
+  page_seq: number;
+  start_line: number | null;
+  end_line: number | null;
+  text: string;
+}
+
 export interface Entry {
   id: string;
   date: string | null; // ISO yyyy-mm-dd
@@ -125,6 +133,10 @@ export interface Entry {
   // contribution ends and the next begins, for an optional visual
   // marker in the reader. Never affects any exported output.
   page_breaks: PageBreak[] | null;
+  // One per page this entry draws from, each with that page's own
+  // resolved text -- edit one in isolation via updateLineRange instead
+  // of editing the entry's combined, derived `text` directly.
+  segments: EntrySegment[];
 }
 
 export interface FailedPageItem {
@@ -253,6 +265,16 @@ export const api = {
     lines: { n: number; text: string; new_paragraph: boolean }[],
     markReviewed: boolean = true
   ) => request(`/projects/${projectId}/pages/${pageId}/text`, { method: "PUT", body: JSON.stringify({ lines, mark_reviewed: markReviewed }) }),
+  // Edit-in-place from the reading screen -- replaces just one entry
+  // segment's worth of a page's lines (start_line/end_line must be
+  // exactly that segment's own bounds, see Entry.segments) rather than
+  // the whole page, and re-stitches server-side so the entry reflects
+  // it immediately.
+  updateLineRange: (projectId: string, pageId: string, startLine: number | null, endLine: number | null, text: string) =>
+    request<{ ok: boolean }>(`/projects/${projectId}/pages/${pageId}/line-range`, {
+      method: "PUT",
+      body: JSON.stringify({ start_line: startLine, end_line: endLine, text }),
+    }),
   // Creating a marker on a line_n that already has one replaces it --
   // same endpoint serves both "confirm this candidate" and "edit this
   // marker".

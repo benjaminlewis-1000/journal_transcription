@@ -10,6 +10,7 @@ from app.db import get_db
 from app.models import Entry, Notebook, Page
 from app.schemas import EntryOut
 from app.services import export as export_service
+from app.services.pages_review import assemble_paragraph_text, effective_lines, segment_lines
 from app.services.stitch import stitch_notebook
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["entries"])
@@ -46,7 +47,36 @@ def list_entries(project_id: str, notebook_id: str, current: CurrentUser = Depen
         seqs = [pages_by_id[ep.page_id].seq for ep in entry.entry_pages if ep.page_id in pages_by_id]
         return min(seqs) if seqs else float("inf")
 
-    return sorted(entries, key=anchor_seq)
+    entries.sort(key=anchor_seq)
+
+    out = []
+    for entry in entries:
+        segments = []
+        for ep in sorted(entry.entry_pages, key=lambda ep: ep.order):
+            page = pages_by_id.get(ep.page_id)
+            if page is None:
+                continue
+            seg_lines = segment_lines(effective_lines(page), ep.start_line, ep.end_line)
+            segments.append(
+                {
+                    "page_id": page.id,
+                    "page_seq": page.seq,
+                    "start_line": ep.start_line,
+                    "end_line": ep.end_line,
+                    "text": assemble_paragraph_text(seg_lines),
+                }
+            )
+        out.append(
+            {
+                "id": entry.id,
+                "date": entry.date,
+                "date_source": entry.date_source,
+                "text": entry.text,
+                "page_breaks": entry.page_breaks,
+                "segments": segments,
+            }
+        )
+    return out
 
 
 

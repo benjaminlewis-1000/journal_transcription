@@ -102,6 +102,80 @@ def test_update_text_with_mark_reviewed_false_persists_without_leaving_the_queue
     assert page.status == "transcribed"  # unchanged -- still in the review queue
 
 
+def test_line_range_update_replaces_only_the_bounded_segment(client, db_session, tmp_path):
+    # Edit-in-place from the reading screen -- bounds mirror an
+    # EntryPage's own start_line/end_line, so only that segment's lines
+    # are touched; everything outside [start_line, end_line) survives
+    # untouched.
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "Before.", "new_paragraph": True},
+            {"n": 2, "text": "Old middle line one.", "new_paragraph": True},
+            {"n": 3, "text": "Old middle line two.", "new_paragraph": False},
+            {"n": 4, "text": "After.", "new_paragraph": True},
+        ]
+    }
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    resp = client.put(
+        f"/projects/{project.id}/pages/{page.id}/line-range",
+        json={"start_line": 2, "end_line": 4, "text": "Corrected middle."},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+
+    assert resp.status_code == 200
+    db_session.refresh(page)
+    assert page.text.text == "Before.\n\nCorrected middle.\n\nAfter."
+    assert page.text.edited_by_human is True
+    assert page.status == "reviewed"
+    ns = sorted(l["n"] for l in page.text.lines_json)
+    assert ns[0] == 1 and ns[-1] == 4
+    assert 2 < ns[1] < 4  # the replacement line lands strictly inside the bound
+
+
+def test_line_range_update_handles_an_open_ended_segment(client, db_session, tmp_path):
+    # start_line=None/end_line=None means "runs to the edge of the
+    # page" -- the common case for a segment that continues from (or
+    # into) a neighboring page.
+    raw_json = {"lines": [{"n": 1, "text": "Only line.", "new_paragraph": True}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    resp = client.put(
+        f"/projects/{project.id}/pages/{page.id}/line-range",
+        json={"start_line": None, "end_line": None, "text": "Fixed the whole page."},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+
+    assert resp.status_code == 200
+    db_session.refresh(page)
+    assert page.text.text == "Fixed the whole page."
+
+
+def test_line_range_update_re_stitches_so_the_entry_reflects_it_immediately(client, db_session, tmp_path):
+    from app.models import DateMarker, Entry
+
+    raw_json = {"lines": [{"n": 1, "text": "Original text."}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    db_session.add(DateMarker(page_id=page.id, line_n=1, date=__import__("datetime").date(2010, 3, 25)))
+    page.status = "reviewed"
+    db_session.commit()
+    from app.services.stitch import stitch_notebook
+
+    stitch_notebook(db_session, page.notebook)
+    assert db_session.query(Entry).one().text == "Original text."
+
+    client.put(
+        f"/projects/{project.id}/pages/{page.id}/line-range",
+        json={"start_line": None, "end_line": None, "text": "Corrected text."},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+
+    assert db_session.query(Entry).one().text == "Corrected text."
+
+
 def test_get_page_after_update_text_shows_the_edit_not_the_original_transcription(client, db_session, tmp_path):
     # Confirmed as a real bug: saving used to only update page_text.text
     # (the paragraph-flowed version consumed by export/stitching) -- the

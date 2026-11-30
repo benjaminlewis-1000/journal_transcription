@@ -152,6 +152,18 @@ class FlagResolve(BaseModel):
     lang: str | None = None
 
 
+class EntrySegmentOut(BaseModel):
+    # One of an entry's own EntryPage rows, with that page's own slice
+    # of text already resolved -- lets the reading screen edit a page's
+    # own contribution to an entry in isolation (see PageLineRangeUpdate)
+    # rather than editing the entry's combined, derived `text` directly.
+    page_id: str
+    page_seq: int
+    start_line: float | None
+    end_line: float | None
+    text: str
+
+
 class EntryOut(BaseModel):
     id: str
     date: date | None
@@ -162,9 +174,21 @@ class EntryOut(BaseModel):
     # page-boundary within this entry's text, for a toggleable marker in
     # the reading screen, not meant to affect any exported output.
     page_breaks: list[dict] | None
+    segments: list[EntrySegmentOut]
 
     class Config:
         from_attributes = True
+
+
+class PageLineRangeUpdate(BaseModel):
+    # Mirrors an EntryPage's own start_line/end_line exactly -- the
+    # half-open interval `[start_line, end_line)` (see
+    # pages_review.segment_lines) identifying which of the page's lines
+    # this edit replaces. None means unbounded on that side.
+    start_line: float | None
+    end_line: float | None
+    text: str
+    mark_reviewed: bool = True
 
 
 class PersonIn(BaseModel):
