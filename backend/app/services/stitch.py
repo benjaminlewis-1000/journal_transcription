@@ -47,6 +47,13 @@ class _OpenEntry:
     # page with no EntryPage at all and no page-break marker even
     # though it was genuinely consecutive with its neighbor.)
     segments: list[tuple[str, float | None, float | None, str, bool]] = field(default_factory=list)
+    # True if this entry opened right after a gap (an unreviewed/
+    # deferred/stuck page sat between it and whatever came before) --
+    # forward-fill (below) must not inherit a date across that gap, same
+    # reasoning as not merging their *text* together: there's no way to
+    # know this entry's date is really the same as the last confirmed
+    # one once something unverified sits in between.
+    follows_gap: bool = False
 
 
 READY_FOR_STITCH = {"reviewed"}
@@ -107,6 +114,9 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
         db.flush()
         for order, (page_id, start_line, end_line, _text, _joined) in enumerate(entry.segments):
             db.add(EntryPage(entry_id=row.id, page_id=page_id, order=order, start_line=start_line, end_line=end_line))
+        # Transient, not a mapped column -- read back by the forward-
+        # fill pass below, never persisted.
+        row._follows_gap = entry.follows_gap
         return row
 
     def open_new(iso: str | None) -> _OpenEntry:
@@ -128,18 +138,20 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
         entry.segments.append((page_id, start, end, text, joined))
 
     prev_seq: int | None = None
+    gap_pending = False
     for page in stitchable:
-        if prev_seq is not None and page.seq != prev_seq + 1 and open_entry is not None:
+        if prev_seq is not None and page.seq != prev_seq + 1:
             # At least one page between the last one actually stitched
             # and this one was skipped (not reviewed, deferred, or stuck
             # -- see `stitchable` above) -- there's no way to know this
-            # page's text genuinely continues the previous one's, so
-            # don't silently merge them into one entry across whatever's
-            # missing. Forces a real entry boundary here instead, even
-            # though both sides might still end up sharing the same
-            # forward-filled inferred date.
-            entries.append(flush(open_entry))
-            open_entry = None
+            # page's text (or date) genuinely continues the previous
+            # one's, so don't silently merge them into one entry across
+            # whatever's missing, and don't forward-fill a date across
+            # it either (see `gap_pending`/`follows_gap` below).
+            if open_entry is not None:
+                entries.append(flush(open_entry))
+                open_entry = None
+            gap_pending = True
         prev_seq = page.seq
 
         page_text: PageText | None = page.text
@@ -152,6 +164,8 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
         if not markers:
             if open_entry is None:
                 open_entry = open_new(None)
+                open_entry.follows_gap = gap_pending
+                gap_pending = False
             merge_or_append(open_entry, page.id, None, None, page_text.text, bool(page_json.get("starts_mid_sentence")))
             continue
 
@@ -173,12 +187,15 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
                     continue  # nothing to attach to a prior entry, and no entry open yet to start -- the first marker below starts the real first entry
                 if open_entry is None:
                     open_entry = open_new(None)
+                    open_entry.follows_gap = gap_pending
+                    gap_pending = False
                 if text:
                     merge_or_append(open_entry, page.id, start, end, text, bool(page_json.get("starts_mid_sentence")))
             else:
                 marker = markers[i - 1]
                 open_entry = open_new(marker.date.isoformat())
                 open_entry.date_source = "manual"
+                gap_pending = False  # has a real date of its own -- nothing left to withhold
                 open_entry.segments.append((page.id, start, end, text, False))
 
             if not is_last:
@@ -193,8 +210,18 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
     # dates.py's reflow_inferred_dates used to do from the outside --
     # done here instead since entries are rebuilt from scratch on every
     # stitch anyway, in the same page order they're flushed in.
+    #
+    # Stops cold at a gap (see `follows_gap`): confirmed on a real page
+    # -- an entry that opened right after an unreviewed page got
+    # forward-filled the previous entry's date anyway, even though its
+    # own content (fireworks, "including 4th of July") made it obvious
+    # that guess was wrong. Once a gap breaks the chain, nothing further
+    # inherits a date until the next real marker -- there's no good date
+    # for those entries, so they stay undated rather than guessing.
     running_date: date | None = None
     for entry in entries:
+        if getattr(entry, "_follows_gap", False):
+            running_date = None
         if entry.date_source == "manual":
             running_date = entry.date
         elif entry.date_source == "inferred" and running_date is not None:

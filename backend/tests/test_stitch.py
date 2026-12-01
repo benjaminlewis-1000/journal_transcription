@@ -226,6 +226,61 @@ def test_stitch_does_not_split_consecutive_pages_with_no_gap(db_session):
     assert [e.text for e in entries] == ["First page.\nSecond page."]
 
 
+def test_stitch_does_not_forward_fill_a_date_across_a_gap(db_session):
+    # Reproduces a real page (Journal 1): a marker gives page 0 a real
+    # date, page 1 is skipped (not yet reviewed), and page 2 (no marker
+    # of its own) is about something else entirely ("fireworks...
+    # including 4th of July") that has nothing to do with the date on
+    # page 0. Forward-filling page 0's date onto it anyway was wrong --
+    # there's no way to know it's really the same day once something
+    # unverified sits in between, so it should stay undated instead.
+    notebook = _setup_notebook(db_session)
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Dated page."}]}, "Dated page.")
+    _add_marker(db_session, p0, 1, "2009-06-26")
+    _add_page(db_session, notebook, 1, {}, "", status="ready")  # not reviewed yet
+    _add_page(db_session, notebook, 2, {"lines": [{"n": 1, "text": "Fireworks, unrelated."}]}, "Fireworks, unrelated.")
+
+    entries = stitch_notebook(db_session, notebook)
+    assert len(entries) == 2
+    assert entries[0].date.isoformat() == "2009-06-26"
+    assert entries[1].date is None
+    assert entries[1].date_source == "inferred"
+    assert entries[1].text == "Fireworks, unrelated."
+
+
+def test_stitch_resumes_forward_fill_once_a_real_marker_appears_again(db_session):
+    # A gap breaks the chain, but a later page's own marker still dates
+    # everything from that point on normally -- the gap only means "no
+    # good date for entries caught in between", not "never again".
+    notebook = _setup_notebook(db_session)
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "First dated page."}]}, "First dated page.")
+    _add_marker(db_session, p0, 1, "2009-06-26")
+    _add_page(db_session, notebook, 1, {}, "", status="ready")  # not reviewed yet
+    p2 = _add_page(db_session, notebook, 2, {"lines": [{"n": 1, "text": "New marker."}]}, "New marker.")
+    _add_marker(db_session, p2, 1, "2009-07-02")
+    _add_page(db_session, notebook, 3, {"lines": [{"n": 1, "text": "Continues normally."}]}, "Continues normally.")
+
+    entries = stitch_notebook(db_session, notebook)
+    # Page 3 has no marker of its own, so it just extends page 2's
+    # still-open entry (same as any no-gap continuation) rather than
+    # becoming a separate entry.
+    assert [e.date for e in entries] == [date(2009, 6, 26), date(2009, 7, 2)]
+    assert entries[1].text == "New marker.\nContinues normally."
+
+
+def test_stitch_forward_fills_normally_with_no_gap_involved(db_session):
+    # Sanity check: the common case (no gap at all) is unaffected.
+    notebook = _setup_notebook(db_session)
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Dated."}]}, "Dated.")
+    _add_marker(db_session, p0, 1, "2009-06-26")
+    _add_page(db_session, notebook, 1, {"lines": [{"n": 1, "text": "No marker, right after."}]}, "No marker, right after.")
+
+    entries = stitch_notebook(db_session, notebook)
+    # No marker on page 1, no gap either -- just extends page 0's entry.
+    assert [e.date for e in entries] == [date(2009, 6, 26)]
+    assert entries[0].text == "Dated.\nNo marker, right after."
+
+
 def test_stitch_is_idempotent_and_rebuilds_from_scratch(db_session):
     from app.models import Entry
 
