@@ -73,6 +73,36 @@ describe("SettingsPage", () => {
     expect(await screen.findByText(/ending in ...6789/)).toBeInTheDocument();
   });
 
+  it("saves the daily call cap only once, on blur -- not on every keystroke", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
+    vi.mocked(api.updateSettings).mockResolvedValue({ ...BASE_SETTINGS, cli_max_calls_per_day: 50 });
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+
+    const input = await screen.findByLabelText("Max calls per day");
+    await user.type(input, "50");
+    expect(api.updateSettings).not.toHaveBeenCalled();
+
+    await user.tab();
+
+    await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ cli_max_calls_per_day: 50 }));
+    expect(api.updateSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't re-save the call cap on blur if the value never actually changed", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue({ ...BASE_SETTINGS, cli_max_calls_per_day: 50 });
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+
+    const input = await screen.findByLabelText("Max calls per day");
+    await user.click(input);
+    await user.tab();
+
+    expect(api.updateSettings).not.toHaveBeenCalled();
+  });
+
   it("surfaces the backend's rejection when a saved key turns out invalid", async () => {
     vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
     vi.mocked(api.updateSettings).mockRejectedValue(new Error("This key doesn't look valid: Key is invalid, revoked, or past its expiration date"));

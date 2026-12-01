@@ -134,6 +134,21 @@ export default function SettingsPage() {
       );
   };
 
+  // Matches cli_week_reset_time's own pattern below: an uncontrolled
+  // input (defaultValue, not value) that only saves on blur, with a
+  // "did it actually change" guard -- confirmed as a real problem
+  // without this: value+onChange on a NumberInput fired a save (and a
+  // notification) on every single keystroke while typing a number.
+  const saveCapOnBlur = (key: "cli_max_calls_per_5h" | "cli_max_calls_per_day" | "cli_max_calls_per_week") => (
+    e: React.FocusEvent<HTMLInputElement>
+  ) => {
+    const raw = e.target.value;
+    const parsed = raw === "" ? null : Number(raw);
+    if (parsed !== null && Number.isNaN(parsed)) return;
+    if (parsed === (settings[key] ?? null)) return;
+    save({ [key]: parsed });
+  };
+
   const confirmUpload = () => {
     if (!pendingUpload) return;
     const { kind, file } = pendingUpload;
@@ -472,24 +487,24 @@ export default function SettingsPage() {
           <NumberInput
             label="Max calls per 5-hour window"
             description="Fixed blocks from local midnight (00:00, 05:00, ...), not a rolling window."
-            value={settings.cli_max_calls_per_5h ?? ""}
-            onChange={(v) => save({ cli_max_calls_per_5h: typeof v === "number" ? v : null })}
+            defaultValue={settings.cli_max_calls_per_5h ?? undefined}
+            onBlur={saveCapOnBlur("cli_max_calls_per_5h")}
             min={0}
             w={260}
           />
           <NumberInput
             label="Max calls per day"
             description="Resets at local midnight."
-            value={settings.cli_max_calls_per_day ?? ""}
-            onChange={(v) => save({ cli_max_calls_per_day: typeof v === "number" ? v : null })}
+            defaultValue={settings.cli_max_calls_per_day ?? undefined}
+            onBlur={saveCapOnBlur("cli_max_calls_per_day")}
             min={0}
             w={220}
           />
           <NumberInput
             label="Max calls per week"
             description="Resets at the day/time below."
-            value={settings.cli_max_calls_per_week ?? ""}
-            onChange={(v) => save({ cli_max_calls_per_week: typeof v === "number" ? v : null })}
+            defaultValue={settings.cli_max_calls_per_week ?? undefined}
+            onBlur={saveCapOnBlur("cli_max_calls_per_week")}
             min={0}
             w={220}
           />
