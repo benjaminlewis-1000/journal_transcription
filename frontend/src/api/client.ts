@@ -30,6 +30,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // not a {"detail": "..."} body -- fall through to the raw-text form
     }
+    if (res.status === 403) {
+      // Authenticated (nginx/Authelia already let this request through),
+      // just not permitted -- most commonly the Authelia session belongs
+      // to someone without access to this project. A generic error toast
+      // leaves no obvious way out short of knowing to go find the
+      // Authelia logout URL by hand, so land on a dedicated page offering
+      // to log out and sign back in as someone else instead.
+      window.location.href = `/forbidden?detail=${encodeURIComponent(detail ?? "Forbidden")}&from=${encodeURIComponent(
+        window.location.pathname + window.location.search
+      )}`;
+      throw new Error(detail ?? "Forbidden");
+    }
     throw new Error(detail ?? `${init?.method ?? "GET"} ${path} failed: ${res.status} ${text}`);
   }
   if (res.headers.get("content-type")?.includes("application/json")) {

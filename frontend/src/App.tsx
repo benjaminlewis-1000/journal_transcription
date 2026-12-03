@@ -18,6 +18,7 @@ import AdminPanel from "./pages/AdminPanel";
 import DeferredPages from "./pages/DeferredPages";
 import FailedPages from "./pages/FailedPages";
 import EntryReader from "./pages/EntryReader";
+import Forbidden from "./pages/Forbidden";
 import ProjectList from "./pages/ProjectList";
 import SettingsPage from "./pages/SettingsPage";
 import SplitReview from "./pages/SplitReview";
@@ -138,6 +139,7 @@ export default function App() {
           <TimezoneReminderBanner timezone={timezone} />
           <Routes>
             <Route path="/" element={<ProjectList />} />
+            <Route path="/forbidden" element={<Forbidden />} />
             <Route path="/account" element={<AccountPage />} />
             <Route path="/projects/:projectId/split" element={<SplitReview />} />
             <Route path="/projects/:projectId/deferred" element={<DeferredPages />} />

@@ -11,7 +11,13 @@ describe("request", () => {
     // on a plain writable stand-in instead.
     Object.defineProperty(window, "location", {
       configurable: true,
-      value: { ...originalLocation, href: "https://journal.example.com/projects/p1" },
+      value: {
+        ...originalLocation,
+        href: "https://journal.example.com/projects/p1",
+        origin: "https://journal.example.com",
+        pathname: "/projects/p1",
+        search: "",
+      },
     });
   });
 
@@ -40,14 +46,23 @@ describe("request", () => {
     expect(window.location.href).toContain(encodeURIComponent("https://journal.example.com/projects/p1"));
   });
 
-  it("does not redirect on an ordinary 403 (authenticated, just not permitted)", async () => {
+  it("sends a 403 to the dedicated Forbidden page instead of just an error toast", async () => {
+    // Authenticated (nginx/Authelia already let the request through),
+    // just not permitted for this particular project -- a generic error
+    // toast leaves no obvious way out, so land on a page that at least
+    // offers to log out and sign back in as someone else.
     vi.stubGlobal(
       "fetch",
-      vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "Forbidden" }), { status: 403 }))
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "Not a member of this project" }), { status: 403 }))
     );
 
-    await expect(api.listProjects()).rejects.toThrow("Forbidden");
+    await expect(api.listProjects()).rejects.toThrow("Not a member of this project");
 
-    expect(window.location.href).toBe("https://journal.example.com/projects/p1");
+    expect(window.location.href).toBe(
+      "/forbidden?detail=" +
+        encodeURIComponent("Not a member of this project") +
+        "&from=" +
+        encodeURIComponent("/projects/p1")
+    );
   });
 });
