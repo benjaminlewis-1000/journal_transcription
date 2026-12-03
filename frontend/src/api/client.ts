@@ -1,4 +1,7 @@
 const BASE = "/api";
+// Same env var App.tsx uses for the logout link -- client-side fallback
+// for a 401 that actually reaches the browser's JS at all (see below).
+const AUTHELIA_URL = import.meta.env.VITE_AUTHELIA_URL ?? "https://auth.example.com";
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
@@ -6,6 +9,19 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...init,
   });
   if (!res.ok) {
+    if (res.status === 401) {
+      // The real gate is nginx's own auth_request in front of this
+      // whole container (see nginx.conf.template) -- this should
+      // never normally fire, since a signed-out visitor gets redirected
+      // to Authelia before any JS runs at all. Confirmed as a real
+      // report without this: a stale cached/back-forward-cached copy
+      // of the shell can bypass that redirect, in which case every API
+      // call just silently 401s with nothing shown to the user and no
+      // way back to login. Redirects the same way nginx's own
+      // @error401 does, as a client-side safety net for that case.
+      window.location.href = `${AUTHELIA_URL}/?rd=${encodeURIComponent(window.location.href)}`;
+      throw new Error("Not authenticated");
+    }
     const text = await res.text();
     let detail: string | undefined;
     try {

@@ -61,6 +61,18 @@ server {
     }
 
     location / {
+        # The shell (index.html, served here for every client-side route
+        # via the SPA fallback) must never be served from the browser's
+        # disk cache or back-forward cache without hitting this server
+        # again -- otherwise a stale cached copy bypasses auth_request
+        # above entirely: the browser never makes the request nginx would
+        # redirect, so a signed-out visitor who'd previously loaded the
+        # app sees the shell (empty, since every /api/ call then 401s)
+        # instead of being bounced to Authelia. Confirmed as the live
+        # explanation for a real report of exactly that. Hashed JS/CSS
+        # bundles under /assets/ are unaffected -- they carry no data of
+        # their own and are fine to cache normally.
+        add_header Cache-Control "no-store" always;
         try_files $uri $uri/ /index.html;
     }
 }
