@@ -23,22 +23,32 @@ server {
     # nowhere -- otherwise anyone who reaches the Cloudflare hostname sees
     # the app, logged in or not.
     # auth_request's subrequest can only ever come back 2xx (pass), 401
-    # (no/invalid session), or 403 (Authelia's own access-control policy
-    # denies this session for this domain -- a different thing from our
-    # app's own per-project membership check, which happens later, in
-    # the API, and gets a nicer page -- see frontend/src/pages/
-    # Forbidden.tsx) -- anything else would 500. Only 401 was mapped
-    # here before; a 403 fell through to nginx's bare default error page
-    # before the SPA (or that nicer page) ever had a chance to load.
-    # Confirmed as a real report of exactly that: a plain "403 Forbidden"
-    # with none of this app's own UI. Same redirect either way -- logging
-    # out and back in as a different, actually-authorized account is the
-    # fix for both.
+    # (no/invalid session -- redirecting to login fixes this), or 403
+    # (there IS a valid session, but Authelia's own access-control
+    # policy denies it for this domain outright -- a different, earlier
+    # check than our app's own per-project membership one, which
+    # happens later, in the API, and gets its own nicer page -- see
+    # frontend/src/pages/Forbidden.tsx). Anything else would 500.
+    #
+    # 401 and 403 must NOT share the same login-redirect handler:
+    # confirmed as a real redirect loop doing exactly that -- a 403
+    # means this *same, already-authenticated* session is the one being
+    # denied, so bouncing it to Authelia's login just succeeds trivially
+    # (it is already logged in) and lands right back here, 403s again,
+    # forever. A 403 gets a static page instead, with a *manual* logout
+    # link -- breaking the loop requires the human to deliberately
+    # decide to switch accounts, not an automatic redirect.
     auth_request /authelia_verify;
-    error_page 401 403 = @error401;
+    error_page 401 = @error401;
+    error_page 403 = @error403;
 
     location @error401 {
         return 302 https://${AUTH_DOMAIN}/?rd=https://$http_host$request_uri;
+    }
+
+    location @error403 {
+        default_type text/html;
+        return 403 '<!doctype html><html><body style="font-family: sans-serif; max-width: 480px; margin: 10vh auto; text-align: center;"><h2>Access denied</h2><p>You are signed in to Authelia, but that account is not authorized for this site at all. Logging in again as the same account will just land you right back here.</p><p><a href="https://${AUTH_DOMAIN}/logout?rd=https://$http_host/">Log out</a> and sign in as a different account, if you have one.</p></body></html>';
     }
 
     location = /authelia_verify {
