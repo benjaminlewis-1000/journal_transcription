@@ -22,8 +22,20 @@ server {
     # this app doing that anymore, so it has to happen here instead of
     # nowhere -- otherwise anyone who reaches the Cloudflare hostname sees
     # the app, logged in or not.
+    # auth_request's subrequest can only ever come back 2xx (pass), 401
+    # (no/invalid session), or 403 (Authelia's own access-control policy
+    # denies this session for this domain -- a different thing from our
+    # app's own per-project membership check, which happens later, in
+    # the API, and gets a nicer page -- see frontend/src/pages/
+    # Forbidden.tsx) -- anything else would 500. Only 401 was mapped
+    # here before; a 403 fell through to nginx's bare default error page
+    # before the SPA (or that nicer page) ever had a chance to load.
+    # Confirmed as a real report of exactly that: a plain "403 Forbidden"
+    # with none of this app's own UI. Same redirect either way -- logging
+    # out and back in as a different, actually-authorized account is the
+    # fix for both.
     auth_request /authelia_verify;
-    error_page 401 = @error401;
+    error_page 401 403 = @error401;
 
     location @error401 {
         return 302 https://${AUTH_DOMAIN}/?rd=https://$http_host$request_uri;
