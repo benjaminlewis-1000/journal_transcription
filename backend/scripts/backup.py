@@ -59,7 +59,7 @@ STAGING_DIR = Path.home() / "journal_backup_staging"  # no leading dot: this hos
 # specifically (confirmed live) -- a plain name is required, not just
 # "under $HOME".
 DAILY_RETENTION = 7
-WEEKLY_RETENTION = 4
+WEEKLY_RETENTION = 13  # ~3 months of Sunday snapshots, once daily ones age out
 WEEKLY_PROMOTION_WEEKDAY = 6  # Sunday (datetime.weekday(): Mon=0 .. Sun=6)
 
 
