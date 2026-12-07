@@ -28,6 +28,10 @@ VISION_OCR_BATCH_SIZE = 20  # per tick, so one slow/failing page can't stall the
 # on rather than retried every tick forever with no visible signal.
 MAX_BATCH_POLL_FAILURES = 5
 BATCH_STALE_HOURS = 72
+# claude -p's Pro/Max plan usage limit is a rolling ~5h window -- once
+# hit, wait this long before trying again rather than retrying every
+# POLL_INTERVAL_SECONDS tick for hours. See run_batch_auto_submit.
+USAGE_LIMIT_PROBE_COOLDOWN_SECONDS = 5 * 60 * 60
 
 
 def _fail_batch(db, batch: Batch, reason: str) -> None:
@@ -151,6 +155,32 @@ def run_batch_auto_submit(db) -> None:
                         settings.cli_credential_error,
                     )
                     continue
+
+                # claude -p's own Pro/Max 5-hour usage limit is a
+                # different problem than a broken credential: it's
+                # certain to clear on its own, with no admin action
+                # needed, but we have no visibility into exactly when
+                # (see UsageLimitError -- just a stderr substring match,
+                # no reset timestamp from Anthropic). Hammering a real
+                # `claude -p` call every 60s tick for the ~5h it takes to
+                # reset wastes calls and spams the logs for no benefit,
+                # so once hit, wait out the same 5h before trying again
+                # -- but DO try again then, with a single probe page
+                # rather than silently staying paused forever the way a
+                # real credential error does.
+                usage_limit_hit_at = settings.cli_usage_limit_hit_at
+                probing = False
+                if usage_limit_hit_at is not None:
+                    elapsed = (datetime.utcnow() - datetime.fromisoformat(usage_limit_hit_at)).total_seconds()
+                    if elapsed < USAGE_LIMIT_PROBE_COOLDOWN_SECONDS:
+                        continue
+                    if settings.cli_max_calls_per_5h is not None and settings.cli_max_calls_per_5h < 1:
+                        # Admin has explicitly capped this project's own
+                        # 5h window at zero calls -- respect that,
+                        # never probe on its behalf.
+                        continue
+                    probing = True
+
                 # A slow, steady drip, not "process the whole backlog" --
                 # claude -p rides on the admin's own Pro/Max plan usage,
                 # a much smaller budget than the Batch API's real rate
@@ -158,8 +188,33 @@ def run_batch_auto_submit(db) -> None:
                 # the Batch API's "fire off an async job" below), so an
                 # unbounded run here could blow through a usage window in
                 # one tick and then block this same tick from reaching
-                # any other project.
-                result = submit_ready_pages_via_cli(db, project, max_pages=CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK)
+                # any other project. A probe after a cooldown only risks
+                # one page, not the full per-tick budget, in case the
+                # limit hasn't actually cleared yet.
+                max_pages = 1 if probing else CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK
+                result = submit_ready_pages_via_cli(db, project, max_pages=max_pages)
+
+                if result.get("usage_limit_hit"):
+                    log.info(
+                        "claude -p usage limit hit for project %s -- waiting %dh before trying again",
+                        project.name,
+                        USAGE_LIMIT_PROBE_COOLDOWN_SECONDS // 3600,
+                    )
+                    write_overrides({"cli_usage_limit_hit_at": datetime.utcnow().isoformat()}, project.credential_owner_id)
+                elif probing and result["done"] >= 1:
+                    # The probe actually went through -- the real
+                    # Pro/Max limit has reset, not just our own
+                    # tracking of it. Clear the cooldown and keep going
+                    # this same tick with whatever's left of the normal
+                    # per-tick budget instead of waiting another 60s to
+                    # resume at full speed.
+                    log.info("claude -p usage limit probe succeeded for project %s -- resuming", project.name)
+                    write_overrides({"cli_usage_limit_hit_at": None}, project.credential_owner_id)
+                    remaining = CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK - result["done"]
+                    if remaining > 0:
+                        rest = submit_ready_pages_via_cli(db, project, max_pages=remaining)
+                        result = {**rest, "done": result["done"] + rest["done"], "skipped": result["skipped"] + rest["skipped"]}
+
                 if result.get("done"):
                     log.info(
                         "auto-submitted %d page(s) via claude -p for project %s (%d skipped, usage_limit_hit=%s)",
@@ -179,7 +234,10 @@ def run_batch_auto_submit(db) -> None:
                         project.name,
                         result["credential_error"],
                     )
-                    write_overrides({"cli_credential_error": result["credential_error"]}, project.credential_owner_id)
+                    write_overrides(
+                        {"cli_credential_error": result["credential_error"], "cli_usage_limit_hit_at": None},
+                        project.credential_owner_id,
+                    )
                 if result.get("cap_hit"):
                     log.info("claude -p call cap reached for project %s: %s", project.name, result["cap_hit"])
             else:
@@ -262,10 +320,24 @@ def run_cli_credential_heartbeat(db) -> None:
         if body.get("ok"):
             if settings.cli_credential_error:
                 log.info("claude -p heartbeat succeeded for owner %s -- clearing previously recorded credential error", owner_id)
-            write_overrides({"cli_credential_error": None}, owner_id)
+            write_overrides({"cli_credential_error": None, "cli_usage_limit_hit_at": None}, owner_id)
         else:
-            log.warning("claude -p heartbeat for owner %s came back not-ok: %s", owner_id, body.get("detail"))
-            write_overrides({"cli_credential_error": body.get("detail") or "heartbeat check failed"}, owner_id)
+            detail = body.get("detail") or "heartbeat check failed"
+            # Same stderr substring check CliEngine uses (transcribe.py)
+            # -- a heartbeat landing during a real Pro/Max 5h usage
+            # window must NOT get filed as a broken credential: that
+            # writes cli_credential_error, which pauses this owner's cli
+            # auto-submit on every project *indefinitely*, requiring a
+            # manual re-upload/"Check it works" to clear, even though
+            # nothing is actually wrong with the credential. Route it
+            # through the same usage-limit cooldown/probe path
+            # run_batch_auto_submit uses instead.
+            if isinstance(detail, str) and ("usage limit" in detail.lower() or "rate limit" in detail.lower()):
+                log.info("claude -p heartbeat for owner %s hit the usage limit, not a credential problem: %s", owner_id, detail)
+                write_overrides({"cli_usage_limit_hit_at": datetime.utcnow().isoformat()}, owner_id)
+            else:
+                log.warning("claude -p heartbeat for owner %s came back not-ok: %s", owner_id, detail)
+                write_overrides({"cli_credential_error": detail}, owner_id)
 
 
 def run_vision_ocr_pending(db) -> None:

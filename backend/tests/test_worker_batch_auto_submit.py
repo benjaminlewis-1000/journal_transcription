@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 
 from app.config import Settings
 from app.models import Batch, Notebook, Page, Project, Scan
+from app.services.transcribe import UsageLimitError
 from app.worker import worker
 
 OWNER = "admin-a"
@@ -29,6 +30,14 @@ class _FakeCliEngineBadCredential:
 
     def transcribe_one(self, page, model=None):
         raise RuntimeError("claude -p failed: Not logged in · Please run /login")
+
+
+class _FakeCliEngineUsageLimit:
+    def __init__(self, owner_id=None):
+        pass
+
+    def transcribe_one(self, page, model=None):
+        raise UsageLimitError("You have hit your usage limit. Try again later.")
 
 
 def _make_project_with_ready_pages(db, tmp_path, count, created_at=None, human_reviewed=True):
@@ -314,3 +323,120 @@ def test_auto_submit_never_falls_back_to_batch_when_cli_credential_is_known_inac
     assert db_session.query(Page).filter_by(status="submitted").count() == 0
     assert db_session.query(Batch).count() == 0
     assert db_session.query(Page).filter_by(status="ready").count() == 5
+
+
+def test_auto_submit_records_a_cooldown_on_a_real_usage_limit_hit(db_session, tmp_path, monkeypatch):
+    """Distinct from a broken credential (see
+    test_auto_submit_records_cli_credential_error_on_a_real_cli_failure):
+    claude -p's own Pro/Max 5-hour usage limit is certain to clear on
+    its own, so it must record cli_usage_limit_hit_at, NOT
+    cli_credential_error -- otherwise it'd trigger the same indefinite,
+    admin-fixable-only pause a real credential problem does.
+    """
+    monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngineUsageLimit)
+    _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=1, journal_default_engine="cli")
+    _make_project_with_ready_pages(db_session, tmp_path, count=3)
+
+    recorded: dict = {}
+    monkeypatch.setattr("app.config.write_overrides", lambda updates, owner_id=None: recorded.update(updates))
+
+    worker.run_batch_auto_submit(db_session)
+
+    assert recorded.get("cli_usage_limit_hit_at") is not None
+    assert "cli_credential_error" not in recorded
+    assert db_session.query(Page).filter_by(status="submitted").count() == 0
+    assert db_session.query(Page).filter_by(status="ready").count() == 3
+
+
+def test_auto_submit_does_not_retry_within_the_5h_cooldown(db_session, tmp_path, monkeypatch):
+    just_hit = datetime.utcnow().isoformat()
+    monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngineUsageLimit)
+    _mock_settings(
+        monkeypatch, transcription_enabled=True, batch_min_pages=1, journal_default_engine="cli", cli_usage_limit_hit_at=just_hit
+    )
+    _make_project_with_ready_pages(db_session, tmp_path, count=3)
+
+    calls = {"n": 0}
+    from app.services import batch_submit as _batch_submit_module
+
+    orig_submit = _batch_submit_module.submit_ready_pages_via_cli
+
+    def _counting_submit(*a, **k):
+        calls["n"] += 1
+        return orig_submit(*a, **k)
+
+    monkeypatch.setattr("app.services.batch_submit.submit_ready_pages_via_cli", _counting_submit)
+
+    worker.run_batch_auto_submit(db_session)
+
+    assert calls["n"] == 0
+    assert db_session.query(Page).filter_by(status="ready").count() == 3
+
+
+def test_auto_submit_probes_a_single_page_once_the_cooldown_elapses_and_clears_on_success(db_session, tmp_path, monkeypatch):
+    long_ago = (datetime.utcnow() - timedelta(hours=6)).isoformat()
+    monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngine)
+    _mock_settings(
+        monkeypatch, transcription_enabled=True, batch_min_pages=1, journal_default_engine="cli", cli_usage_limit_hit_at=long_ago
+    )
+    _make_project_with_ready_pages(db_session, tmp_path, count=10)
+
+    recorded: dict = {}
+    monkeypatch.setattr("app.config.write_overrides", lambda updates, owner_id=None: recorded.update(updates))
+
+    worker.run_batch_auto_submit(db_session)
+
+    # Cleared, and the rest of the normal per-tick budget ran in the same tick.
+    assert recorded.get("cli_usage_limit_hit_at") is None
+    assert "cli_usage_limit_hit_at" in recorded
+    from app.services import batch_submit
+
+    assert db_session.query(Page).filter_by(status="transcribed").count() == batch_submit.CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK
+
+
+def test_auto_submit_resets_the_cooldown_if_the_probe_still_hits_the_usage_limit(db_session, tmp_path, monkeypatch):
+    long_ago = (datetime.utcnow() - timedelta(hours=6)).isoformat()
+    monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngineUsageLimit)
+    _mock_settings(
+        monkeypatch, transcription_enabled=True, batch_min_pages=1, journal_default_engine="cli", cli_usage_limit_hit_at=long_ago
+    )
+    _make_project_with_ready_pages(db_session, tmp_path, count=3)
+
+    recorded: dict = {}
+    monkeypatch.setattr("app.config.write_overrides", lambda updates, owner_id=None: recorded.update(updates))
+
+    worker.run_batch_auto_submit(db_session)
+
+    new_hit_at = datetime.fromisoformat(recorded["cli_usage_limit_hit_at"])
+    assert new_hit_at > datetime.fromisoformat(long_ago)
+    assert db_session.query(Page).filter_by(status="submitted").count() == 0
+
+
+def test_auto_submit_never_probes_when_the_5h_cap_is_explicitly_zero(db_session, tmp_path, monkeypatch):
+    long_ago = (datetime.utcnow() - timedelta(hours=6)).isoformat()
+    monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngine)
+    _mock_settings(
+        monkeypatch,
+        transcription_enabled=True,
+        batch_min_pages=1,
+        journal_default_engine="cli",
+        cli_usage_limit_hit_at=long_ago,
+        cli_max_calls_per_5h=0,
+    )
+    _make_project_with_ready_pages(db_session, tmp_path, count=3)
+
+    calls = {"n": 0}
+    from app.services import batch_submit as _batch_submit_module
+
+    orig_submit = _batch_submit_module.submit_ready_pages_via_cli
+
+    def _counting_submit(*a, **k):
+        calls["n"] += 1
+        return orig_submit(*a, **k)
+
+    monkeypatch.setattr("app.services.batch_submit.submit_ready_pages_via_cli", _counting_submit)
+
+    worker.run_batch_auto_submit(db_session)
+
+    assert calls["n"] == 0
+    assert db_session.query(Page).filter_by(status="ready").count() == 3

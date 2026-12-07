@@ -109,6 +109,13 @@ class Settings(BaseSettings):
     # only in worker logs, since a dead credential otherwise fails
     # silently until someone happens to notice nothing's transcribing.
     cli_credential_error: str | None = None
+    # Written by the worker when a real transcribe/probe attempt hits
+    # claude -p's own Pro/Max 5-hour usage limit (UsageLimitError) --
+    # distinct from cli_credential_error, which means the credential
+    # itself is broken. None if the last attempt didn't hit it, or has
+    # since been cleared by a successful probe. See
+    # run_batch_auto_submit's cooldown/probe logic in worker.py.
+    cli_usage_limit_hit_at: str | None = None
 
     # Reuses whichever Drive credential is configured above (service
     # account or OAuth) -- see drive_client.get_shared_credentials -- not
@@ -163,6 +170,7 @@ PER_ADMIN_FIELDS = {
     "cli_week_reset_time",
     "cli_timezone",
     "cli_heartbeat_interval_hours",
+    "cli_usage_limit_hit_at",
     "cli_last_heartbeat_at",
     "cli_credential_error",
 }

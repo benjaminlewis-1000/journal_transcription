@@ -91,6 +91,7 @@ def test_heartbeat_fires_and_clears_a_prior_error_on_ok(db_session, tmp_path, mo
     worker.run_cli_credential_heartbeat(db_session)
 
     assert any(u.get("cli_credential_error") is None for u, _ in recorded)
+    assert any(u.get("cli_usage_limit_hit_at") is None for u, _ in recorded)
     assert all(owner_id == OWNER for _, owner_id in recorded)
 
 
@@ -110,6 +111,31 @@ def test_heartbeat_records_an_error_when_claude_cli_says_not_ok(db_session, tmp_
 
     errors = [u["cli_credential_error"] for u, _ in recorded if "cli_credential_error" in u]
     assert errors == ["Not logged in · Please run /login"]
+
+
+def test_heartbeat_routes_a_usage_limit_response_to_the_cooldown_not_the_credential_error(db_session, tmp_path, monkeypatch):
+    """A heartbeat that happens to land during claude -p's real Pro/Max
+    5-hour usage window must not get filed as a broken credential --
+    that would pause this owner's cli auto-submit on every project
+    indefinitely (see run_batch_auto_submit), requiring a manual
+    re-upload/"Check it works" even though nothing's actually wrong.
+    """
+    cred_file = tmp_path / "cred.json"
+    cred_file.write_text("{}")
+    _make_project(db_session, tmp_path)
+    _mock_settings(monkeypatch, cli_heartbeat_interval_hours=24, claude_credentials_file=str(cred_file), cli_last_heartbeat_at=None)
+    monkeypatch.setattr(
+        "httpx.post", lambda url, json, timeout: _FakeResponse({"ok": False, "detail": "You have hit your usage limit. Try again later."})
+    )
+
+    recorded = []
+    monkeypatch.setattr("app.config.write_overrides", lambda updates, owner_id=None: recorded.append((updates, owner_id)))
+
+    worker.run_cli_credential_heartbeat(db_session)
+
+    assert not any("cli_credential_error" in u for u, _ in recorded)
+    hit_at = [u["cli_usage_limit_hit_at"] for u, _ in recorded if "cli_usage_limit_hit_at" in u]
+    assert len(hit_at) == 1 and hit_at[0] is not None
 
 
 def test_heartbeat_records_an_error_when_claude_cli_is_unreachable(db_session, tmp_path, monkeypatch):
