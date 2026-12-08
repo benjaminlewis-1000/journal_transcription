@@ -63,6 +63,40 @@ def test_transcribe_one_raises_usage_limit_error_on_limit_message(monkeypatch, t
         engine.transcribe_one(PageInput(page_id="p1", image_path="/x.jpg", languages=[]))
 
 
+def test_transcribe_one_falls_back_to_the_stdout_envelope_when_stderr_is_empty(monkeypatch, tmp_path):
+    """Confirmed live (2026-12-08): claude -p's real error text for an
+    ordinary failure ("Not logged in") lands in the stdout JSON
+    envelope's "result" field with stderr completely empty, not in
+    stderr -- without this fallback, the resulting RuntimeError message
+    is blank and useless.
+    """
+    engine = _engine(monkeypatch, tmp_path)
+    envelope = json.dumps({"is_error": True, "result": "Not logged in · Please run /login"})
+    monkeypatch.setattr(
+        "app.services.transcribe.httpx.post",
+        lambda *a, **k: _fake_resp(stdout=envelope, stderr="", returncode=1),
+    )
+
+    with pytest.raises(RuntimeError, match="Not logged in"):
+        engine.transcribe_one(PageInput(page_id="p1", image_path="/x.jpg", languages=[]))
+
+
+def test_transcribe_one_raises_usage_limit_error_when_the_message_is_in_stdout_not_stderr(monkeypatch, tmp_path):
+    """Same real shape as the fallback test above -- a usage-limit
+    message arriving via the stdout envelope (not stderr) must still be
+    classified as UsageLimitError, not a generic credential RuntimeError.
+    """
+    engine = _engine(monkeypatch, tmp_path)
+    envelope = json.dumps({"is_error": True, "result": "You have hit your usage limit. Try again later."})
+    monkeypatch.setattr(
+        "app.services.transcribe.httpx.post",
+        lambda *a, **k: _fake_resp(stdout=envelope, stderr="", returncode=1),
+    )
+
+    with pytest.raises(UsageLimitError):
+        engine.transcribe_one(PageInput(page_id="p1", image_path="/x.jpg", languages=[]))
+
+
 def test_transcribe_one_saves_the_raw_response_when_it_fails_to_parse(monkeypatch, tmp_path):
     """Confirmed live: a malformed response (an unescaped quote broke JSON
     parsing) used to just vanish once the caller skipped the page -- there

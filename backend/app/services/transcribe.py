@@ -287,10 +287,24 @@ class CliEngine:
         result = resp.json()
 
         if result["returncode"] != 0:
-            stderr = result["stderr"]
-            if "usage limit" in stderr.lower() or "rate limit" in stderr.lower():
-                raise UsageLimitError(stderr)
-            raise RuntimeError(f"claude -p failed for {page.page_id}: {stderr}")
+            # Confirmed live (2026-12-08): claude -p's actual error text
+            # for ordinary failures ("Not logged in · Please run
+            # /login") lands in the stdout JSON envelope's "result"
+            # field (is_error: true) with stderr completely empty --
+            # not in stderr at all. Before this fix, every failure here
+            # produced a blank, useless message ("claude -p failed for
+            # <page>: "), and the usage-limit substring check below was
+            # checking stderr only, so it could never actually match a
+            # real usage-limit response shaped the same way.
+            message = result["stderr"].strip()
+            if not message:
+                try:
+                    message = json.loads(result["stdout"]).get("result") or ""
+                except json.JSONDecodeError:
+                    message = result["stdout"][:500]
+            if "usage limit" in message.lower() or "rate limit" in message.lower():
+                raise UsageLimitError(message)
+            raise RuntimeError(f"claude -p failed for {page.page_id}: {message}")
 
         # `--output-format json` wraps the actual response in a CLI
         # metadata envelope ({"result": "...", "usage": {...}, "total_cost_usd": ...,
