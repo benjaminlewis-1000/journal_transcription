@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.auth import CurrentUser, require_project_role
 from app.db import get_db
@@ -196,8 +196,15 @@ def review_queue(
     still stays deterministic rather than whatever the query planner
     happens to return.
     """
-    query = db.query(Page).join(Notebook, Page.notebook_id == Notebook.id).filter(
-        Notebook.project_id == project_id, Page.status == "transcribed"
+    # Eager-load runs/spans/text: without this, each page below triggers
+    # its own lazy query for page.runs and another per run for
+    # run.spans -- confirmed as the cause of a multi-second load with
+    # ~1200 pages (thousands of round-trips instead of 3 queries total).
+    query = (
+        db.query(Page)
+        .join(Notebook, Page.notebook_id == Notebook.id)
+        .options(selectinload(Page.runs).selectinload(Run.spans), selectinload(Page.text))
+        .filter(Notebook.project_id == project_id, Page.status == "transcribed")
     )
     if notebook_id:
         query = query.filter(Page.notebook_id == notebook_id)
