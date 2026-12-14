@@ -1,6 +1,6 @@
 import { Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Select, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, DateCandidate, DateMarker, ReviewFlag, ReviewLine, ReviewPage } from "../api/client";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
@@ -552,6 +552,272 @@ function FlagPopover({
   );
 }
 
+/** One line's whole row -- its edit/display text, its flag popovers, its
+ * date chip, its insert/paragraph/remove buttons. Wrapped in `memo`
+ * because it's the thing that actually makes the review screen fast:
+ * confirmed via profiler (2026-12-15) that the real cost on this screen
+ * was never the fuzzy-match code, it was Mantine's own per-component
+ * style-prop extraction (`extractStyleProps`/`filterProps`) running for
+ * every line's several Mantine components on every single render of
+ * this whole list -- clicking one flag's popover, or typing into one
+ * line, re-ran that for every OTHER line too, with nothing isolating
+ * them from each other. `memo`'s shallow prop comparison only pays off
+ * if every prop below is either a primitive or something that's
+ * genuinely unchanged by reference when this line's own data hasn't
+ * changed -- see TranscriptionReview's own comment on why its handlers
+ * are all `useCallback`'d with refs instead of closing over state
+ * directly, and why `layout`/`activeGroupKey`/`langTagText` are each
+ * narrowed down to "null unless this is actually about ME" before
+ * being passed in, rather than passing the raw whole-page state through.
+ */
+const Line = memo(function Line({
+  line,
+  layout,
+  isEditing,
+  top,
+  fontSizePx,
+  lineMarker,
+  lineCandidate,
+  activeGroupKey,
+  langTagText,
+  editingInputRef,
+  onSetActiveGroup,
+  onResolveGroup,
+  onStartEdit,
+  onTextChange,
+  onCommitEdit,
+  onStartLangTag,
+  onSelectLangTag,
+  onInsertBefore,
+  onToggleNewParagraph,
+  onRemoveLine,
+  onConfirmDateMarker,
+  onRemoveDateMarker,
+  onDismissCandidate,
+}: {
+  line: ReviewLine;
+  layout: { segments: { text: string; group: ReviewFlag[] | null }[]; unlocated: ReviewFlag[][] } | undefined;
+  isEditing: boolean;
+  top: number | null;
+  fontSizePx: number;
+  lineMarker: DateMarker | null;
+  lineCandidate: DateCandidate | null;
+  activeGroupKey: string | null;
+  langTagText: string | null;
+  editingInputRef: React.RefObject<HTMLInputElement>;
+  onSetActiveGroup: (key: string | null) => void;
+  onResolveGroup: (group: ReviewFlag[], replacement: string | null, lang?: string) => void;
+  onStartEdit: (n: number, lineText: string, e: React.MouseEvent<HTMLElement>) => void;
+  onTextChange: (n: number, text: string) => void;
+  onCommitEdit: (n: number) => void;
+  onStartLangTag: (n: number, text: string) => void;
+  onSelectLangTag: (n: number, text: string, code: string) => void;
+  onInsertBefore: (n: number) => void;
+  onToggleNewParagraph: (n: number) => void;
+  onRemoveLine: (n: number) => void;
+  onConfirmDateMarker: (n: number, iso: string, rawText: string | null) => void;
+  onRemoveDateMarker: (markerId: string) => void;
+  onDismissCandidate: (n: number) => void;
+}) {
+  let content: React.ReactNode = line.text;
+  if (!isEditing && layout) {
+    content = (
+      <>
+        {layout.segments.map((seg, idx) =>
+          seg.group ? (
+            <FlagPopover
+              key={groupKey(seg.group)}
+              flags={seg.group}
+              // The matched text (seg.text), not any one member's own
+              // text -- they can genuinely differ (see
+              // anchorTextForCandidates: a group can be located via
+              // one member's alt instead of any member's own text),
+              // and what's shown inline has to be what's really in
+              // the line, not necessarily what the model originally
+              // flagged.
+              label={seg.text}
+              isOpen={activeGroupKey === groupKey(seg.group)}
+              onOpenChange={(open) => onSetActiveGroup(open ? groupKey(seg.group!) : null)}
+              onResolve={(replacement, lang) => onResolveGroup(seg.group!, replacement, lang)}
+              fontSizePx={fontSizePx}
+            />
+          ) : (
+            <span key={idx}>{seg.text}</span>
+          )
+        )}
+        {layout.unlocated.map((group) => (
+          <FlagPopover
+            key={groupKey(group)}
+            flags={group}
+            label={
+              <>
+                &nbsp;⚠&nbsp;{Array.from(new Set(group.map((f) => f.text))).join(" / ")}&nbsp;
+              </>
+            }
+            isOpen={activeGroupKey === groupKey(group)}
+            onOpenChange={(open) => onSetActiveGroup(open ? groupKey(group) : null)}
+            onResolve={(replacement, lang) => onResolveGroup(group, replacement, lang)}
+            fontSizePx={fontSizePx}
+          />
+        ))}
+      </>
+    );
+  }
+
+  return (
+    <Box
+      pos={top !== null ? "absolute" : "static"}
+      // width is the column's own full width for a line with no flags
+      // (nothing to interact with past the visible edge), but an
+      // *unwrapped* line needs to size to its own text instead -- a
+      // width:100% box can't be scrolled into by the ancestor's
+      // overflow-x, since nothing about it would ever report being
+      // wider than the column.
+      style={{
+        top: top ?? undefined,
+        width: "max-content",
+        minWidth: "100%",
+        // Visual cue only (doesn't shift the line's own anchor
+        // position, since that has to stay an exact multiple of the
+        // page's uniform pitch) -- lets a reviewer confirm at a glance
+        // whether a paragraph break the model detected actually lines
+        // up with one on the page.
+        paddingLeft: line.new_paragraph ? 20 : 0,
+      }}
+    >
+      <Group gap={2} wrap="nowrap" align="flex-start">
+        <Button
+          size="compact-xs"
+          variant="subtle"
+          color="gray"
+          title="Insert a line above this one (e.g. a date the transcription missed)"
+          style={{ opacity: 0.35, minWidth: 18, padding: 0, fontSize: 11 }}
+          onClick={() => onInsertBefore(line.n)}
+        >
+          +↑
+        </Button>
+        <Button
+          size="compact-xs"
+          variant={line.new_paragraph ? "light" : "subtle"}
+          color={line.new_paragraph ? "blue" : "gray"}
+          title={
+            line.new_paragraph
+              ? "Starts a new paragraph here -- click to merge with the previous line's paragraph"
+              : "Continues the previous line's paragraph -- click to start a new paragraph here"
+          }
+          style={{ opacity: line.new_paragraph ? 0.7 : 0.35, minWidth: 18, padding: 0, fontSize: 11 }}
+          onClick={() => onToggleNewParagraph(line.n)}
+        >
+          ¶
+        </Button>
+        {line.inserted && (
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="red"
+            title="Remove this inserted line (e.g. an accidental duplicate)"
+            style={{ opacity: 0.35, minWidth: 18, padding: 0, fontSize: 11 }}
+            onClick={() => onRemoveLine(line.n)}
+          >
+            ×
+          </Button>
+        )}
+        {isEditing ? (
+          <Group gap={4} wrap="nowrap" align="flex-start">
+            <TextInput
+              autoFocus
+              ref={editingInputRef}
+              value={line.text}
+              onChange={(e) => onTextChange(line.n, e.currentTarget.value)}
+              onBlur={() => {
+                // Mid-tag-flow for this line (the language dropdown is
+                // open) -- don't exit edit mode out from under it just
+                // because focus moved from this input to that
+                // dropdown. onSelect exits edit mode itself once
+                // tagging actually completes.
+                if (langTagText !== null) return;
+                onCommitEdit(line.n);
+              }}
+              onKeyDown={(e) => {
+                if (e.key !== "Enter") return;
+                onCommitEdit(line.n);
+              }}
+              // `ch` is exactly one character's width in a monospace
+              // font, so this sizes the input to (approximately) the
+              // line's own length instead of whatever small default
+              // width a bare <input> gets inside a flex row -- without
+              // this, the edit box used to end noticeably short of
+              // where the line's own text actually ends.
+              w={`${Math.max(line.text.length + 2, 10)}ch`}
+              styles={{ input: { fontFamily: "monospace", fontSize: fontSizePx, minHeight: "unset", height: "auto", whiteSpace: "nowrap" } }}
+            />
+            {/* Select a word/phrase in the box above, then this --
+                tags arbitrary text as non-English independent of
+                whatever flags (if any) already exist on this line.
+                onMouseDown prevents the default focus change a button
+                click would otherwise cause, so the input never blurs
+                and its selection survives long enough for the click
+                handler to read it. No separate Popover wrapping the
+                picker below -- Select already floats its own dropdown,
+                and nesting it inside another floating-UI component
+                (Popover) made the two components' independent "click
+                outside closes me" detection race each other: picking
+                an option rendered the Select's own portal looked like
+                an *outside* click to the wrapping Popover, which
+                closed (and reset the pending-tag state) a tick before
+                the Select's own onChange ran. */}
+            <Button
+              size="xs"
+              variant="subtle"
+              title="Tag selected text as non-English"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                const input = editingInputRef.current;
+                if (!input) return;
+                const start = input.selectionStart ?? 0;
+                const end = input.selectionEnd ?? 0;
+                if (start === end) return;
+                onStartLangTag(line.n, line.text.slice(start, end));
+              }}
+            >
+              🌐
+            </Button>
+            {langTagText !== null && (
+              <Group gap="xs" wrap="nowrap" align="center">
+                <Text size="xs" c="dimmed">
+                  Tag "{langTagText}" as:
+                </Text>
+                <LanguageSelect value={null} onSelect={(code) => onSelectLangTag(line.n, langTagText, code)} />
+              </Group>
+            )}
+          </Group>
+        ) : (
+          <Text
+            style={{
+              fontFamily: "monospace",
+              fontSize: fontSizePx,
+              lineHeight: LINE_HEIGHT_RATIO,
+              cursor: "text",
+              paddingBlock: LINE_PADDING_BLOCK,
+              whiteSpace: "nowrap",
+            }}
+            onClick={(e) => onStartEdit(line.n, line.text, e)}
+          >
+            {content}
+          </Text>
+        )}
+        <DateChip
+          marker={lineMarker}
+          candidate={lineCandidate}
+          onConfirm={(iso, rawText) => onConfirmDateMarker(line.n, iso, rawText)}
+          onRemove={() => lineMarker && onRemoveDateMarker(lineMarker.id)}
+          onDismiss={() => onDismissCandidate(line.n)}
+        />
+      </Group>
+    </Box>
+  );
+});
+
 /** A confirmed date, a detected-but-unconfirmed candidate, or (with
  * neither) a dim manual-entry affordance -- shown as a small chip after
  * a line's text. Green once a human has confirmed it (a DateMarker
@@ -665,17 +931,46 @@ export default function TranscriptionReview() {
   const [queue, setQueue] = useState<{ page_id: string; open_flags: number; model: string | null }[]>([]);
   const [current, setCurrent] = useState<ReviewPage | null>(null);
   const [lines, setLines] = useState<ReviewLine[]>([]);
-  // A snapshot of `lines` for flag-layout purposes only (see
-  // lineLayoutByN below) -- kept in sync with `lines` normally, but
-  // deliberately frozen for as long as a line is being actively typed
-  // into. The line being edited never renders through the flag-layout
-  // path anyway (see `!isEditing` below), so freezing everyone ELSE's
-  // layout snapshot during that edit loses nothing -- it just stops a
-  // keystroke in one line from re-running the fuzzy-match pass over
-  // every other line on the page. Catches up the moment editing starts,
-  // switches lines, or ends.
-  const [layoutLines, setLayoutLines] = useState<ReviewLine[]>([]);
   const [flags, setFlags] = useState<ReviewFlag[]>([]);
+  // The anchor-matching work (layoutLineFlags, whose fuzzy-match
+  // fallback runs a Levenshtein comparison of every word on a line
+  // against every flag's candidate text) happens ONCE per page load,
+  // right here, and the RESULT is what every render reads -- never
+  // layoutLineFlags itself, and never even flags.filter() for a given
+  // line, during render. A ref-based lazy cache (checked during render)
+  // was tried before this and still didn't fix it: computing that
+  // cache's own key every render still meant filtering the *entire*
+  // flags array and building a string for every flagged line, on every
+  // single render, popover-open included -- real cost on a page with
+  // many flags, cache hit or not. This instead is real state, computed
+  // once in openPage below and patched surgically (recomputing only
+  // the ONE line that actually changed) by resolveFlagGroup and the
+  // non-English tagging flow -- rendering a line is a single Map.get(),
+  // nothing more.
+  const [lineLayout, setLineLayout] = useState<Map<number, { segments: { text: string; group: ReviewFlag[] | null }[]; unlocated: ReviewFlag[][] }>>(new Map());
+
+  const computeLineLayouts = (lns: ReviewLine[], flgs: ReviewFlag[]) => {
+    const map = new Map<number, { segments: { text: string; group: ReviewFlag[] | null }[]; unlocated: ReviewFlag[][] }>();
+    for (const line of lns) {
+      const lineFlags = flgs.filter((f) => f.line === line.n && f.text !== "");
+      if (lineFlags.length) map.set(line.n, layoutLineFlags(line.text, lineFlags));
+    }
+    return map;
+  };
+
+  // Recomputes just one line's entry (its text or its flags actually
+  // changed) and patches it into the existing map -- every other line's
+  // already-computed entry is reused untouched, by reference.
+  const patchLineLayout = (lineN: number, lns: ReviewLine[], flgs: ReviewFlag[]) => {
+    const line = lns.find((l) => l.n === lineN);
+    setLineLayout((prev) => {
+      const next = new Map(prev);
+      const lineFlags = line ? flgs.filter((f) => f.line === lineN && f.text !== "") : [];
+      if (line && lineFlags.length) next.set(lineN, layoutLineFlags(line.text, lineFlags));
+      else next.delete(lineN);
+      return next;
+    });
+  };
   const [dateMarkers, setDateMarkers] = useState<DateMarker[]>([]);
   const [dateCandidates, setDateCandidates] = useState<DateCandidate[]>([]);
   // Session-only: a candidate the human looked at and decided isn't
@@ -718,10 +1013,14 @@ export default function TranscriptionReview() {
   const linesRef = useRef(lines);
   const currentRef = useRef(current);
   const projectIdRef = useRef(projectId);
+  const dateMarkersRef = useRef(dateMarkers);
+  const flagsRef = useRef(flags);
   editingLineNRef.current = editingLineN;
   linesRef.current = lines;
   currentRef.current = current;
   projectIdRef.current = projectId;
+  dateMarkersRef.current = dateMarkers;
+  flagsRef.current = flags;
 
   // Prefetch cache for "whatever page comes next" -- keyed by page_id,
   // populated ahead of time (see the effect below) so that by the time
@@ -759,19 +1058,6 @@ export default function TranscriptionReview() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current?.page_id, queue]);
 
-  // Keeps layoutLines caught up with `lines` the instant editing
-  // ISN'T actively changing text -- a new page loading, a flag getting
-  // resolved, a line getting inserted/removed, and (critically) the
-  // moment editing a line starts, switches to a different line, or
-  // ends. While `editingLineN` stays the same across a run of
-  // keystrokes, `lines` changes every one of them but this effect's own
-  // dependency on `editingLineN` doesn't, so it's a no-op for every one
-  // of those -- which is the whole point (see layoutLines' own comment
-  // above).
-  useEffect(() => {
-    if (editingLineN === null) setLayoutLines(lines);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, editingLineN]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -837,6 +1123,7 @@ export default function TranscriptionReview() {
       setCurrent(p);
       setLines(p.lines);
       setFlags(p.flags);
+      setLineLayout(computeLineLayouts(p.lines, p.flags));
       setDateMarkers(p.date_markers ?? []);
       setDateCandidates(p.date_candidates ?? []);
       setDismissedCandidateLines(new Set());
@@ -859,19 +1146,37 @@ export default function TranscriptionReview() {
     api.getPage(projectId, pageId).then(apply);
   };
 
-  const confirmDateMarker = (lineN: number, iso: string, rawText: string | null) => {
+  // From here down: handlers passed as props to the memoized `Line`
+  // component (see its own definition below) are wrapped in
+  // `useCallback` with an EMPTY dependency array, reading current
+  // project/page/lines/dateMarkers state via the refs above instead of
+  // closing over it directly. This is what actually makes memoization
+  // work: a React.memo'd component only skips re-rendering if ALL of
+  // its props are reference-equal to last time, and a plain inline
+  // function recreated every render (the original shape of every one
+  // of these) would fail that check for literally every line, every
+  // render, regardless of whether that line's own data changed.
+  // Confirmed via profiler (2026-12-15) as the real cause of "clicking
+  // anything re-renders the whole page": the cost wasn't the fuzzy-
+  // match code at all, it was Mantine's own per-component style-prop
+  // extraction running for every line's components on every render.
+  const confirmDateMarker = useCallback((lineN: number, iso: string, rawText: string | null) => {
+    const projectId = projectIdRef.current;
+    const current = currentRef.current;
     if (!projectId || !current) return;
     api.createDateMarker(projectId, current.page_id, lineN, iso, rawText ?? undefined).then((marker) => {
       setDateMarkers((prev) => [...prev.filter((m) => m.line_n !== lineN), marker]);
     });
-  };
+  }, []);
 
-  const removeDateMarker = (markerId: string) => {
+  const removeDateMarker = useCallback((markerId: string) => {
+    const projectId = projectIdRef.current;
+    const current = currentRef.current;
     if (!projectId || !current) return;
     api.deleteDateMarker(projectId, current.page_id, markerId).then(() => {
       setDateMarkers((prev) => prev.filter((m) => m.id !== markerId));
     });
-  };
+  }, []);
 
   // Inserts a blank line between two existing ones (or before the first /
   // after the last) at a fractional `n` -- for the real case this is for:
@@ -880,7 +1185,10 @@ export default function TranscriptionReview() {
   // to attach a candidate/marker to until a human adds one. Saved through
   // the same full-array PUT .../text every other line edit already uses
   // (see autosaveLines) -- no separate "insert" endpoint needed.
-  const insertLineBefore = (beforeN: number) => {
+  const insertLineBefore = useCallback((beforeN: number) => {
+    const projectId = projectIdRef.current;
+    const current = currentRef.current;
+    const lines = linesRef.current;
     if (!projectId || !current) return;
     const sorted = [...lines].sort((a, b) => a.n - b.n);
     const idx = sorted.findIndex((l) => l.n === beforeN);
@@ -891,7 +1199,7 @@ export default function TranscriptionReview() {
     setLines(next);
     autosaveLines(projectId, current.page_id, next);
     setEditingLineN(newN);
-  };
+  }, []);
 
   // Only ever offered for a human-inserted line (never a real transcribed
   // one -- that would be discarding the model's own output, not undoing an
@@ -899,23 +1207,26 @@ export default function TranscriptionReview() {
   // twice leaves two blank inserted lines stacked on each other with
   // nothing to tell them apart, and until now there was no way back out
   // short of leaving one permanently blank.
-  const removeLine = (n: number) => {
+  const removeLine = useCallback((n: number) => {
+    const projectId = projectIdRef.current;
+    const current = currentRef.current;
+    const lines = linesRef.current;
     if (!projectId || !current) return;
     const next = lines.filter((l) => l.n !== n);
     setLines(next);
     autosaveLines(projectId, current.page_id, next);
-    if (editingLineN === n) setEditingLineN(null);
+    if (editingLineNRef.current === n) setEditingLineN(null);
     // A confirmed date on this exact line is now orphaned -- same failure
     // mode as the earlier `check_weekday` bug (a flag anchored to a line
     // that no longer exists, invisible but still blocking Save), so clean
     // it up here rather than leave it stranded.
-    const marker = dateMarkers.find((m) => m.line_n === n);
+    const marker = dateMarkersRef.current.find((m) => m.line_n === n);
     if (marker) {
       api.deleteDateMarker(projectId, current.page_id, marker.id).then(() => {
         setDateMarkers((prev) => prev.filter((m) => m.id !== marker.id));
       });
     }
-  };
+  }, []);
 
   // Every open flag and every still-unaddressed date candidate (not yet
   // confirmed into a marker, and not dismissed as "not actually a date")
@@ -963,9 +1274,9 @@ export default function TranscriptionReview() {
     }
   };
 
-  const setLineText = (n: number, text: string) => {
+  const setLineText = useCallback((n: number, text: string) => {
     setLines((prev) => prev.map((l) => (l.n === n ? { ...l, text } : l)));
-  };
+  }, []);
 
   // A structural toggle, not a text edit -- saves immediately rather
   // than waiting for the input to blur, same as insertLineBefore/
@@ -974,16 +1285,24 @@ export default function TranscriptionReview() {
   // one that should), and there was previously no way to correct
   // either case -- new_paragraph was only ever shown read-only (the
   // indent cue), never editable.
-  const toggleNewParagraph = (n: number) => {
+  const toggleNewParagraph = useCallback((n: number) => {
+    const projectId = projectIdRef.current;
+    const current = currentRef.current;
+    const lines = linesRef.current;
     if (!projectId || !current) return;
     const next = lines.map((l) => (l.n === n ? { ...l, new_paragraph: !l.new_paragraph } : l));
     setLines(next);
     autosaveLines(projectId, current.page_id, next);
-  };
+  }, []);
 
-  const resolveFlagGroup = (group: ReviewFlag[], replacement: string | null, lang?: string) => {
+  const resolveFlagGroup = useCallback((group: ReviewFlag[], replacement: string | null, lang?: string) => {
+    const projectId = projectIdRef.current;
+    const current = currentRef.current;
     if (!projectId || !current) return;
     const candidates = Array.from(new Set(group.flatMap((f) => [f.text, ...f.alts])));
+    const groupIds = new Set(group.map((f) => f.id));
+    const lineN = group[0].line;
+
     // Applies locally and dismisses the popover FIRST, then fires the
     // resolve calls in the background -- confirmed as a real
     // responsiveness gap: this used to wait on every resolve call's
@@ -993,32 +1312,34 @@ export default function TranscriptionReview() {
     // fully determined client-side (which flags, which replacement,
     // which lang) -- nothing about applying it locally actually depends
     // on the server's response, only on the calls eventually succeeding.
-    if (replacement !== null) {
-      setLines((prev) =>
-        prev.map((l) => {
-          if (l.n !== group[0].line) return l;
-          // Same fallback-through-candidates lookup as the inline
-          // highlighting -- otherwise resolving a group whose anchor
-          // came from one member's alt (not literally any member's own
-          // `text`) was a silent no-op: split() never found a separator
-          // to split on in the first place.
-          const anchor = anchorTextForCandidates(l.text, candidates);
-          if (anchor === null) return l;
-          // Collapsing repeated spaces (and trimming the ends) matters
-          // specifically for "Remove" on a struck-through word -- an
-          // empty replacement otherwise leaves a double space (or a
-          // stray leading/trailing one) right where the word used to
-          // be.
-          const text = l.text.split(anchor).join(replacement).replace(/ {2,}/g, " ").trim();
-          return { ...l, text };
-        })
-      );
-    }
-    const groupIds = new Set(group.map((f) => f.id));
-    setFlags((prev) =>
-      prev.map((f) => (groupIds.has(f.id) ? { ...f, status: "edited", text: replacement ?? f.text, lang: lang ?? f.lang } : f))
+    const updatedLines = linesRef.current.map((l) => {
+      if (l.n !== lineN || replacement === null) return l;
+      // Same fallback-through-candidates lookup as the inline
+      // highlighting -- otherwise resolving a group whose anchor came
+      // from one member's alt (not literally any member's own `text`)
+      // was a silent no-op: split() never found a separator to split
+      // on in the first place.
+      const anchor = anchorTextForCandidates(l.text, candidates);
+      if (anchor === null) return l;
+      // Collapsing repeated spaces (and trimming the ends) matters
+      // specifically for "Remove" on a struck-through word -- an empty
+      // replacement otherwise leaves a double space (or a stray
+      // leading/trailing one) right where the word used to be.
+      const text = l.text.split(anchor).join(replacement).replace(/ {2,}/g, " ").trim();
+      return { ...l, text };
+    });
+    const updatedFlags = flagsRef.current.map((f) =>
+      groupIds.has(f.id) ? { ...f, status: "edited" as const, text: replacement ?? f.text, lang: lang ?? f.lang } : f
     );
+
+    setLines(updatedLines);
+    setFlags(updatedFlags);
     setActiveFlagId(null);
+    // Recomputes ONLY this one line's layout -- every other line's
+    // already-computed entry is untouched, by reference, so Line
+    // instances for every other line see the exact same `layout` prop
+    // they had before and skip re-rendering entirely (see Line below).
+    patchLineLayout(lineN, updatedLines, updatedFlags);
 
     // One resolve call per underlying flag (each is its own Span server-
     // side, with its own alts to index into), but a single shared
@@ -1040,7 +1361,41 @@ export default function TranscriptionReview() {
     ).catch((err: Error) => {
       notifications.show({ message: `Failed to save that resolution: ${err.message}`, color: "red" });
     });
-  };
+  }, []);
+
+  const startEditingLine = useCallback((n: number, lineText: string, e: React.MouseEvent<HTMLElement>) => {
+    pendingCursorPosRef.current = clickedCharIndex(e, lineText);
+    setEditingLineN(n);
+  }, []);
+
+  // Shared blur/Enter "done editing this line" logic -- the mid-tag-flow
+  // skip (don't exit edit mode while the language dropdown for THIS
+  // line is open) is checked by Line itself, against its own
+  // `langTagText` prop, before this is ever called.
+  const commitLineEdit = useCallback((n: number) => {
+    const projectId = projectIdRef.current;
+    const current = currentRef.current;
+    const lines = linesRef.current;
+    setEditingLineN(null);
+    if (projectId && current) autosaveLines(projectId, current.page_id, lines);
+    patchLineLayout(n, lines, flagsRef.current);
+  }, []);
+
+  const startLangTag = useCallback((n: number, text: string) => setLangTagPrompt({ lineN: n, text }), []);
+  const dismissCandidate = useCallback((n: number) => setDismissedCandidateLines((prev) => new Set(prev).add(n)), []);
+
+  const selectLangTag = useCallback((lineN: number, text: string, code: string) => {
+    const projectId = projectIdRef.current;
+    const current = currentRef.current;
+    if (!projectId || !current) return;
+    api.createNonEnglishFlag(projectId, current.page_id, lineN, text, code).then((flag) => {
+      const updatedFlags = [...flagsRef.current, flag];
+      setFlags(updatedFlags);
+      patchLineLayout(lineN, linesRef.current, updatedFlags);
+      setLangTagPrompt(null);
+      setEditingLineN(null);
+    });
+  }, []);
 
   // Ordinary responsive sizing, same as the image always had: the <img>
   // fills its column's width, and both axes' scale is read back off its
@@ -1059,27 +1414,6 @@ export default function TranscriptionReview() {
     renderedPitch !== null
       ? Math.min(MAX_FONT_PX, Math.max(MIN_FONT_PX, Math.floor((renderedPitch - LINE_PADDING_BLOCK * 2) / LINE_HEIGHT_RATIO)))
       : MAX_FONT_PX;
-
-  // Keyed only on [lines, flags] -- the actual data layoutLineFlags
-  // depends on -- not on activeFlagId/editingLineN/anything else
-  // transient. Confirmed as the real cause of the review screen
-  // feeling sluggish: layoutLineFlags's fuzzy-match fallback
-  // (anchorTextForCandidates) runs a full Levenshtein comparison of
-  // every word on a line against every flag's candidate text, and
-  // without this memo it reran from scratch, for every line with any
-  // flags, on every single render -- including a render triggered by
-  // opening an unrelated line's flag popover or just clicking into a
-  // different line to edit it, which should both be instant local
-  // state changes with no recomputation at all.
-  const lineLayoutByN = useMemo(() => {
-    const map = new Map<number, { segments: { text: string; group: ReviewFlag[] | null }[]; unlocated: ReviewFlag[][] }>();
-    for (const line of layoutLines) {
-      const lineFlags = flags.filter((f) => f.line === line.n && f.text !== "");
-      if (lineFlags.length) map.set(line.n, layoutLineFlags(line.text, lineFlags));
-    }
-    return map;
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layoutLines, flags]);
 
   if (!projectId) return null;
 
@@ -1231,12 +1565,6 @@ export default function TranscriptionReview() {
               shifting any line's vertical position). */}
           <Box pos="relative" flex={1} style={{ minHeight: imgRenderedSize?.h ?? undefined, overflowX: "auto" }}>
             {lines.map((line) => {
-              // A removed struck-through flag ends up with text === "" --
-              // nothing left to highlight (and anchorTextForCandidates
-              // would otherwise treat an empty string as trivially
-              // matching at the very start of every line, which it
-              // technically does, but there's nothing there to show).
-              const lineFlags = flags.filter((f) => f.line === line.n && f.text !== "");
               // Exactly the scaled anchor, nothing else added -- the
               // backend already guarantees every gap between lines is
               // identical (see pages_review.py's
@@ -1251,223 +1579,46 @@ export default function TranscriptionReview() {
               const lineMarker = dateMarkers.find((m) => m.line_n === line.n) ?? null;
               const lineCandidate =
                 lineMarker || dismissedCandidateLines.has(line.n) ? null : dateCandidates.find((c) => c.line_n === line.n) ?? null;
-
-              let content: React.ReactNode = line.text;
-              if (!isEditing && lineFlags.length) {
-                const { segments, unlocated } = lineLayoutByN.get(line.n) ?? layoutLineFlags(line.text, lineFlags);
-                content = (
-                  <>
-                    {segments.map((seg, idx) =>
-                      seg.group ? (
-                        <FlagPopover
-                          key={groupKey(seg.group)}
-                          flags={seg.group}
-                          // The matched text (seg.text), not any one
-                          // member's own text -- they can genuinely differ
-                          // (see anchorTextForCandidates: a group can be
-                          // located via one member's alt instead of any
-                          // member's own text), and what's shown inline
-                          // has to be what's really in the line, not
-                          // necessarily what the model originally flagged.
-                          label={seg.text}
-                          isOpen={activeFlagId === groupKey(seg.group)}
-                          onOpenChange={(open) => setActiveFlagId(open ? groupKey(seg.group!) : null)}
-                          onResolve={(replacement, lang) => resolveFlagGroup(seg.group!, replacement, lang)}
-                          fontSizePx={fontSizePx}
-                        />
-                      ) : (
-                        <span key={idx}>{seg.text}</span>
-                      )
-                    )}
-                    {unlocated.map((group) => (
-                      <FlagPopover
-                        key={groupKey(group)}
-                        flags={group}
-                        label={
-                          <>
-                            &nbsp;⚠&nbsp;{Array.from(new Set(group.map((f) => f.text))).join(" / ")}&nbsp;
-                          </>
-                        }
-                        isOpen={activeFlagId === groupKey(group)}
-                        onOpenChange={(open) => setActiveFlagId(open ? groupKey(group) : null)}
-                        onResolve={(replacement, lang) => resolveFlagGroup(group, replacement, lang)}
-                        fontSizePx={fontSizePx}
-                      />
-                    ))}
-                  </>
-                );
-              }
+              const layout = lineLayout.get(line.n);
+              // Narrowed to "null unless this line's own popover is the
+              // one that's open" -- NOT the raw activeFlagId -- so that
+              // opening/closing a popover only changes this prop for the
+              // (at most two) lines actually involved, not for all of
+              // them. See Line's own comment for why that's the whole
+              // point.
+              const groupKeysOnThisLine = layout
+                ? [...layout.segments.flatMap((s) => (s.group ? [groupKey(s.group)] : [])), ...layout.unlocated.map(groupKey)]
+                : [];
+              const activeGroupKey = activeFlagId !== null && groupKeysOnThisLine.includes(activeFlagId) ? activeFlagId : null;
+              const langTagText = langTagPrompt?.lineN === line.n ? langTagPrompt.text : null;
 
               return (
-                <Box
+                <Line
                   key={line.n}
-                  pos={top !== null ? "absolute" : "static"}
-                  // width is the column's own full width for a line with
-                  // no flags (nothing to interact with past the visible
-                  // edge), but an *unwrapped* line needs to size to its
-                  // own text instead -- a width:100% box can't be scrolled
-                  // into by the ancestor's overflow-x, since nothing about
-                  // it would ever report being wider than the column.
-                  style={{
-                    top: top ?? undefined,
-                    width: "max-content",
-                    minWidth: "100%",
-                    // Visual cue only (doesn't shift the line's own anchor
-                    // position, since that has to stay an exact multiple of
-                    // the page's uniform pitch) -- lets a reviewer confirm
-                    // at a glance whether a paragraph break the model
-                    // detected actually lines up with one on the page.
-                    paddingLeft: line.new_paragraph ? 20 : 0,
-                  }}
-                >
-                <Group gap={2} wrap="nowrap" align="flex-start">
-                  <Button
-                    size="compact-xs"
-                    variant="subtle"
-                    color="gray"
-                    title="Insert a line above this one (e.g. a date the transcription missed)"
-                    style={{ opacity: 0.35, minWidth: 18, padding: 0, fontSize: 11 }}
-                    onClick={() => insertLineBefore(line.n)}
-                  >
-                    +↑
-                  </Button>
-                  <Button
-                    size="compact-xs"
-                    variant={line.new_paragraph ? "light" : "subtle"}
-                    color={line.new_paragraph ? "blue" : "gray"}
-                    title={
-                      line.new_paragraph
-                        ? "Starts a new paragraph here -- click to merge with the previous line's paragraph"
-                        : "Continues the previous line's paragraph -- click to start a new paragraph here"
-                    }
-                    style={{ opacity: line.new_paragraph ? 0.7 : 0.35, minWidth: 18, padding: 0, fontSize: 11 }}
-                    onClick={() => toggleNewParagraph(line.n)}
-                  >
-                    ¶
-                  </Button>
-                  {line.inserted && (
-                    <Button
-                      size="compact-xs"
-                      variant="subtle"
-                      color="red"
-                      title="Remove this inserted line (e.g. an accidental duplicate)"
-                      style={{ opacity: 0.35, minWidth: 18, padding: 0, fontSize: 11 }}
-                      onClick={() => removeLine(line.n)}
-                    >
-                      ×
-                    </Button>
-                  )}
-                  {isEditing ? (
-                    <Group gap={4} wrap="nowrap" align="flex-start">
-                      <TextInput
-                        autoFocus
-                        ref={editingInputRef}
-                        value={line.text}
-                        onChange={(e) => setLineText(line.n, e.currentTarget.value)}
-                        onBlur={() => {
-                          // Mid-tag-flow for this line (the language
-                          // dropdown is open) -- don't exit edit mode out
-                          // from under it just because focus moved from
-                          // this input to that dropdown. onSelect exits
-                          // edit mode itself once tagging actually
-                          // completes.
-                          if (langTagPrompt?.lineN === line.n) return;
-                          setEditingLineN(null);
-                          if (projectId && current) autosaveLines(projectId, current.page_id, lines);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key !== "Enter") return;
-                          setEditingLineN(null);
-                          if (projectId && current) autosaveLines(projectId, current.page_id, lines);
-                        }}
-                        // `ch` is exactly one character's width in a
-                        // monospace font, so this sizes the input to
-                        // (approximately) the line's own length instead
-                        // of whatever small default width a bare <input>
-                        // gets inside a flex row -- without this, the
-                        // edit box used to end noticeably short of where
-                        // the line's own text actually ends.
-                        w={`${Math.max(line.text.length + 2, 10)}ch`}
-                        styles={{ input: { fontFamily: "monospace", fontSize: fontSizePx, minHeight: "unset", height: "auto", whiteSpace: "nowrap" } }}
-                      />
-                      {/* Select a word/phrase in the box above, then this --
-                          tags arbitrary text as non-English independent of
-                          whatever flags (if any) already exist on this line.
-                          onMouseDown prevents the default focus change a
-                          button click would otherwise cause, so the input
-                          never blurs and its selection survives long enough
-                          for the click handler to read it. No separate
-                          Popover wrapping the picker below -- Select already
-                          floats its own dropdown, and nesting it inside
-                          another floating-UI component (Popover) made the
-                          two components' independent "click outside closes
-                          me" detection race each other: picking an option
-                          rendered the Select's own portal looked like an
-                          *outside* click to the wrapping Popover, which
-                          closed (and reset the pending-tag state) a tick
-                          before the Select's own onChange ran. */}
-                      <Button
-                        size="xs"
-                        variant="subtle"
-                        title="Tag selected text as non-English"
-                        onMouseDown={(e) => {
-                          e.preventDefault();
-                          const input = editingInputRef.current;
-                          if (!input) return;
-                          const start = input.selectionStart ?? 0;
-                          const end = input.selectionEnd ?? 0;
-                          if (start === end) return;
-                          setLangTagPrompt({ lineN: line.n, text: line.text.slice(start, end) });
-                        }}
-                      >
-                        🌐
-                      </Button>
-                      {langTagPrompt?.lineN === line.n && (
-                        <Group gap="xs" wrap="nowrap" align="center">
-                          <Text size="xs" c="dimmed">
-                            Tag "{langTagPrompt.text}" as:
-                          </Text>
-                          <LanguageSelect
-                            value={null}
-                            onSelect={(code) => {
-                              if (!projectId || !current) return;
-                              api.createNonEnglishFlag(projectId, current.page_id, line.n, langTagPrompt.text, code).then((flag) => {
-                                setFlags((prev) => [...prev, flag]);
-                                setLangTagPrompt(null);
-                                setEditingLineN(null);
-                              });
-                            }}
-                          />
-                        </Group>
-                      )}
-                    </Group>
-                  ) : (
-                    <Text
-                      style={{
-                        fontFamily: "monospace",
-                        fontSize: fontSizePx,
-                        lineHeight: LINE_HEIGHT_RATIO,
-                        cursor: "text",
-                        paddingBlock: LINE_PADDING_BLOCK,
-                        whiteSpace: "nowrap",
-                      }}
-                      onClick={(e) => {
-                        pendingCursorPosRef.current = clickedCharIndex(e, line.text);
-                        setEditingLineN(line.n);
-                      }}
-                    >
-                      {content}
-                    </Text>
-                  )}
-                  <DateChip
-                    marker={lineMarker}
-                    candidate={lineCandidate}
-                    onConfirm={(iso, rawText) => confirmDateMarker(line.n, iso, rawText)}
-                    onRemove={() => lineMarker && removeDateMarker(lineMarker.id)}
-                    onDismiss={() => setDismissedCandidateLines((prev) => new Set(prev).add(line.n))}
-                  />
-                </Group>
-                </Box>
+                  line={line}
+                  layout={layout}
+                  isEditing={isEditing}
+                  top={top}
+                  fontSizePx={fontSizePx}
+                  lineMarker={lineMarker}
+                  lineCandidate={lineCandidate}
+                  activeGroupKey={activeGroupKey}
+                  langTagText={langTagText}
+                  editingInputRef={editingInputRef}
+                  onSetActiveGroup={setActiveFlagId}
+                  onResolveGroup={resolveFlagGroup}
+                  onStartEdit={startEditingLine}
+                  onTextChange={setLineText}
+                  onCommitEdit={commitLineEdit}
+                  onStartLangTag={startLangTag}
+                  onSelectLangTag={selectLangTag}
+                  onInsertBefore={insertLineBefore}
+                  onToggleNewParagraph={toggleNewParagraph}
+                  onRemoveLine={removeLine}
+                  onConfirmDateMarker={confirmDateMarker}
+                  onRemoveDateMarker={removeDateMarker}
+                  onDismissCandidate={dismissCandidate}
+                />
               );
             })}
           </Box>
