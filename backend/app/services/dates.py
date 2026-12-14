@@ -7,28 +7,31 @@ from __future__ import annotations
 
 from datetime import date
 
-from sqlalchemy import func
 from sqlalchemy.orm import Session
 
-from app.models import Entry, EntryPage, Page
+from app.models import Entry, EntryPage
+from app.services.notebook_pages import pages_with_seq_for_notebook
 
 
 def reflow_inferred_dates(db: Session, notebook_id: str) -> None:
     """Walks a notebook's entries in page order (by each entry's earliest
-    page `seq`) and re-propagates `inferred` dates forward from the most
-    recent `header` or `manual` date. Call this after any header-date edit,
-    per the rule that fixing a header date re-flows the inferred dates
-    that follow it.
+    page seq *within this notebook* -- see pages_with_seq_for_notebook,
+    which also covers pages pointed in from another project) and
+    re-propagates `inferred` dates forward from the most recent `header`
+    or `manual` date. Call this after any header-date edit, per the rule
+    that fixing a header date re-flows the inferred dates that follow it.
     """
-    entries = (
-        db.query(Entry)
-        .filter_by(notebook_id=notebook_id)
-        .join(EntryPage, EntryPage.entry_id == Entry.id)
-        .join(Page, Page.id == EntryPage.page_id)
-        .group_by(Entry.id)
-        .order_by(func.min(Page.seq))
-        .all()
-    )
+    seq_by_page_id = {page.id: seq for page, seq in pages_with_seq_for_notebook(db, notebook_id)}
+    entries = db.query(Entry).filter_by(notebook_id=notebook_id).all()
+    entry_pages = db.query(EntryPage).filter(EntryPage.entry_id.in_([e.id for e in entries])).all()
+    min_seq_by_entry: dict[str, float] = {}
+    for ep in entry_pages:
+        if ep.page_id not in seq_by_page_id:
+            continue
+        seq = seq_by_page_id[ep.page_id]
+        if seq < min_seq_by_entry.get(ep.entry_id, float("inf")):
+            min_seq_by_entry[ep.entry_id] = seq
+    entries.sort(key=lambda e: min_seq_by_entry.get(e.id, float("inf")))
 
     running_date: date | None = None
     for entry in entries:

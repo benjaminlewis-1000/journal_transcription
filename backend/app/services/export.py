@@ -12,6 +12,7 @@ from PIL import Image
 from sqlalchemy.orm import Session
 
 from app.models import Entry, EntryPage, Notebook, Page
+from app.services.notebook_pages import pages_with_seq_for_notebook
 
 # Camera-resolution originals would bloat the epub hugely if embedded
 # as-is -- downscale to this max height before embedding (phase-1.5 TODO
@@ -65,21 +66,29 @@ def export_epub(db: Session, notebook: Notebook, out_path: Path, edition: str = 
         .order_by(Entry.date.is_(None), Entry.date)
         .all()
     )
-    pages_by_id = {p.id: p for p in db.query(Page).filter_by(notebook_id=notebook.id).all()}
+    # Includes pages pointed in from another project, not just this
+    # notebook's own primary ones -- see pages_with_seq_for_notebook.
+    # `seq_by_id` is this page's position *within this notebook*; a
+    # pointer page's own Page.seq would reflect its primary notebook's
+    # ordering instead, so it's threaded through explicitly rather than
+    # read off `page.seq` anywhere below.
+    pages_with_seq = pages_with_seq_for_notebook(db, notebook.id)
+    pages_by_id = {page.id: page for page, _ in pages_with_seq}
+    seq_by_id = {page.id: seq for page, seq in pages_with_seq}
 
     # (anchor_seq, "entry", (entry, ordered entry_pages)) or
     # (anchor_seq, "image", page) -- sorted together below for "full".
     chapter_specs: list[tuple[float, str, object]] = []
     for entry in entries:
         entry_pages = db.query(EntryPage).filter_by(entry_id=entry.id).order_by(EntryPage.order).all()
-        seqs = [pages_by_id[ep.page_id].seq for ep in entry_pages if ep.page_id in pages_by_id]
+        seqs = [seq_by_id[ep.page_id] for ep in entry_pages if ep.page_id in seq_by_id]
         anchor_seq = min(seqs) if seqs else float("inf")
         chapter_specs.append((anchor_seq, "entry", (entry, entry_pages)))
 
     if edition == "full":
         for page in pages_by_id.values():
             if page.deferred and page.include_image:
-                chapter_specs.append((page.seq, "image", page))
+                chapter_specs.append((seq_by_id[page.id], "image", page))
         chapter_specs.sort(key=lambda spec: spec[0])
 
     chapters = []
@@ -89,14 +98,15 @@ def export_epub(db: Session, notebook: Notebook, out_path: Path, edition: str = 
             date_str = entry.date.isoformat() if entry.date else "Undated"
             body = entry.text.replace("\n", "<br/>")
             if edition == "full":
-                body += _entry_pages_html(book, pages_by_id, entry_pages)
+                body += _entry_pages_html(book, pages_by_id, seq_by_id, entry_pages)
             chapter = epub.EpubHtml(title=date_str, file_name=f"entry_{i:04d}.xhtml", lang="en")
             chapter.content = f"<h1>{date_str}</h1><p>{body}</p>"
         else:
             page = payload
-            book.add_item(_epub_image_item(page))
-            chapter = epub.EpubHtml(title=f"Page {page.seq}", file_name=f"image_{i:04d}.xhtml", lang="en")
-            chapter.content = f'<h1>Page {page.seq}</h1><img src="{_image_file_name(page)}" alt="page {page.seq}"/>'
+            seq = seq_by_id[page.id]
+            book.add_item(_epub_image_item(page, seq))
+            chapter = epub.EpubHtml(title=f"Page {seq}", file_name=f"image_{i:04d}.xhtml", lang="en")
+            chapter.content = f'<h1>Page {seq}</h1><img src="{_image_file_name(seq)}" alt="page {seq}"/>'
         book.add_item(chapter)
         chapters.append(chapter)
 
@@ -109,8 +119,8 @@ def export_epub(db: Session, notebook: Notebook, out_path: Path, edition: str = 
     return out_path
 
 
-def _image_file_name(page: Page) -> str:
-    return f"images/page_{page.seq:04d}.jpg"
+def _image_file_name(seq: int) -> str:
+    return f"images/page_{seq:04d}.jpg"
 
 
 def _downscaled_jpeg_bytes(image_path: str) -> bytes:
@@ -123,24 +133,25 @@ def _downscaled_jpeg_bytes(image_path: str) -> bytes:
     return buf.getvalue()
 
 
-def _epub_image_item(page: Page) -> epub.EpubImage:
-    item = epub.EpubImage(uid=f"img-page-{page.seq}", file_name=_image_file_name(page), media_type="image/jpeg")
+def _epub_image_item(page: Page, seq: int) -> epub.EpubImage:
+    item = epub.EpubImage(uid=f"img-page-{seq}", file_name=_image_file_name(seq), media_type="image/jpeg")
     item.content = _downscaled_jpeg_bytes(page.image_path)
     return item
 
 
-def _entry_pages_html(book: epub.EpubBook, pages_by_id: dict[str, Page], entry_pages: list[EntryPage]) -> str:
+def _entry_pages_html(book: epub.EpubBook, pages_by_id: dict[str, Page], seq_by_id: dict[str, int], entry_pages: list[EntryPage]) -> str:
     markers = []
     for ep in entry_pages:
         page = pages_by_id.get(ep.page_id)
         if page is None:
             continue
-        markers.append(f'<p><small>[page {page.seq}]</small></p>')
+        seq = seq_by_id[page.id]
+        markers.append(f'<p><small>[page {seq}]</small></p>')
         if page.include_image:
             # An "inset" image on an otherwise normally-transcribed page
             # -- independent of `deferred`, see Page.include_image.
-            book.add_item(_epub_image_item(page))
-            markers.append(f'<img src="{_image_file_name(page)}" alt="page {page.seq}"/>')
+            book.add_item(_epub_image_item(page, seq))
+            markers.append(f'<img src="{_image_file_name(seq)}" alt="page {seq}"/>')
     return "".join(markers)
 
 

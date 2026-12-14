@@ -5,8 +5,9 @@ show up in that project's own review/failed/deferred queues and be
 reachable through its own page routes, exactly as if it were primary,
 while never being duplicated or destroyed.
 """
-from app.models import Notebook, NotebookPage, OcrRun, Page, Project, ProjectMember, Run, Scan, User
+from app.models import DateMarker, Notebook, NotebookPage, OcrRun, Page, PageText, Project, ProjectMember, Run, Scan, User
 from app.services.project_delete import delete_project
+from app.services.stitch import stitch_notebook
 from tests.conftest import auth_headers
 
 AUTH_SUBJECT = "editor-a"
@@ -199,6 +200,59 @@ def test_deleting_the_pointing_project_leaves_the_owners_page_untouched(db_sessi
     assert survivor.notebook_id == owner_notebook.id
     assert db_session.query(NotebookPage).count() == 0
     assert db_session.get(Project, owner.id) is not None
+
+
+def test_stitching_a_pointer_only_notebook_still_produces_entries(db_session, tmp_path):
+    """The actual bug: a notebook made entirely of pages pointed in from
+    another project (see ingest.py's cross-project match) had zero
+    PRIMARY pages of its own, so stitch_notebook's old
+    `Page.filter_by(notebook_id=...)` query found nothing -- clicking
+    "Read" showed an empty notebook no matter how much reviewed text the
+    pointed-to pages actually had.
+    """
+    owner = Project(name="Owner", source_type="local", source_path_or_folder_id=str(tmp_path / "owner"))
+    db_session.add(owner)
+    db_session.flush()
+    owner_notebook = Notebook(project_id=owner.id, label="nb", sort_key="nb")
+    db_session.add(owner_notebook)
+    db_session.flush()
+
+    pages = []
+    for seq in (0, 1):
+        scan = Scan(notebook_id=owner_notebook.id, filename=f"s{seq}.jpg", source_ref=f"/x/s{seq}.jpg", file_hash=f"h{seq}")
+        db_session.add(scan)
+        db_session.flush()
+        page = Page(scan_id=scan.id, notebook_id=owner_notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status="reviewed")
+        db_session.add(page)
+        db_session.flush()
+        run = Run(page_id=page.id, engine="batch", model="test", raw_json={"lines": [{"n": 1, "text": f"page {seq} text", "new_paragraph": True}]})
+        db_session.add(run)
+        db_session.flush()
+        db_session.add(PageText(page_id=page.id, run_id=run.id, text=f"page {seq} text"))
+        pages.append(page)
+    db_session.add(DateMarker(page_id=pages[0].id, line_n=1, date=__import__("datetime").date(2010, 3, 25)))
+    db_session.commit()
+
+    pointer_project = Project(name="Pointer", source_type="local", source_path_or_folder_id=str(tmp_path / "pointer"))
+    db_session.add(pointer_project)
+    db_session.flush()
+    pointer_notebook = Notebook(project_id=pointer_project.id, label="nb2", sort_key="nb2")
+    db_session.add(pointer_notebook)
+    db_session.flush()
+    db_session.add(NotebookPage(notebook_id=pointer_notebook.id, page_id=pages[0].id, seq=0))
+    db_session.add(NotebookPage(notebook_id=pointer_notebook.id, page_id=pages[1].id, seq=1))
+    db_session.commit()
+
+    entries = stitch_notebook(db_session, pointer_notebook)
+
+    assert len(entries) == 1
+    assert entries[0].date.isoformat() == "2010-03-25"
+    assert "page 0 text" in entries[0].text
+    assert "page 1 text" in entries[0].text
+    # The owning notebook's own stitch is completely unaffected -- same
+    # pages, same primary seq, independent of the pointer notebook's run.
+    owner_entries = stitch_notebook(db_session, owner_notebook)
+    assert len(owner_entries) == 1
 
 
 def test_cannot_undo_a_split_on_a_page_another_project_already_points_at(client, db_session, tmp_path):

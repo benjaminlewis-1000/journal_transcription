@@ -87,6 +87,28 @@ def test_admin_sees_their_own_project_and_ones_they_are_a_member_of(client, db_s
     assert owned["name"] == "Mine"
 
 
+def test_list_my_projects_orders_oldest_first(client, db_session):
+    admin_headers = auth_headers("root", "journal-admins")
+    first = client.post(
+        "/projects",
+        json={"name": "First", "source_type": "local", "source_path_or_folder_id": "/a", "languages": []},
+        headers=admin_headers,
+    ).json()
+    second = client.post(
+        "/projects",
+        json={"name": "Second", "source_type": "local", "source_path_or_folder_id": "/b", "languages": []},
+        headers=admin_headers,
+    ).json()
+    third = client.post(
+        "/projects",
+        json={"name": "Third", "source_type": "local", "source_path_or_folder_id": "/c", "languages": []},
+        headers=admin_headers,
+    ).json()
+
+    resp = client.get("/projects", headers=admin_headers)
+    assert [p["id"] for p in resp.json()] == [first["id"], second["id"], third["id"]]
+
+
 def test_archived_project_disappears_from_listings(client, db_session):
     admin_headers = auth_headers("root", "journal-admins")
     project = client.post(

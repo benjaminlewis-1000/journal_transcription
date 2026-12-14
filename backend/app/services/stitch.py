@@ -27,6 +27,7 @@ from datetime import date
 from sqlalchemy.orm import Session
 
 from app.models import Entry, EntryPage, Notebook, Page, PageText
+from app.services.notebook_pages import pages_with_seq_for_notebook
 from app.services.pages_review import assemble_paragraph_text, effective_lines, segment_lines
 
 
@@ -60,12 +61,14 @@ READY_FOR_STITCH = {"reviewed"}
 
 
 def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> list[Entry]:
-    pages = (
-        db.query(Page)
-        .filter_by(notebook_id=notebook.id)
-        .order_by(Page.seq)
-        .all()
-    )
+    # Includes pages pointed in from another project (see
+    # app/services/notebook_pages.py), not just this notebook's own
+    # primary pages -- `seq_by_id` carries each one's position *within
+    # this notebook* (a pointer page's own Page.seq reflects its
+    # primary notebook's ordering instead, and must never be read here).
+    pages_with_seq = pages_with_seq_for_notebook(db, notebook.id)
+    pages = [page for page, _ in pages_with_seq]
+    seq_by_id = {page.id: seq for page, seq in pages_with_seq}
 
     stitchable = [page for page in pages if page.status in READY_FOR_STITCH]
     pages_by_id = {page.id: page for page in pages}
@@ -100,7 +103,7 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
                 sep = "\n"
                 addition = seg_text
             page = pages_by_id.get(page_id)
-            page_breaks.append({"offset": len(base) + len(sep), "page_seq": page.seq if page else None})
+            page_breaks.append({"offset": len(base) + len(sep), "page_seq": seq_by_id.get(page_id) if page else None})
             text_so_far = base + sep + addition
 
         row = Entry(
@@ -140,7 +143,8 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
     prev_seq: int | None = None
     gap_pending = False
     for page in stitchable:
-        if prev_seq is not None and page.seq != prev_seq + 1:
+        seq = seq_by_id[page.id]
+        if prev_seq is not None and seq != prev_seq + 1:
             # At least one page between the last one actually stitched
             # and this one was skipped (not reviewed, deferred, or stuck
             # -- see `stitchable` above) -- there's no way to know this
@@ -152,7 +156,7 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
                 entries.append(flush(open_entry))
                 open_entry = None
             gap_pending = True
-        prev_seq = page.seq
+        prev_seq = seq
 
         page_text: PageText | None = page.text
         if page_text is None:

@@ -70,6 +70,27 @@ def notebook_membership_clause(db: Session, notebook_id: str):
     )
 
 
+def pages_with_seq_for_notebook(db: Session, notebook_id: str) -> list[tuple[Page, int]]:
+    """Every page visible to this notebook -- its own primary pages
+    (`Page.seq`) plus anything pointed in from another project
+    (`NotebookPage.seq`) -- as (page, seq) pairs, seq-ordered.
+
+    Deliberately returns pairs rather than mutating `page.seq` itself:
+    a pointer's seq is only valid *within this notebook*, and writing it
+    onto the page's own mapped `seq` column would silently corrupt that
+    page's real primary ordering the next time anything commits. Every
+    caller that needs "this notebook's page order" (stitch.py, dates.py,
+    entries.py, export.py) must go through this, carrying the seq
+    alongside the page rather than reading `page.seq` directly once a
+    pointer page might be in the mix.
+    """
+    primary = [(p, p.seq) for p in db.query(Page).filter_by(notebook_id=notebook_id).all()]
+    pointer = [
+        (np.page, np.seq) for np in db.query(NotebookPage).filter_by(notebook_id=notebook_id).all()
+    ]
+    return sorted(primary + pointer, key=lambda t: t[1])
+
+
 def resolve_display_notebook(db: Session, page: Page, project_id: str, notebook_id: str | None = None) -> tuple[str, str, int]:
     """Which (notebook_id, notebook_label, seq) to show for this page
     within this project's (and, if given, this notebook's) context --

@@ -210,23 +210,37 @@ def ingest_drive_folder(db: Session, project: Project, on_progress: ProgressCall
     if on_progress:
         on_progress(IngestProgress(phase="adding", total_files=total, processed_files=0))
 
+    # Whether this source has ANY real subfolder at all -- distinguishes
+    # "a source organized into subfolders, with a few stray loose files
+    # at the root" (those stray files fall back to filename-prefix
+    # grouping below) from "a source that's entirely flat" (confirmed
+    # live, 2026-12-14: with no separator before a scan counter, e.g.
+    # "sixth0001.jpg", "sixth0002.jpg", ..., filename-prefix grouping
+    # put every single file in its own notebook -- a flat source has
+    # nothing to split by at all, so it's one notebook for the whole
+    # project instead).
+    any_subfoldered = any(folder_name for folder_name, _ in candidates)
+
     for i, (folder_name, drive_file) in enumerate(candidates, start=1):
         local_path = cache_dir / drive_file.name
 
-        # A file sitting directly in the configured root folder (no
-        # containing subfolder) has nothing to group by in "subfolder"
-        # mode, so it falls back to the filename-prefix rule instead.
-        label = (
-            folder_name
-            if project.grouping_rule == "subfolder" and folder_name
-            # Forced to "prefix" here, not project.grouping_rule -- in
-            # "subfolder" mode, group_key() assumes the caller already
-            # resolved a subfolder name and just passes it straight
-            # through, so calling it with "subfolder" again on a bare
-            # filename (no containing folder to use) would return the
-            # filename completely unprocessed instead of a real group.
-            else group_key(drive_file.name, "prefix")
-        )
+        if project.grouping_rule == "subfolder":
+            if folder_name:
+                label = folder_name
+            elif any_subfoldered:
+                # A stray loose file among otherwise-subfoldered content
+                # -- forced to "prefix" here, not project.grouping_rule:
+                # group_key() in "subfolder" mode assumes the caller
+                # already resolved a subfolder name and just passes it
+                # straight through, so calling it with "subfolder" again
+                # on a bare filename (no containing folder to use) would
+                # return the filename completely unprocessed instead of
+                # a real group.
+                label = group_key(drive_file.name, "prefix")
+            else:
+                label = project.name
+        else:
+            label = group_key(drive_file.name, project.grouping_rule)
         notebook = _get_or_create_notebook(db, project, label)
 
         existing = db.query(Scan).filter_by(drive_file_id=drive_file.id).one_or_none()

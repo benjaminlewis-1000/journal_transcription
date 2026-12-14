@@ -7,9 +7,10 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, require_project_role
 from app.config import get_settings
 from app.db import get_db
-from app.models import Entry, Notebook, Page
+from app.models import Entry, Notebook
 from app.schemas import EntryOut
 from app.services import export as export_service
+from app.services.notebook_pages import pages_with_seq_for_notebook
 from app.services.pages_review import assemble_paragraph_text, effective_lines, segment_lines
 from app.services.stitch import stitch_notebook
 
@@ -41,10 +42,14 @@ def list_entries(project_id: str, notebook_id: str, current: CurrentUser = Depen
     if notebook is None or notebook.project_id != project_id:
         raise HTTPException(status_code=404)
     entries = db.query(Entry).filter_by(notebook_id=notebook_id).all()
-    pages_by_id = {page.id: page for page in db.query(Page).filter_by(notebook_id=notebook_id).all()}
+    # Includes pages pointed in from another project, not just this
+    # notebook's own primary ones -- see pages_with_seq_for_notebook.
+    pages_with_seq = pages_with_seq_for_notebook(db, notebook_id)
+    pages_by_id = {page.id: page for page, _ in pages_with_seq}
+    seq_by_id = {page.id: seq for page, seq in pages_with_seq}
 
     def anchor_seq(entry: Entry) -> float:
-        seqs = [pages_by_id[ep.page_id].seq for ep in entry.entry_pages if ep.page_id in pages_by_id]
+        seqs = [seq_by_id[ep.page_id] for ep in entry.entry_pages if ep.page_id in seq_by_id]
         return min(seqs) if seqs else float("inf")
 
     entries.sort(key=anchor_seq)
@@ -60,7 +65,7 @@ def list_entries(project_id: str, notebook_id: str, current: CurrentUser = Depen
             segments.append(
                 {
                     "page_id": page.id,
-                    "page_seq": page.seq,
+                    "page_seq": seq_by_id.get(page.id),
                     "start_line": ep.start_line,
                     "end_line": ep.end_line,
                     "text": assemble_paragraph_text(seg_lines),

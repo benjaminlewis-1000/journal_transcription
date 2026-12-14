@@ -158,6 +158,50 @@ def test_a_file_directly_in_the_root_falls_back_to_prefix_grouping_in_subfolder_
     assert notebooks == {"Journal 1", "loose"}
 
 
+def test_an_entirely_flat_drive_source_becomes_one_notebook_not_one_per_file(db_session, monkeypatch, tmp_path):
+    """The actual bug: with "subfolder" grouping and files sitting
+    directly in the root with no separator before their scan counter
+    (e.g. "sixth0001.jpg", "sixth0002.jpg", ...), filename-prefix
+    grouping (the loose-file fallback) put every single file in its own
+    notebook. An entirely flat source has nothing to group by subfolder
+    at all -- it should be one notebook for the whole project instead.
+    """
+    tree = {
+        "root": {
+            "files": [_FakeDriveFile("a1", "sixth0001.jpg"), _FakeDriveFile("a2", "sixth0002.jpg"), _FakeDriveFile("a3", "sixth0003.jpg")],
+            "folders": [],
+        }
+    }
+    _patch_drive(monkeypatch, tree, tmp_path)
+    project = _make_project(db_session, grouping_rule="subfolder")
+
+    outcome = ingest_drive_folder(db_session, project)
+
+    assert len(outcome.new_scans) == 3
+    notebooks = db_session.query(Notebook).filter_by(project_id=project.id).all()
+    assert len(notebooks) == 1
+    assert notebooks[0].label == project.name
+    assert {s.notebook_id for s in outcome.new_scans} == {notebooks[0].id}
+
+
+def test_a_stray_loose_file_among_subfoldered_content_still_falls_back_to_prefix(db_session, monkeypatch, tmp_path):
+    """Not the flat-source case above -- real subfolders exist
+    elsewhere in this source, so a loose file at the root is the
+    exception, not the rule, and keeps grouping by filename prefix.
+    """
+    tree = {
+        "root": {"files": [_FakeDriveFile("a1", "loose_0001.jpg")], "folders": [_FakeDriveFolder("j1", "Journal 1")]},
+        "j1": {"files": [_FakeDriveFile("b1", "first0001.jpg")], "folders": []},
+    }
+    _patch_drive(monkeypatch, tree, tmp_path)
+    project = _make_project(db_session, grouping_rule="subfolder")
+
+    ingest_drive_folder(db_session, project)
+
+    notebooks = {n.label for n in db_session.query(Notebook).filter_by(project_id=project.id).all()}
+    assert notebooks == {"Journal 1", "loose"}
+
+
 def test_folder_entries_themselves_are_never_mistaken_for_scans(db_session, monkeypatch, tmp_path):
     """list_files has no mimeType filter, so a folder could in principle
     show up in its own listing too -- confirms that path still can't

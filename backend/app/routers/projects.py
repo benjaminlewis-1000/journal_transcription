@@ -19,7 +19,12 @@ def list_my_projects(current: CurrentUser = Depends(get_current_user), db: Sessi
     unrelated admin having blanket visibility into another admin's
     private projects would defeat the point of that separation.
     """
-    return db.query(Project).filter(Project.id.in_(visible_project_ids(db, current))).all()
+    return (
+        db.query(Project)
+        .filter(Project.id.in_(visible_project_ids(db, current)))
+        .order_by(Project.created_at)
+        .all()
+    )
 
 
 @router.post("", response_model=ProjectOut)
