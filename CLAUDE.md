@@ -30,6 +30,44 @@ configured. This was tried once (automatic Batch fallback when
 `cli_credential_error` was set) and explicitly reverted at the user's
 request — don't reintroduce it.
 
+## Don't theorize fixes for reported bugs — measure, or ask, first
+
+Confirmed live (2026-12-14): asked to fix review-screen sluggishness, Claude
+read the code, guessed the cause, and shipped a fix. It didn't help. Claude
+read the code again, guessed a second cause, and shipped a second fix — still
+reading code and theorizing, never actually measuring anything or asking the
+user what they were seeing. When the user explicitly said "let's talk it over
+before you jump into design," Claude kept editing code in that same turn
+anyway — agreeing in words while ignoring it in practice. Only on the third
+round, after being told to stop, did an actual look at the full click-path
+(not just the one function already suspected) turn up a real second bug the
+first two fixes had missed entirely.
+
+Rules this sets, applying to any bug report where the cause isn't obvious
+from a single read of the directly-relevant code (performance complaints
+especially, since "it's slow" has no stack trace to point at):
+
+- **A fix attempt that doesn't resolve the reported problem is a stop sign,
+  not a retry prompt.** One failed theory-based fix means the theory was
+  wrong. Don't immediately reach for a second theory — get a real
+  measurement (ask for profiler output, ask for a precise repro, ask what
+  specifically was observed) or ask the user directly before touching code
+  again.
+- **When the user says "let's talk about it" / "let's figure it out" /
+  anything indicating they want to discuss before more changes, stop editing
+  immediately — including mid-turn, including changes already "in flight."**
+  Finish the sentence, don't finish the edit. Saying "let's pause and
+  discuss" while continuing to call Edit is worse than not offering to pause
+  at all.
+- **Before claiming a performance fix worked, verify it, or say plainly that
+  it's unverified.** Reading code and reasoning "this should be faster" is
+  not the same as confirming it is — don't present a guess as a fix.
+- **Read the whole path the user is actually describing, not just the
+  function already suspected.** The real bug here was one component away
+  from where two rounds of fixes had been focused — found immediately once
+  the actual click target was read end-to-end instead of re-examining the
+  same memoization logic a third time.
+
 ## Git
 
 Commit frequently rather than batching many unrelated changes into one
