@@ -125,6 +125,30 @@ describe("TranscriptionReview", () => {
     );
   });
 
+  it("keeps another line's flagged word intact and clickable while typing in this one", async () => {
+    // The actual bug: layoutLineFlags's fuzzy-match fallback re-ran for
+    // every flagged line on every keystroke anywhere on the page,
+    // dragging typing itself down. Frozen via layoutLines (only synced
+    // once editing starts/switches/ends, never mid-keystroke) -- this
+    // doesn't prove the timing, but does prove line 1's flag survives
+    // several keystrokes in line 2 untouched and still resolvable.
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await user.click(await screen.findByText("second line"));
+    const input = await screen.findByDisplayValue("second line");
+    await user.type(input, " plus more");
+
+    expect(screen.getByText("wrld")).toBeInTheDocument();
+    await user.click(screen.getByText("wrld"));
+    await user.click(await screen.findByRole("button", { name: "world" }));
+    expect(await screen.findByText("world")).toBeInTheDocument();
+  });
+
   it("clicking a line to edit it places the cursor at the clicked point, not wherever focus defaults to", async () => {
     // jsdom has neither of the precise caret-position DOM APIs real
     // browsers use here, and its getBoundingClientRect always reports a

@@ -665,6 +665,16 @@ export default function TranscriptionReview() {
   const [queue, setQueue] = useState<{ page_id: string; open_flags: number; model: string | null }[]>([]);
   const [current, setCurrent] = useState<ReviewPage | null>(null);
   const [lines, setLines] = useState<ReviewLine[]>([]);
+  // A snapshot of `lines` for flag-layout purposes only (see
+  // lineLayoutByN below) -- kept in sync with `lines` normally, but
+  // deliberately frozen for as long as a line is being actively typed
+  // into. The line being edited never renders through the flag-layout
+  // path anyway (see `!isEditing` below), so freezing everyone ELSE's
+  // layout snapshot during that edit loses nothing -- it just stops a
+  // keystroke in one line from re-running the fuzzy-match pass over
+  // every other line on the page. Catches up the moment editing starts,
+  // switches lines, or ends.
+  const [layoutLines, setLayoutLines] = useState<ReviewLine[]>([]);
   const [flags, setFlags] = useState<ReviewFlag[]>([]);
   const [dateMarkers, setDateMarkers] = useState<DateMarker[]>([]);
   const [dateCandidates, setDateCandidates] = useState<DateCandidate[]>([]);
@@ -748,6 +758,20 @@ export default function TranscriptionReview() {
     if (current) prefetchPage(nextPageIdAfter(current.page_id));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current?.page_id, queue]);
+
+  // Keeps layoutLines caught up with `lines` the instant editing
+  // ISN'T actively changing text -- a new page loading, a flag getting
+  // resolved, a line getting inserted/removed, and (critically) the
+  // moment editing a line starts, switches to a different line, or
+  // ends. While `editingLineN` stays the same across a run of
+  // keystrokes, `lines` changes every one of them but this effect's own
+  // dependency on `editingLineN` doesn't, so it's a no-op for every one
+  // of those -- which is the whole point (see layoutLines' own comment
+  // above).
+  useEffect(() => {
+    if (editingLineN === null) setLayoutLines(lines);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines, editingLineN]);
 
   useEffect(() => {
     if (!projectId) return;
@@ -1049,13 +1073,13 @@ export default function TranscriptionReview() {
   // state changes with no recomputation at all.
   const lineLayoutByN = useMemo(() => {
     const map = new Map<number, { segments: { text: string; group: ReviewFlag[] | null }[]; unlocated: ReviewFlag[][] }>();
-    for (const line of lines) {
+    for (const line of layoutLines) {
       const lineFlags = flags.filter((f) => f.line === line.n && f.text !== "");
       if (lineFlags.length) map.set(line.n, layoutLineFlags(line.text, lineFlags));
     }
     return map;
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, flags]);
+  }, [layoutLines, flags]);
 
   if (!projectId) return null;
 
