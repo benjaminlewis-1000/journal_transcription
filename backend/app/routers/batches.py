@@ -4,9 +4,10 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, require_project_role
 from app.config import get_settings
 from app.db import get_db
-from app.models import Batch, Page, Project, Scan
+from app.models import Batch, Notebook, Page, Project, Scan
 from app.services.batch_collect import collect_batch_results
 from app.services.batch_submit import submit_ready_pages, submit_ready_pages_via_cli
+from app.services.notebook_pages import notebook_membership_clause, project_membership_clause
 from app.services.transcribe import TranscriptionDisabledError
 
 router = APIRouter(prefix="/projects/{project_id}/batches", tags=["batches"])
@@ -19,9 +20,13 @@ def ready_count(project_id: str, notebook_id: str | None = None, current: Curren
     """
     project = db.get(Project, project_id)
     settings = get_settings(project.credential_owner_id)
-    base_query = db.query(Page).filter(Page.notebook.has(project_id=project_id), Page.status == "ready")
+    base_query = (
+        db.query(Page)
+        .join(Notebook, Page.notebook_id == Notebook.id)
+        .filter(project_membership_clause(db, project_id), Page.status == "ready")
+    )
     if notebook_id:
-        base_query = base_query.filter(Page.notebook_id == notebook_id)
+        base_query = base_query.filter(notebook_membership_clause(db, notebook_id))
 
     # Excludes deferred pages (covers/doodles a human marked as not
     # worth transcribing) -- confirmed live (2026-12-14): without this,

@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from app.config import Settings
-from app.models import Notebook, Project, Scan
+from app.models import Notebook, NotebookPage, Page, Project, Scan
 from app.services.ingest import ingest_drive_folder
 
 
@@ -229,3 +229,74 @@ def test_a_second_rescan_while_still_pending_does_not_re_flag(db_session, monkey
 
     third = ingest_drive_folder(db_session, project)
     assert third.changed_files == []  # already pending -- don't pile up duplicate warnings
+
+
+def test_a_second_project_pointed_at_an_already_ingested_file_gets_a_pointer_not_a_duplicate(db_session, monkeypatch, tmp_path):
+    """The actual bug (confirmed live, 2026-12-14): a second project
+    pointed at a Drive folder another project had already ingested saw
+    every file as "already ingested" (via the global drive_file_id
+    lookup) and silently skipped all of them, reporting "0 new scans"
+    with no explanation and no way for the second project to ever see
+    those pages. Fixed by pointing the second project's notebook at the
+    first project's already-created Scan/Page via NotebookPage instead
+    of creating a duplicate Scan (and, if already transcribed, a
+    duplicate paid transcription call) -- see
+    app/services/notebook_pages.py.
+    """
+    tree = {"root": {"files": [_FakeDriveFile("a1", "page_0001.jpg")], "folders": []}}
+    _patch_drive(monkeypatch, tree, tmp_path)
+    project_a = _make_project(db_session)
+    project_b = _make_project(db_session)
+
+    outcome_a = ingest_drive_folder(db_session, project_a)
+    assert len(outcome_a.new_scans) == 1
+    scan = outcome_a.new_scans[0]
+    notebook_a = db_session.get(Notebook, scan.notebook_id)
+    page = Page(scan_id=scan.id, notebook_id=notebook_a.id, seq=0, side="single", image_path="/x/p.jpg", status="transcribed")
+    db_session.add(page)
+    db_session.commit()
+
+    outcome_b = ingest_drive_folder(db_session, project_b)
+
+    assert outcome_b.new_scans == []  # no duplicate Scan created
+    assert db_session.query(Scan).count() == 1  # still just the one scan, period
+    notebook_b = db_session.query(Notebook).filter_by(project_id=project_b.id).one()
+    pointer = db_session.query(NotebookPage).filter_by(notebook_id=notebook_b.id, page_id=page.id).one()
+    assert pointer.seq == 0
+
+
+def test_the_pointer_is_not_duplicated_on_a_later_rescan(db_session, monkeypatch, tmp_path):
+    tree = {"root": {"files": [_FakeDriveFile("a1", "page_0001.jpg")], "folders": []}}
+    _patch_drive(monkeypatch, tree, tmp_path)
+    project_a = _make_project(db_session)
+    project_b = _make_project(db_session)
+
+    outcome_a = ingest_drive_folder(db_session, project_a)
+    scan = outcome_a.new_scans[0]
+    page = Page(scan_id=scan.id, notebook_id=scan.notebook_id, seq=0, side="single", image_path="/x/p.jpg", status="ready")
+    db_session.add(page)
+    db_session.commit()
+
+    ingest_drive_folder(db_session, project_b)
+    ingest_drive_folder(db_session, project_b)  # a second rescan
+
+    notebook_b = db_session.query(Notebook).filter_by(project_id=project_b.id).one()
+    assert db_session.query(NotebookPage).filter_by(notebook_id=notebook_b.id, page_id=page.id).count() == 1
+
+
+def test_a_second_project_gets_nothing_to_point_at_yet_if_the_scan_has_no_pages(db_session, monkeypatch, tmp_path):
+    """The source scan hasn't been through Split Review yet (no Page(s)
+    exist for it) -- nothing to point at this tick; picked up on a
+    later one once it has, same as any other in-progress ingest.
+    """
+    tree = {"root": {"files": [_FakeDriveFile("a1", "page_0001.jpg")], "folders": []}}
+    _patch_drive(monkeypatch, tree, tmp_path)
+    project_a = _make_project(db_session)
+    project_b = _make_project(db_session)
+
+    ingest_drive_folder(db_session, project_a)  # creates the Scan, no Page yet
+    outcome_b = ingest_drive_folder(db_session, project_b)
+
+    assert outcome_b.new_scans == []
+    notebook_b = db_session.query(Notebook).filter_by(project_id=project_b.id).one()
+    assert db_session.query(NotebookPage).filter_by(notebook_id=notebook_b.id).count() == 0

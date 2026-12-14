@@ -14,7 +14,7 @@ from datetime import datetime, timedelta
 
 from app.config import get_settings
 from app.db import SessionLocal
-from app.models import Batch, Notebook, OcrRun, Page, Project, Scan
+from app.models import Batch, Notebook, NotebookPage, OcrRun, Page, Project, Scan
 from app.routers.scans import score_pending_scans
 
 logging.basicConfig(level=logging.INFO)
@@ -369,26 +369,49 @@ def run_vision_ocr_pending(db) -> None:
     """
     from app.services.vision_ocr import run_vision_ocr
 
-    pages = (
-        db.query(Page)
+    base_filter = (OcrRun.id.is_(None), Page.status != "split_pending", Page.deferred.is_(False))
+    # A page pointed into another project (see
+    # app/services/notebook_pages.py) needs OCR run exactly once, but
+    # whichever project has Vision enabled should be able to pay for
+    # it -- not just the page's own primary-owning project -- so this
+    # unions the primary-owner pairing with every pointer pairing
+    # rather than only joining through Page.notebook_id.
+    primary_pages = (
+        db.query(Page, Project)
         .join(Notebook, Notebook.id == Page.notebook_id)
         .join(Project, Project.id == Notebook.project_id)
         .outerjoin(OcrRun, OcrRun.page_id == Page.id)
-        .filter(OcrRun.id.is_(None), Page.status != "split_pending", Page.deferred.is_(False))
-        .add_entity(Project)
-        .all()
+        .filter(*base_filter)
     )
+    pointer_pages = (
+        db.query(Page, Project)
+        .join(NotebookPage, NotebookPage.page_id == Page.id)
+        .join(Notebook, Notebook.id == NotebookPage.notebook_id)
+        .join(Project, Project.id == Notebook.project_id)
+        .outerjoin(OcrRun, OcrRun.page_id == Page.id)
+        .filter(*base_filter)
+    )
+    pages = primary_pages.all() + pointer_pages.all()
 
     settings_by_owner: dict[str | None, "object"] = {}
     processed = 0
+    # A page visible to two projects appears twice above -- attempted
+    # at most once per tick regardless of how many projects could pay
+    # for it, so a shared page never gets OCR'd (and billed) twice back
+    # to back just because a second project's pairing came up right
+    # after the first succeeded or failed.
+    attempted_page_ids: set[str] = set()
     for page, project in pages:
         if processed >= VISION_OCR_BATCH_SIZE:
             break
+        if page.id in attempted_page_ids:
+            continue
         owner_id = project.credential_owner_id
         if owner_id not in settings_by_owner:
             settings_by_owner[owner_id] = get_settings(owner_id)
         if not settings_by_owner[owner_id].google_vision_enabled:
             continue
+        attempted_page_ids.add(page.id)
         try:
             run_vision_ocr(db, page, owner_id)
             processed += 1

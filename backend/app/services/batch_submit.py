@@ -27,8 +27,9 @@ from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Batch, Page, Project, Run, Scan
+from app.models import Batch, Notebook, Page, Project, Run, Scan
 from app.services.cli_usage import check_cli_usage_caps, record_cli_call
+from app.services.notebook_pages import notebook_membership_clause, project_membership_clause
 from app.services.transcribe import (
     BatchEngine,
     CliEngine,
@@ -177,15 +178,16 @@ def _gather_submittable_pages(
     query = (
         db.query(Page)
         .join(Scan, Page.scan_id == Scan.id)
+        .join(Notebook, Page.notebook_id == Notebook.id)
         .filter(
-            Page.notebook.has(project_id=project.id),
+            project_membership_clause(db, project.id),
             Page.status == "ready",
             Page.deferred.is_(False),
             Scan.human_reviewed.is_(True),
         )
     )
     if notebook_id:
-        query = query.filter(Page.notebook_id == notebook_id)
+        query = query.filter(notebook_membership_clause(db, notebook_id))
     if scan_ids:
         query = query.filter(Scan.id.in_(scan_ids))
     pages = query.order_by(Page.created_at.asc()).all()

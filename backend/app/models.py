@@ -262,6 +262,47 @@ class Page(Base):
     text: Mapped["PageText"] = relationship(back_populates="page", uselist=False)
     ocr_runs: Mapped[list["OcrRun"]] = relationship(back_populates="page")
     date_markers: Mapped[list["DateMarker"]] = relationship(back_populates="page", order_by="DateMarker.line_n")
+    notebook_pages: Mapped[list["NotebookPage"]] = relationship(back_populates="page")
+
+
+class NotebookPage(Base):
+    """A page's PRIMARY home is still `Page.notebook_id`/`Page.seq` --
+    the notebook that actually ingested/split it, and stays exactly
+    where it was first ingested forever (see CLAUDE.md's multi-project
+    note). This table is for every ADDITIONAL notebook -- almost always
+    in a *different* project -- that references the same already-
+    ingested (and maybe already-transcribed) page without re-ingesting
+    it or re-paying for its transcription. Written by ingest.py when a
+    Drive file it's about to ingest already has a Scan/Page(s) owned by
+    a different project (see ingest_drive_folder's cross-project
+    match). Never contains a row for a page's own primary notebook_id --
+    that relationship is expressed by Page.notebook_id alone.
+
+    Deliberately does NOT get its own stitching/entries -- `stitch.py`,
+    `export.py`, and `dates.py` only ever walk a notebook's PRIMARY
+    pages (`Page.notebook_id`), so a pointed-to page shows up in Split
+    Review/Transcription Review/Failed/Deferred for every notebook that
+    points to it (see app/services/notebook_pages.py), but its own
+    entries/reading view and exports are still built only by whichever
+    notebook actually owns it.
+
+    Editing this page's text, flags, or status from ANY notebook that
+    can see it changes what every other notebook sees too -- there's
+    only one Page/Run/PageText row, by design (see the "pages should
+    show up in both projects... don't make it duplicate effort" decision
+    this was built for) -- not an independent copy per notebook.
+    """
+
+    __tablename__ = "notebook_pages"
+
+    notebook_id: Mapped[str] = mapped_column(ForeignKey("notebooks.id"), primary_key=True)
+    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), primary_key=True)
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    __table_args__ = (UniqueConstraint("notebook_id", "seq", name="uq_notebook_page_pointer_seq"),)
+
+    notebook: Mapped["Notebook"] = relationship()
+    page: Mapped["Page"] = relationship(back_populates="notebook_pages")
 
 
 class Batch(Base):

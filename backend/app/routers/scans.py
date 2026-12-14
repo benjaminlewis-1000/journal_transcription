@@ -10,8 +10,9 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, require_project_role
 from app.config import get_settings
 from app.db import get_db
-from app.models import Notebook, OcrRun, OcrWord, Page, PageText, Project, Scan
+from app.models import Notebook, NotebookPage, OcrRun, OcrWord, Page, PageText, Project, Scan
 from app.schemas import ApproveSplitBody, LayoutFix, RotationFix, SplitFix
+from app.services.notebook_pages import next_notebook_seq
 from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_split, split_image
 
 router = APIRouter(prefix="/projects/{project_id}/scans", tags=["scans"])
@@ -108,9 +109,12 @@ def _next_seq(db: Session, notebook_id: str) -> int:
     otherwise not see pages added earlier in the same uncommitted
     batch (score_pending_scans / approve_row looping over several
     scans in one notebook before a single final commit), and hand out
-    the same seq twice.
+    the same seq twice. Shares its counting space with pointer rows
+    (see app/services/notebook_pages.py) so a page ingest.py points
+    into this notebook later can never collide with a page actually
+    created here.
     """
-    return db.query(Page).filter_by(notebook_id=notebook_id).count()
+    return next_notebook_seq(db, notebook_id)
 
 
 def _split_and_create_pages(db: Session, scan: Scan, split_x: int) -> list[Page]:
@@ -339,10 +343,13 @@ def fix_rotation(project_id: str, body: RotationFix, current: CurrentUser = Depe
 
 def _ensure_pages_untouched(db: Session, scan: Scan) -> list[Page]:
     """Refuses (raises) if any existing page for this scan has
-    transcription or review progress -- discarding that silently would
-    be a real loss, not just an undo of an auto-guess. Returns the
-    pages (still `ready`, no text) for a caller that wants to act on
-    them next.
+    transcription or review progress, OR is pointed into by another
+    notebook (see app/services/notebook_pages.py) -- discarding either
+    silently would be a real loss, not just an undo of an auto-guess:
+    the former loses this project's own work, the latter would delete a
+    page a *different* project still depends on out from under it.
+    Returns the pages (still `ready`, no text, no pointers) for a caller
+    that wants to act on them next.
     """
     pages = db.query(Page).filter_by(scan_id=scan.id).all()
     for page in pages:
@@ -350,6 +357,11 @@ def _ensure_pages_untouched(db: Session, scan: Scan) -> list[Page]:
             raise HTTPException(
                 status_code=400,
                 detail="This scan already has a page with transcription or review progress -- can't undo it automatically.",
+            )
+        if db.query(NotebookPage).filter_by(page_id=page.id).first() is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="Another project already points at this page -- can't undo it automatically.",
             )
     return pages
 

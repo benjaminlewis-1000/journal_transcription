@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.models import Notebook, Page, Project
+from app.services.notebook_pages import project_membership_clause
 
 
 @dataclass
@@ -195,7 +196,7 @@ def _check_transcription_failures(db: Session, projects: list[Project]) -> list[
         count = (
             db.query(Page)
             .join(Notebook, Page.notebook_id == Notebook.id)
-            .filter(Notebook.project_id == project.id, Page.status == "errored")
+            .filter(project_membership_clause(db, project.id), Page.status == "errored")
             .count()
         )
         if count:

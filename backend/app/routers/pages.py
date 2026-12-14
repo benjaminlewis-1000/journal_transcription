@@ -15,6 +15,12 @@ from app.schemas import (
     PageLinesUpdate,
     SetIncludeImage,
 )
+from app.services.notebook_pages import (
+    notebook_membership_clause,
+    page_belongs_to_project,
+    project_membership_clause,
+    resolve_display_notebook,
+)
 from app.services.pages_review import assemble_paragraph_text, build_review_detail, effective_lines, ensure_review_cache
 from app.services.stitch import stitch_notebook
 
@@ -24,10 +30,13 @@ router = APIRouter(prefix="/projects/{project_id}/pages", tags=["pages"])
 def _get_page_in_project(db: Session, project_id: str, page_id: str) -> Page:
     """Every page lookup goes through this, not a bare `db.get(Page, ...)`:
     a guessed page ID must not leak another project's page across the
-    membership boundary `require_project_role` enforces on `project_id`.
+    membership boundary `require_project_role` enforces on `project_id`
+    -- including a page whose *primary* notebook belongs to someone
+    else's project but that's pointer-linked into this one (see
+    app/services/notebook_pages.py).
     """
     page = db.get(Page, page_id)
-    if page is None or page.notebook.project_id != project_id:
+    if page is None or not page_belongs_to_project(db, page, project_id):
         raise HTTPException(status_code=404)
     return page
 
@@ -80,21 +89,25 @@ def deferred_pages(
     cluttering split review once decided, see TranscriptionReview.tsx's
     sibling DeferredPages.tsx.
     """
-    query = db.query(Page).join(Notebook, Page.notebook_id == Notebook.id).filter(
-        Notebook.project_id == project_id, Page.deferred.is_(True)
+    query = (
+        db.query(Page)
+        .join(Notebook, Page.notebook_id == Notebook.id)
+        .filter(project_membership_clause(db, project_id), Page.deferred.is_(True))
     )
     if notebook_id:
-        query = query.filter(Page.notebook_id == notebook_id)
-    pages = query.order_by(Notebook.sort_key, Page.seq).all()
+        query = query.filter(notebook_membership_clause(db, notebook_id))
+    pages = query.all()
+    resolved = [(page, *resolve_display_notebook(db, page, project_id, notebook_id)) for page in pages]
+    resolved.sort(key=lambda t: (t[2], t[3]))
     return [
         {
             "page_id": page.id,
-            "notebook_id": page.notebook_id,
-            "notebook_label": page.notebook.label,
-            "seq": page.seq,
+            "notebook_id": nb_id,
+            "notebook_label": nb_label,
+            "seq": seq,
             "include_image": page.include_image,
         }
-        for page in pages
+        for page, nb_id, nb_label, seq in resolved
     ]
 
 
@@ -111,22 +124,26 @@ def failed_pages(
     banner, see setup_check.py) instead of silently never showing up
     anywhere again.
     """
-    query = db.query(Page).join(Notebook, Page.notebook_id == Notebook.id).filter(
-        Notebook.project_id == project_id, Page.status == "errored"
+    query = (
+        db.query(Page)
+        .join(Notebook, Page.notebook_id == Notebook.id)
+        .filter(project_membership_clause(db, project_id), Page.status == "errored")
     )
     if notebook_id:
-        query = query.filter(Page.notebook_id == notebook_id)
-    pages = query.order_by(Notebook.sort_key, Page.seq).all()
+        query = query.filter(notebook_membership_clause(db, notebook_id))
+    pages = query.all()
+    resolved = [(page, *resolve_display_notebook(db, page, project_id, notebook_id)) for page in pages]
+    resolved.sort(key=lambda t: (t[2], t[3]))
     return [
         {
             "page_id": page.id,
-            "notebook_id": page.notebook_id,
-            "notebook_label": page.notebook.label,
-            "seq": page.seq,
+            "notebook_id": nb_id,
+            "notebook_label": nb_label,
+            "seq": seq,
             "attempts": page.transcription_attempts,
             "last_error": page.last_transcription_error,
         }
-        for page in pages
+        for page, nb_id, nb_label, seq in resolved
     ]
 
 
@@ -204,11 +221,12 @@ def review_queue(
         db.query(Page)
         .join(Notebook, Page.notebook_id == Notebook.id)
         .options(selectinload(Page.runs).selectinload(Run.spans), selectinload(Page.text))
-        .filter(Notebook.project_id == project_id, Page.status == "transcribed")
+        .filter(project_membership_clause(db, project_id), Page.status == "transcribed")
     )
     if notebook_id:
-        query = query.filter(Page.notebook_id == notebook_id)
-    pages = query.order_by(Notebook.sort_key, Page.seq).all()
+        query = query.filter(notebook_membership_clause(db, notebook_id))
+    pages = query.all()
+    pages.sort(key=lambda page: resolve_display_notebook(db, page, project_id, notebook_id)[1:])
     out = []
     for page in pages:
         open_spans = [
@@ -457,7 +475,7 @@ def bulk_approve(project_id: str, page_ids: list[str], current: CurrentUser = De
     approved = 0
     for page_id in page_ids:
         page = db.get(Page, page_id)
-        if page is None or page.notebook.project_id != project_id:
+        if page is None or not page_belongs_to_project(db, page, project_id):
             continue
         open_flags = [s for run in page.runs for s in run.spans if s.review_status == "open"]
         if open_flags:

@@ -20,8 +20,9 @@ from typing import Callable
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Notebook, Project, Scan
+from app.models import Notebook, NotebookPage, Page, Project, Scan
 from app.services.naming import group_key, natural_sort_key
+from app.services.notebook_pages import next_notebook_seq
 
 IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".tif", ".tiff"}
 STABLE_SECONDS = 30  # a file must be unchanged this long before ingest
@@ -212,27 +213,6 @@ def ingest_drive_folder(db: Session, project: Project, on_progress: ProgressCall
     for i, (folder_name, drive_file) in enumerate(candidates, start=1):
         local_path = cache_dir / drive_file.name
 
-        existing = db.query(Scan).filter_by(drive_file_id=drive_file.id).one_or_none()
-        if existing is not None:
-            # Already ingested. If Drive's modifiedTime hasn't moved, the
-            # cached copy is still good -- nothing to do. If it has, this
-            # is an edit since we last ingested it: stage the new bytes
-            # alongside the live (old) file rather than overwriting it, so
-            # a human can compare before deciding anything -- the Page/
-            # transcription already built from the old content is left
-            # completely untouched either way.
-            if existing.content_changed_at is None and existing.drive_modified_time != drive_file.modified_time:
-                client.download(drive_file.id, str(_pending_path(local_path)))
-                existing.drive_modified_time = drive_file.modified_time
-                existing.content_changed_at = datetime.utcnow()
-                changed_files.append(drive_file.name)
-            if on_progress:
-                on_progress(IngestProgress(phase="adding", total_files=total, processed_files=i))
-            continue
-
-        if not local_path.exists():
-            client.download(drive_file.id, str(local_path))
-
         # A file sitting directly in the configured root folder (no
         # containing subfolder) has nothing to group by in "subfolder"
         # mode, so it falls back to the filename-prefix rule instead.
@@ -248,6 +228,52 @@ def ingest_drive_folder(db: Session, project: Project, on_progress: ProgressCall
             else group_key(drive_file.name, "prefix")
         )
         notebook = _get_or_create_notebook(db, project, label)
+
+        existing = db.query(Scan).filter_by(drive_file_id=drive_file.id).one_or_none()
+        if existing is not None:
+            if existing.notebook.project_id == project.id:
+                # Already ingested by THIS project. If Drive's
+                # modifiedTime hasn't moved, the cached copy is still
+                # good -- nothing to do. If it has, this is an edit
+                # since we last ingested it: stage the new bytes
+                # alongside the live (old) file rather than overwriting
+                # it, so a human can compare before deciding anything --
+                # the Page/transcription already built from the old
+                # content is left completely untouched either way.
+                if existing.content_changed_at is None and existing.drive_modified_time != drive_file.modified_time:
+                    client.download(drive_file.id, str(_pending_path(local_path)))
+                    existing.drive_modified_time = drive_file.modified_time
+                    existing.content_changed_at = datetime.utcnow()
+                    changed_files.append(drive_file.name)
+            else:
+                # Already ingested by a DIFFERENT project (confirmed
+                # live, 2026-12-14: a second project pointed at the same
+                # Drive folder/file saw every file as "already ingested"
+                # and silently skipped all of them, reporting "0 new
+                # scans" with no explanation). Point this project's
+                # notebook at whatever pages that other project's scan
+                # has already produced, instead of re-ingesting and
+                # re-paying for transcription -- see
+                # app/services/notebook_pages.py. Nothing to point at
+                # yet if that scan hasn't been through Split Review
+                # (no Pages exist); picked up on a later tick once it
+                # has, same as any other in-progress ingest.
+                already_linked = {
+                    np.page_id
+                    for np in db.query(NotebookPage).filter_by(notebook_id=notebook.id).all()
+                }
+                for page in db.query(Page).filter_by(scan_id=existing.id).all():
+                    if page.id in already_linked:
+                        continue
+                    db.add(NotebookPage(notebook_id=notebook.id, page_id=page.id, seq=next_notebook_seq(db, notebook.id)))
+                    db.flush()
+            if on_progress:
+                on_progress(IngestProgress(phase="adding", total_files=total, processed_files=i))
+            continue
+
+        if not local_path.exists():
+            client.download(drive_file.id, str(local_path))
+
         scan = _ingest_one_file(
             db, project, notebook, drive_file.name, local_path,
             drive_file_id=drive_file.id, drive_modified_time=drive_file.modified_time,
