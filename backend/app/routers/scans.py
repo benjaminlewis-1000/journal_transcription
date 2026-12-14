@@ -36,10 +36,21 @@ def split_queue(
     shouldn't have to open each notebook in turn to find what's pending.
     `notebook_id` narrows to one journal when that's actually wanted.
     """
+    # human_reviewed, not split_status == "pending": every current code
+    # path sets split_status to "pending" the instant a spread scan is
+    # (re-)scored, so in principle the two should agree -- but confirmed
+    # live (2026-12-14): a batch of legacy spread scans had
+    # split_status="auto" (a value score_pending_scans/fix_layout only
+    # ever assign to non-spread scans) with human_reviewed still False,
+    # predating whatever set that combination before this review
+    # workflow settled into its current shape. Those scans' pages sat at
+    # status="ready" forever with no way to ever reach this queue.
+    # human_reviewed is the thing that actually gates submission (see
+    # _gather_submittable_pages), so it's the right thing to query on.
     spreads_q = (
         db.query(Scan)
         .join(Notebook, Scan.notebook_id == Notebook.id)
-        .filter(Notebook.project_id == project_id, Scan.is_spread.is_(True), Scan.split_status == "pending")
+        .filter(Notebook.project_id == project_id, Scan.is_spread.is_(True), Scan.human_reviewed.is_(False))
     )
     singles_q = (
         db.query(Scan)

@@ -83,6 +83,38 @@ def test_a_spread_scan_is_left_pending_for_manual_split_review(client, db_sessio
     assert [item["scan_id"] for item in resp.json()] == [scan.id]
 
 
+def test_split_queue_surfaces_a_legacy_spread_scan_stuck_at_auto(client, db_session, tmp_path, monkeypatch):
+    # Confirmed live (2026-12-14): a batch of legacy spread scans had
+    # split_status="auto" -- a value no current code path ever assigns
+    # to an is_spread=True scan -- with human_reviewed still False. The
+    # old query (split_status == "pending") never surfaced them, so
+    # their pages sat at status="ready" forever with no way to reach
+    # Split Review at all.
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "legacy_spread.jpg"
+    _spread_image(img_path)
+    scan = Scan(
+        notebook_id=notebook.id,
+        filename="legacy_spread.jpg",
+        source_ref=str(img_path),
+        file_hash="h-legacy",
+        is_spread=True,
+        split_status="auto",
+        split_x=600,
+        split_score=0.5,
+    )
+    db_session.add(scan)
+    db_session.commit()
+
+    resp = client.get(f"/projects/{project_id}/scans/split-queue", headers=headers)
+    assert [item["scan_id"] for item in resp.json()] == [scan.id]
+
+
 def test_approve_single_marks_a_non_spread_scan_human_reviewed(client, db_session, tmp_path, monkeypatch):
     headers = auth_headers("root", "journal-admins")
     project_id = _make_project(client, headers, tmp_path, monkeypatch)
