@@ -1,5 +1,5 @@
 import { MantineProvider } from "@mantine/core";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -45,6 +45,22 @@ describe("FailedPages", () => {
     renderFailedPages();
 
     await waitFor(() => expect(screen.getByText(/nothing failed/i)).toBeInTheDocument());
+  });
+
+  it("shows a missing-image note instead of a broken thumbnail when the file 404s", async () => {
+    vi.mocked(api.failedPages).mockResolvedValue(ITEMS);
+
+    renderFailedPages();
+    await waitFor(() => expect(screen.getByText(/Journal 1 · page 3/)).toBeInTheDocument());
+
+    const img = screen.getByAltText("Journal 1 page 3");
+    act(() => {
+      img.dispatchEvent(new Event("error"));
+    });
+
+    expect(await screen.findByText(/image file missing/i)).toBeInTheDocument();
+    // The other page's thumbnail is unaffected.
+    expect(screen.getByAltText("Journal 1 page 9")).toBeInTheDocument();
   });
 
   it("retries a failed page and reloads the list", async () => {

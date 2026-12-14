@@ -4,6 +4,8 @@ import { IconAlertTriangle, IconSend } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { api } from "../api/client";
 
+const READY_COUNT_POLL_MS = 15_000;
+
 /** Submits whatever's `reviewed_ready` for a project, via whichever
  * engine the admin has configured (journal_default_engine) -- the Batch
  * API or claude -p, each with its own response shape (see
@@ -30,6 +32,13 @@ export default function SubmitBatchButton({ projectId }: { projectId: string }) 
   const reload = () => api.readyCount(projectId).then(setReady);
   useEffect(() => {
     reload();
+    // Keeps the count live while Split Review or the worker's own
+    // auto-submit/auto-discovery ticks change it in the background --
+    // confirmed as a real gap: this used to only ever fetch once on
+    // mount, so an admin reviewing splits in another tab had to reload
+    // the whole page to see the count here catch up.
+    const interval = setInterval(reload, READY_COUNT_POLL_MS);
+    return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 

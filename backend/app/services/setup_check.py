@@ -48,6 +48,7 @@ def check_setup(db: Session, user_id: str | None = None) -> list[SetupIssue]:
         )
 
     issues.extend(_check_transcription_failures(db, projects))
+    issues.extend(_check_ingest_failures(projects))
 
     # Same credential backs both Drive access and Vision OCR (see
     # drive_client.get_shared_credentials), so either needing it is reason
@@ -148,6 +149,36 @@ def _check_drive_credentials(settings, vision_enabled: bool = False) -> list[Set
             steps=["Fix GOOGLE_AUTH_MODE in .env."],
         )
     ]
+
+
+def _check_ingest_failures(projects: list[Project]) -> list[SetupIssue]:
+    """Project.last_ingest_error is written by the worker's
+    run_auto_discovery on a failed ingest attempt (a Drive API error,
+    typically) and cleared automatically the moment a later tick
+    succeeds -- so this issue disappears on its own once whatever was
+    wrong heals, same as the claude -p credential check above. Before
+    this field existed, an auto-discovery failure only ever reached the
+    worker's own container logs -- the one ingestion path with no human
+    expected to notice it's stuck (unlike a manual "Ingest" click, which
+    already surfaces its own error via /ingest-status).
+    """
+    issues: list[SetupIssue] = []
+    for project in projects:
+        if project.last_ingest_error:
+            issues.append(
+                SetupIssue(
+                    id=f"auto_ingest_failing_{project.id}",
+                    severity="warning",
+                    title=f"Auto-discovery is failing for '{project.name}'",
+                    detail=project.last_ingest_error,
+                    steps=[
+                        "Often transient (a Drive API hiccup) -- it'll clear itself the next time the worker's "
+                        "background sync tick succeeds, no action needed.",
+                        "If it keeps failing, check the Drive credential and the folder's sharing permissions.",
+                    ],
+                )
+            )
+    return issues
 
 
 def _check_transcription_failures(db: Session, projects: list[Project]) -> list[SetupIssue]:

@@ -73,6 +73,22 @@ describe("SubmitBatchButton", () => {
     );
   });
 
+  it("polls the ready count periodically instead of only fetching once on mount", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.readyCount).mockResolvedValue({ ready: 25, deferred: 0, reviewed_ready: 25, min_pages: 20, transcription_enabled: true });
+
+    renderWithProviders(<SubmitBatchButton projectId="p1" />);
+    await vi.waitFor(() => expect(api.readyCount).toHaveBeenCalledTimes(1));
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(api.readyCount).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(api.readyCount).toHaveBeenCalledTimes(3);
+
+    vi.useRealTimers();
+  });
+
   it("notes deferred pages alongside the normal ready count instead of silently dropping them", async () => {
     vi.mocked(api.readyCount).mockResolvedValue({ ready: 25, deferred: 2, reviewed_ready: 25, min_pages: 20, transcription_enabled: true });
 

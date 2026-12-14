@@ -167,6 +167,42 @@ def test_errored_pages_are_flagged_per_project_for_their_own_admin_only(db_sessi
     assert not any(i.id == f"transcription_failures_{project_b.id}" for i in issues)
 
 
+def test_auto_ingest_failure_is_flagged_for_its_own_admin_only(db_session, monkeypatch):
+    project_a = Project(
+        name="Mission",
+        source_type="drive",
+        source_path_or_folder_id="folder-a",
+        credential_owner_id=ADMIN_ID,
+        last_ingest_error="HttpError 500: Unknown Error",
+    )
+    project_b = Project(
+        name="Someone else's",
+        source_type="drive",
+        source_path_or_folder_id="folder-b",
+        credential_owner_id="a-different-admin",
+        last_ingest_error="also broken",
+    )
+    db_session.add_all([project_a, project_b])
+    db_session.commit()
+    _mock_settings(monkeypatch)
+
+    issues = check_setup(db_session, ADMIN_ID)
+    matching = [i for i in issues if i.id == f"auto_ingest_failing_{project_a.id}"]
+    assert len(matching) == 1
+    assert "500" in matching[0].detail
+    assert not any(i.id == f"auto_ingest_failing_{project_b.id}" for i in issues)
+
+
+def test_no_ingest_error_recorded_is_fine(db_session, monkeypatch):
+    db_session.add(
+        Project(name="p", source_type="drive", source_path_or_folder_id="folder", credential_owner_id=ADMIN_ID, last_ingest_error=None)
+    )
+    db_session.commit()
+    _mock_settings(monkeypatch)
+
+    assert not any(i.id.startswith("auto_ingest_failing_") for i in check_setup(db_session, ADMIN_ID))
+
+
 def test_fully_configured_project_has_no_issues(db_session, monkeypatch, tmp_path):
     key_file = tmp_path / "key.json"
     key_file.write_text("{}")

@@ -8,6 +8,12 @@ export default function FailedPages() {
   const { projectId } = useParams();
   const [items, setItems] = useState<FailedPageItem[]>([]);
   const [loaded, setLoaded] = useState(false);
+  // Confirmed live (2026-12-14): a page can fail transcription with its
+  // image file genuinely missing from disk by the time anyone looks at
+  // Failed Pages -- without this, that renders as a plain broken-image
+  // icon with no indication of why, which is exactly the "why is this
+  // failing" question this screen exists to answer.
+  const [missingImages, setMissingImages] = useState<Set<string>>(new Set());
 
   const reload = useCallback(() => {
     if (!projectId) return;
@@ -43,11 +49,20 @@ export default function FailedPages() {
         {items.map((item) => (
           <Card key={item.page_id} withBorder padding="xs">
             <Card.Section>
-              <img
-                src={`/api/projects/${projectId}/pages/${item.page_id}/image`}
-                alt={`${item.notebook_label} page ${item.seq}`}
-                style={{ width: "100%", height: 160, objectFit: "contain", background: "#eee" }}
-              />
+              {missingImages.has(item.page_id) ? (
+                <Stack align="center" justify="center" gap={2} style={{ width: "100%", height: 160, background: "#eee" }}>
+                  <Text size="xs" c="dimmed">
+                    Image file missing
+                  </Text>
+                </Stack>
+              ) : (
+                <img
+                  src={`/api/projects/${projectId}/pages/${item.page_id}/image`}
+                  alt={`${item.notebook_label} page ${item.seq}`}
+                  style={{ width: "100%", height: 160, objectFit: "contain", background: "#eee" }}
+                  onError={() => setMissingImages((prev) => new Set(prev).add(item.page_id))}
+                />
+              )}
             </Card.Section>
             <Stack gap={4} mt={4}>
               <Text size="xs" c="dimmed" truncate>

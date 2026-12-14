@@ -64,6 +64,17 @@ class Project(Base):
     # only the worker's own automatic tick.
     last_split_activity_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
+    # Written by the worker's run_auto_discovery on a failed ingest
+    # attempt (e.g. a transient Google Drive API error), cleared
+    # automatically the moment a later tick succeeds -- same
+    # self-healing pattern as Settings.cli_credential_error. Before
+    # this, an auto-discovery failure only ever reached the worker's own
+    # container logs, invisible anywhere in the app, even though it's
+    # the one ingestion path with no human expected to notice it's stuck
+    # (see run_auto_discovery's own docstring).
+    last_ingest_error: Mapped[str | None] = mapped_column(String, nullable=True)
+    last_ingest_error_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
     notebooks: Mapped[list["Notebook"]] = relationship(back_populates="project")
     members: Mapped[list["ProjectMember"]] = relationship(back_populates="project")
     people: Mapped[list["Person"]] = relationship(back_populates="project")

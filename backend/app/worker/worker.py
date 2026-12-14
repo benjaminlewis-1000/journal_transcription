@@ -82,6 +82,8 @@ def poll_batches(db) -> None:
 
 
 def run_auto_discovery(db) -> None:
+    from datetime import datetime
+
     from app.services.ingest import ingest_project
 
     for project in db.query(Project).filter_by(archived=False).all():
@@ -94,8 +96,21 @@ def run_auto_discovery(db) -> None:
             notebook_ids = {s.notebook_id for s in outcome.new_scans}
             for notebook_id in notebook_ids:
                 score_pending_scans(db, notebook_id)
-        except Exception:
+            # Clears whatever a previous tick recorded -- this run
+            # reached the end cleanly, so whatever was wrong (if
+            # anything) has healed on its own. See last_ingest_error's
+            # own docstring on Project for why this is tracked at all.
+            if project.last_ingest_error is not None:
+                log.info("auto-discovery recovered for project %s", project.name)
+                project.last_ingest_error = None
+                project.last_ingest_error_at = None
+                db.commit()
+        except Exception as exc:
             log.exception("auto-discovery failed for project %s", project.id)
+            db.rollback()
+            project.last_ingest_error = str(exc)
+            project.last_ingest_error_at = datetime.utcnow()
+            db.commit()
 
 
 def run_batch_auto_submit(db) -> None:
