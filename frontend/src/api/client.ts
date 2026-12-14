@@ -263,7 +263,7 @@ export const api = {
     }),
 
   readyCount: (projectId: string, notebookId?: string) =>
-    request<{ ready: number; reviewed_ready: number; min_pages: number; transcription_enabled: boolean }>(
+    request<{ ready: number; deferred: number; reviewed_ready: number; min_pages: number; transcription_enabled: boolean }>(
       `/projects/${projectId}/batches/ready-count${notebookId ? `?notebook_id=${notebookId}` : ""}`
     ),
   // Two distinct response shapes, depending on the project's configured

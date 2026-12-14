@@ -17,9 +17,13 @@ import { api } from "../api/client";
  * pages "ready" with nothing yet submittable.
  */
 export default function SubmitBatchButton({ projectId }: { projectId: string }) {
-  const [ready, setReady] = useState<{ ready: number; reviewed_ready: number; min_pages: number; transcription_enabled: boolean } | null>(
-    null
-  );
+  const [ready, setReady] = useState<{
+    ready: number;
+    deferred: number;
+    reviewed_ready: number;
+    min_pages: number;
+    transcription_enabled: boolean;
+  } | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [held, setHeld] = useState<{ pages: number; min_pages: number } | null>(null);
 
@@ -29,13 +33,30 @@ export default function SubmitBatchButton({ projectId }: { projectId: string }) 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
-  if (!ready || ready.ready === 0) return null;
+  if (!ready || (ready.ready === 0 && ready.deferred === 0)) return null;
+
+  // `deferred` pages (covers/doodles) stay at status="ready" forever but
+  // are excluded from both `ready` and `reviewed_ready` -- see
+  // ready-count's own docstring. Surfaced here so "N reviewed & ready"
+  // doesn't silently drop them with no explanation for where they went.
+  const deferredNote = ready.deferred > 0 && (
+    <Text size="xs" c="dimmed">
+      ({ready.deferred} deferred page{ready.deferred === 1 ? "" : "s"} excluded, won't be submitted)
+    </Text>
+  );
+
+  if (ready.ready === 0) {
+    return deferredNote;
+  }
 
   if (ready.reviewed_ready === 0) {
     return (
-      <Text size="xs" c="dimmed">
-        {ready.ready} page{ready.ready === 1 ? "" : "s"} ready, but none reviewed yet — review splits before they can be submitted.
-      </Text>
+      <Group gap="xs" align="center">
+        <Text size="xs" c="dimmed">
+          {ready.ready} page{ready.ready === 1 ? "" : "s"} ready, but none reviewed yet — review splits before they can be submitted.
+        </Text>
+        {deferredNote}
+      </Group>
     );
   }
 
@@ -69,6 +90,7 @@ export default function SubmitBatchButton({ projectId }: { projectId: string }) 
         {ready.reviewed_ready} page{ready.reviewed_ready === 1 ? "" : "s"} reviewed &amp; ready
         {!ready.transcription_enabled && " (transcription is turned off in Settings -- won't submit until it's on)"}
       </Text>
+      {deferredNote}
       <Button
         size="xs"
         variant="light"

@@ -133,7 +133,7 @@ def test_ready_count_reports_before_a_submit_is_attempted(client, db_session, tm
     resp = client.get(f"/projects/{project_id}/batches/ready-count", headers=headers)
     assert resp.status_code == 200
     body = resp.json()
-    assert body == {"ready": 5, "reviewed_ready": 5, "min_pages": 20, "transcription_enabled": False}
+    assert body == {"ready": 5, "deferred": 0, "reviewed_ready": 5, "min_pages": 20, "transcription_enabled": False}
 
 
 def test_ready_count_distinguishes_ready_from_reviewed(client, db_session, tmp_path, monkeypatch):
@@ -144,6 +144,24 @@ def test_ready_count_distinguishes_ready_from_reviewed(client, db_session, tmp_p
     body = resp.json()
     assert body["ready"] == 5
     assert body["reviewed_ready"] == 0
+
+
+def test_ready_count_excludes_deferred_pages(client, db_session, tmp_path, monkeypatch):
+    # The actual bug: this count used to include deferred pages (covers/
+    # doodles a human marked as not worth transcribing), which will
+    # never actually be submitted -- see _gather_submittable_pages's own
+    # Page.deferred.is_(False) filter -- so the dashboard said "N
+    # reviewed & ready" for pages stuck at that count forever.
+    headers = auth_headers("root", "journal-admins")
+    project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=5)
+    for page in db_session.query(Page).filter_by(status="ready").limit(2).all():
+        page.deferred = True
+    db_session.commit()
+
+    resp = client.get(f"/projects/{project_id}/batches/ready-count", headers=headers)
+    body = resp.json()
+    assert body["ready"] == 3
+    assert body["reviewed_ready"] == 3
 
 
 def test_submit_does_not_touch_pages_whose_scan_is_unreviewed_even_when_forced(client, db_session, tmp_path, monkeypatch):

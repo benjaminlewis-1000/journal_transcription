@@ -19,10 +19,21 @@ def ready_count(project_id: str, notebook_id: str | None = None, current: Curren
     """
     project = db.get(Project, project_id)
     settings = get_settings(project.credential_owner_id)
-    query = db.query(Page).filter(Page.notebook.has(project_id=project_id), Page.status == "ready")
+    base_query = db.query(Page).filter(Page.notebook.has(project_id=project_id), Page.status == "ready")
     if notebook_id:
-        query = query.filter(Page.notebook_id == notebook_id)
+        base_query = base_query.filter(Page.notebook_id == notebook_id)
+
+    # Excludes deferred pages (covers/doodles a human marked as not
+    # worth transcribing) -- confirmed live (2026-12-14): without this,
+    # a page that will never actually be submitted (see
+    # _gather_submittable_pages's own Page.deferred.is_(False) filter)
+    # still counted here, so the dashboard said "N reviewed & ready"
+    # for pages that could never move past that count. Reported
+    # separately as `deferred` (not just silently dropped) so it's
+    # obvious those pages aren't stuck, they're just excluded by design.
+    query = base_query.filter(Page.deferred.is_(False))
     count = query.count()
+    deferred_count = base_query.filter(Page.deferred.is_(True)).count()
 
     # The actually-submittable subset -- same human_reviewed gate as
     # submit_ready_pages. Reported separately from `ready` (not just
@@ -33,6 +44,7 @@ def ready_count(project_id: str, notebook_id: str | None = None, current: Curren
 
     return {
         "ready": count,
+        "deferred": deferred_count,
         "reviewed_ready": reviewed_count,
         "min_pages": settings.batch_min_pages,
         "transcription_enabled": settings.transcription_enabled,

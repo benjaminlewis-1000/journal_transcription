@@ -14,7 +14,7 @@ describe("SubmitBatchButton", () => {
     // disabled, which hid exactly the information an admin needs to see
     // *before* flipping transcription on (how many pages are actually
     // sitting there ready to go).
-    vi.mocked(api.readyCount).mockResolvedValue({ ready: 25, reviewed_ready: 25, min_pages: 20, transcription_enabled: false });
+    vi.mocked(api.readyCount).mockResolvedValue({ ready: 25, deferred: 0, reviewed_ready: 25, min_pages: 20, transcription_enabled: false });
 
     renderWithProviders(<SubmitBatchButton projectId="p1" />);
 
@@ -24,7 +24,7 @@ describe("SubmitBatchButton", () => {
   });
 
   it("renders nothing when there are no ready pages", async () => {
-    vi.mocked(api.readyCount).mockResolvedValue({ ready: 0, reviewed_ready: 0, min_pages: 20, transcription_enabled: true });
+    vi.mocked(api.readyCount).mockResolvedValue({ ready: 0, deferred: 0, reviewed_ready: 0, min_pages: 20, transcription_enabled: true });
 
     renderWithProviders(<SubmitBatchButton projectId="p1" />);
 
@@ -33,7 +33,7 @@ describe("SubmitBatchButton", () => {
   });
 
   it("shows an explanatory note instead of a submit button when pages are ready but unreviewed", async () => {
-    vi.mocked(api.readyCount).mockResolvedValue({ ready: 25, reviewed_ready: 0, min_pages: 20, transcription_enabled: true });
+    vi.mocked(api.readyCount).mockResolvedValue({ ready: 25, deferred: 0, reviewed_ready: 0, min_pages: 20, transcription_enabled: true });
 
     renderWithProviders(<SubmitBatchButton projectId="p1" />);
 
@@ -42,7 +42,7 @@ describe("SubmitBatchButton", () => {
   });
 
   it("submits directly when above the threshold", async () => {
-    vi.mocked(api.readyCount).mockResolvedValue({ ready: 25, reviewed_ready: 25, min_pages: 20, transcription_enabled: true });
+    vi.mocked(api.readyCount).mockResolvedValue({ ready: 25, deferred: 0, reviewed_ready: 25, min_pages: 20, transcription_enabled: true });
     vi.mocked(api.submitBatch).mockResolvedValue({ batches: ["b1"], pages: 25 });
 
     const user = userEvent.setup();
@@ -56,7 +56,7 @@ describe("SubmitBatchButton", () => {
   });
 
   it("shows the claude -p response shape distinctly from a batch submit", async () => {
-    vi.mocked(api.readyCount).mockResolvedValue({ ready: 3, reviewed_ready: 3, min_pages: 20, transcription_enabled: true });
+    vi.mocked(api.readyCount).mockResolvedValue({ ready: 3, deferred: 0, reviewed_ready: 3, min_pages: 20, transcription_enabled: true });
     vi.mocked(api.submitBatch).mockResolvedValue({ done: 2, skipped: 1, pages: 3, usage_limit_hit: true });
     const { notifications } = await import("@mantine/notifications");
 
@@ -73,8 +73,26 @@ describe("SubmitBatchButton", () => {
     );
   });
 
+  it("notes deferred pages alongside the normal ready count instead of silently dropping them", async () => {
+    vi.mocked(api.readyCount).mockResolvedValue({ ready: 25, deferred: 2, reviewed_ready: 25, min_pages: 20, transcription_enabled: true });
+
+    renderWithProviders(<SubmitBatchButton projectId="p1" />);
+
+    expect(await screen.findByText(/25 pages reviewed/)).toBeInTheDocument();
+    expect(await screen.findByText(/2 deferred pages excluded/)).toBeInTheDocument();
+  });
+
+  it("shows only the deferred note when every ready page is deferred", async () => {
+    vi.mocked(api.readyCount).mockResolvedValue({ ready: 0, deferred: 1, reviewed_ready: 0, min_pages: 20, transcription_enabled: true });
+
+    renderWithProviders(<SubmitBatchButton projectId="p1" />);
+
+    expect(await screen.findByText(/1 deferred page excluded/)).toBeInTheDocument();
+    expect(screen.queryByRole("button")).not.toBeInTheDocument();
+  });
+
   it("shows a warning and a force option when the batch is held", async () => {
-    vi.mocked(api.readyCount).mockResolvedValue({ ready: 3, reviewed_ready: 3, min_pages: 20, transcription_enabled: true });
+    vi.mocked(api.readyCount).mockResolvedValue({ ready: 3, deferred: 0, reviewed_ready: 3, min_pages: 20, transcription_enabled: true });
     vi.mocked(api.submitBatch).mockResolvedValue({ batches: [], pages: 3, held: true, min_pages: 20 });
 
     const user = userEvent.setup();
