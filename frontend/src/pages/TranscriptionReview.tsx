@@ -1,5 +1,6 @@
 import { Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Select, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
-import { useEffect, useRef, useState } from "react";
+import { notifications } from "@mantine/notifications";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, DateCandidate, DateMarker, ReviewFlag, ReviewLine, ReviewPage } from "../api/client";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
@@ -712,6 +713,42 @@ export default function TranscriptionReview() {
   currentRef.current = current;
   projectIdRef.current = projectId;
 
+  // Prefetch cache for "whatever page comes next" -- keyed by page_id,
+  // populated ahead of time (see the effect below) so that by the time
+  // a human actually clicks "Save & mark reviewed" or a queue item, its
+  // detail and image are already sitting in memory/the browser's own
+  // HTTP cache instead of a fresh round-trip starting only once they
+  // asked for it.
+  const pageCacheRef = useRef<Map<string, ReviewPage>>(new Map());
+
+  const prefetchPage = (pageId: string | undefined) => {
+    if (!pageId || !projectId || pageCacheRef.current.has(pageId)) return;
+    api.getPage(projectId, pageId).then((p) => {
+      pageCacheRef.current.set(pageId, p);
+    });
+    // Warms the browser's own HTTP cache for the image too -- a plain
+    // Image() load, never attached to the DOM, just so the bytes are
+    // already local by the time the real <img> asks for them.
+    new Image().src = `/api/projects/${projectId}/pages/${pageId}/image`;
+  };
+
+  // The page that "Save & mark reviewed" (or wrapping past the end of
+  // the queue) would land on next, from a given page_id -- same lookup
+  // `save()` itself needs, pulled out so the prefetch effect below can
+  // ask the identical question without duplicating the wrap-around
+  // logic.
+  const nextPageIdAfter = (pageId: string): string | undefined => {
+    const idx = queue.findIndex((item) => item.page_id === pageId);
+    const remaining = queue.filter((item) => item.page_id !== pageId);
+    const next = idx >= 0 && idx < queue.length - 1 ? queue[idx + 1] : remaining[0];
+    return next?.page_id;
+  };
+
+  useEffect(() => {
+    if (current) prefetchPage(nextPageIdAfter(current.page_id));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [current?.page_id, queue]);
+
   useEffect(() => {
     if (!projectId) return;
     api.reviewQueue(projectId).then((items) => {
@@ -772,7 +809,7 @@ export default function TranscriptionReview() {
     if (editingLineN !== null && current) {
       autosaveLines(projectId, current.page_id, lines);
     }
-    api.getPage(projectId, pageId).then((p) => {
+    const apply = (p: ReviewPage) => {
       setCurrent(p);
       setLines(p.lines);
       setFlags(p.flags);
@@ -783,7 +820,19 @@ export default function TranscriptionReview() {
       setActiveFlagId(null);
       setImgNaturalSize(null);
       setImgRenderedSize(null);
-    });
+    };
+    // Already prefetched (see pageCacheRef above) -- apply it straight
+    // from memory, no network wait at all. Dropped from the cache the
+    // instant it's used: this page's own data can change (a flag gets
+    // resolved, text gets edited) after landing on it, so a *second*
+    // visit later must never silently serve this now-stale snapshot.
+    const cached = pageCacheRef.current.get(pageId);
+    if (cached) {
+      pageCacheRef.current.delete(pageId);
+      apply(cached);
+      return;
+    }
+    api.getPage(projectId, pageId).then(apply);
   };
 
   const confirmDateMarker = (lineN: number, iso: string, rawText: string | null) => {
@@ -860,29 +909,34 @@ export default function TranscriptionReview() {
 
   const save = () => {
     if (!projectId || !current || !canMarkReviewed) return;
-    api
-      .updatePageText(
-        projectId,
-        current.page_id,
-        lines.map((l) => ({ n: l.n, text: l.text, new_paragraph: l.new_paragraph }))
-      )
-      .then(() => {
-        // Finishing a page should drop straight into the next one in
-        // the queue -- the one that actually follows it in sidebar
-        // order, not just "whatever's first" (remaining[0] was always
-        // the *first* item of the filtered queue, which only happened
-        // to be the next one when the page being saved was already at
-        // the front). Wraps to the start if the saved page was last.
-        const idx = queue.findIndex((item) => item.page_id === current.page_id);
-        const remaining = queue.filter((item) => item.page_id !== current.page_id);
-        setQueue(remaining);
-        const next = idx >= 0 && idx < queue.length - 1 ? queue[idx + 1] : remaining[0];
-        if (next) {
-          openPage(next.page_id);
-        } else {
-          setCurrent(null);
-        }
-      });
+    const savedPageId = current.page_id;
+    const savedLines = lines.map((l) => ({ n: l.n, text: l.text, new_paragraph: l.new_paragraph }));
+
+    // Moves on immediately -- `canMarkReviewed` is the real gate (every
+    // open flag/candidate resolved), and that's already fully decided
+    // client-side by this point. The actual PUT is fire-and-forget: a
+    // human waiting on its round-trip before being allowed to see the
+    // next page was the single biggest perceived-latency hit on this
+    // screen, for a write whose success genuinely doesn't change
+    // anything about what happens next. A failure still surfaces (so a
+    // real problem -- not just slowness -- doesn't vanish silently).
+    api.updatePageText(projectId, savedPageId, savedLines).catch((err: Error) => {
+      notifications.show({ message: `Failed to save "${savedPageId}": ${err.message}`, color: "red" });
+    });
+
+    // Finishing a page should drop straight into the next one in
+    // the queue -- the one that actually follows it in sidebar
+    // order, not just "whatever's first" (remaining[0] was always
+    // the *first* item of the filtered queue, which only happened
+    // to be the next one when the page being saved was already at
+    // the front). Wraps to the start if the saved page was last.
+    const nextId = nextPageIdAfter(savedPageId);
+    setQueue((prev) => prev.filter((item) => item.page_id !== savedPageId));
+    if (nextId) {
+      openPage(nextId);
+    } else {
+      setCurrent(null);
+    }
   };
 
   const setLineText = (n: number, text: string) => {
@@ -906,14 +960,50 @@ export default function TranscriptionReview() {
   const resolveFlagGroup = (group: ReviewFlag[], replacement: string | null, lang?: string) => {
     if (!projectId || !current) return;
     const candidates = Array.from(new Set(group.flatMap((f) => [f.text, ...f.alts])));
+    // Applies locally and dismisses the popover FIRST, then fires the
+    // resolve calls in the background -- confirmed as a real
+    // responsiveness gap: this used to wait on every resolve call's
+    // round-trip (Promise.all(...).then(...)) before updating anything
+    // at all, so the popover sat open for a beat after the human had
+    // already made their choice. The resolve decision itself is already
+    // fully determined client-side (which flags, which replacement,
+    // which lang) -- nothing about applying it locally actually depends
+    // on the server's response, only on the calls eventually succeeding.
+    if (replacement !== null) {
+      setLines((prev) =>
+        prev.map((l) => {
+          if (l.n !== group[0].line) return l;
+          // Same fallback-through-candidates lookup as the inline
+          // highlighting -- otherwise resolving a group whose anchor
+          // came from one member's alt (not literally any member's own
+          // `text`) was a silent no-op: split() never found a separator
+          // to split on in the first place.
+          const anchor = anchorTextForCandidates(l.text, candidates);
+          if (anchor === null) return l;
+          // Collapsing repeated spaces (and trimming the ends) matters
+          // specifically for "Remove" on a struck-through word -- an
+          // empty replacement otherwise leaves a double space (or a
+          // stray leading/trailing one) right where the word used to
+          // be.
+          const text = l.text.split(anchor).join(replacement).replace(/ {2,}/g, " ").trim();
+          return { ...l, text };
+        })
+      );
+    }
+    const groupIds = new Set(group.map((f) => f.id));
+    setFlags((prev) =>
+      prev.map((f) => (groupIds.has(f.id) ? { ...f, status: "edited", text: replacement ?? f.text, lang: lang ?? f.lang } : f))
+    );
+    setActiveFlagId(null);
+
     // One resolve call per underlying flag (each is its own Span server-
     // side, with its own alts to index into), but a single shared
-    // replacement and a single text splice -- that's what actually fixes
-    // the "second flag on the same word is stranded" problem: both spans
-    // get marked resolved by the same human decision, instead of only
-    // the one the human happened to click. `lang` (tagging the word as
-    // non-English) is independent of `replacement` -- it rides along on
-    // every member's resolve call either way.
+    // replacement -- that's what actually fixes the "second flag on the
+    // same word is stranded" problem: both spans get marked resolved by
+    // the same human decision, instead of only the one the human
+    // happened to click. `lang` (tagging the word as non-English) is
+    // independent of `replacement` -- it rides along on every member's
+    // resolve call either way.
     Promise.all(
       group.map((f) => {
         const isCustom = replacement !== null && !f.alts.includes(replacement);
@@ -923,33 +1013,8 @@ export default function TranscriptionReview() {
           lang,
         });
       })
-    ).then(() => {
-      if (replacement !== null) {
-        setLines((prev) =>
-          prev.map((l) => {
-            if (l.n !== group[0].line) return l;
-            // Same fallback-through-candidates lookup as the inline
-            // highlighting -- otherwise resolving a group whose anchor
-            // came from one member's alt (not literally any member's own
-            // `text`) was a silent no-op: split() never found a separator
-            // to split on in the first place.
-            const anchor = anchorTextForCandidates(l.text, candidates);
-            if (anchor === null) return l;
-            // Collapsing repeated spaces (and trimming the ends) matters
-            // specifically for "Remove" on a struck-through word -- an
-            // empty replacement otherwise leaves a double space (or a
-            // stray leading/trailing one) right where the word used to
-            // be.
-            const text = l.text.split(anchor).join(replacement).replace(/ {2,}/g, " ").trim();
-            return { ...l, text };
-          })
-        );
-      }
-      const groupIds = new Set(group.map((f) => f.id));
-      setFlags((prev) =>
-        prev.map((f) => (groupIds.has(f.id) ? { ...f, status: "edited", text: replacement ?? f.text, lang: lang ?? f.lang } : f))
-      );
-      setActiveFlagId(null);
+    ).catch((err: Error) => {
+      notifications.show({ message: `Failed to save that resolution: ${err.message}`, color: "red" });
     });
   };
 
@@ -970,6 +1035,27 @@ export default function TranscriptionReview() {
     renderedPitch !== null
       ? Math.min(MAX_FONT_PX, Math.max(MIN_FONT_PX, Math.floor((renderedPitch - LINE_PADDING_BLOCK * 2) / LINE_HEIGHT_RATIO)))
       : MAX_FONT_PX;
+
+  // Keyed only on [lines, flags] -- the actual data layoutLineFlags
+  // depends on -- not on activeFlagId/editingLineN/anything else
+  // transient. Confirmed as the real cause of the review screen
+  // feeling sluggish: layoutLineFlags's fuzzy-match fallback
+  // (anchorTextForCandidates) runs a full Levenshtein comparison of
+  // every word on a line against every flag's candidate text, and
+  // without this memo it reran from scratch, for every line with any
+  // flags, on every single render -- including a render triggered by
+  // opening an unrelated line's flag popover or just clicking into a
+  // different line to edit it, which should both be instant local
+  // state changes with no recomputation at all.
+  const lineLayoutByN = useMemo(() => {
+    const map = new Map<number, { segments: { text: string; group: ReviewFlag[] | null }[]; unlocated: ReviewFlag[][] }>();
+    for (const line of lines) {
+      const lineFlags = flags.filter((f) => f.line === line.n && f.text !== "");
+      if (lineFlags.length) map.set(line.n, layoutLineFlags(line.text, lineFlags));
+    }
+    return map;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [lines, flags]);
 
   if (!projectId) return null;
 
@@ -1144,7 +1230,7 @@ export default function TranscriptionReview() {
 
               let content: React.ReactNode = line.text;
               if (!isEditing && lineFlags.length) {
-                const { segments, unlocated } = layoutLineFlags(line.text, lineFlags);
+                const { segments, unlocated } = lineLayoutByN.get(line.n) ?? layoutLineFlags(line.text, lineFlags);
                 content = (
                   <>
                     {segments.map((seg, idx) =>

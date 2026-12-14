@@ -755,4 +755,71 @@ describe("TranscriptionReview", () => {
     await waitFor(() => expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "orphan1", { acceptAlt: undefined, customText: undefined }));
     expect(saveButton).not.toBeDisabled();
   });
+
+  it("resolves a flag in the UI before its save to the backend has resolved", async () => {
+    // The actual responsiveness bug: resolving used to wait on
+    // resolveFlag's own round-trip before updating anything, so the
+    // popover sat open and the old text stayed highlighted for a beat
+    // after the human had already made their choice.
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    let resolveBackend!: () => void;
+    vi.mocked(api.resolveFlag).mockReturnValue(new Promise((resolve) => (resolveBackend = () => resolve(undefined))));
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await user.click(await screen.findByText("wrld"));
+    await user.click(await screen.findByRole("button", { name: "world" }));
+
+    // Applied locally already, with the backend call still in flight.
+    expect(await screen.findByText("world")).toBeInTheDocument();
+    expect(screen.queryByText("wrld")).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "world" })).not.toBeInTheDocument(); // popover closed
+
+    resolveBackend();
+    await waitFor(() => expect(api.resolveFlag).toHaveBeenCalled());
+  });
+
+  it("moves to the next queued page before the save to the backend has resolved", async () => {
+    const page2: ReviewPage = { ...PAGE, page_id: "pg2", flags: [] };
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+    ]);
+    const page1: ReviewPage = { ...PAGE, flags: [] };
+    vi.mocked(api.getPage).mockImplementation((_projectId, pageId) => Promise.resolve(pageId === "pg2" ? page2 : page1));
+    let resolveBackend!: () => void;
+    vi.mocked(api.updatePageText).mockReturnValue(new Promise((resolve) => (resolveBackend = () => resolve(undefined))));
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg2")); // prefetched ahead of time
+
+    await user.click(screen.getByRole("button", { name: /save/i }));
+
+    // Already on the next page -- the PUT is still unresolved.
+    await waitFor(() => expect(screen.getByText("second line")).toBeInTheDocument());
+    expect(api.updatePageText).toHaveBeenCalledTimes(1);
+
+    resolveBackend();
+    await waitFor(() => expect(api.updatePageText).toHaveBeenCalled());
+  });
+
+  it("prefetches the next queued page's detail as soon as the current one loads", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+    ]);
+    const page2: ReviewPage = { ...PAGE, page_id: "pg2" };
+    vi.mocked(api.getPage).mockImplementation((_projectId, pageId) => Promise.resolve(pageId === "pg2" ? page2 : PAGE));
+
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg2"));
+    // Not fetched twice just because something else re-rendered.
+    expect(vi.mocked(api.getPage).mock.calls.filter(([, id]) => id === "pg2")).toHaveLength(1);
+  });
 });
