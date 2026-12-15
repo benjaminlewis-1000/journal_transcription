@@ -351,8 +351,21 @@ export default function SplitReview() {
     setDeferRight(false);
   }, [selected]);
 
+  // Guards against approving the same scan twice before React has had a
+  // chance to re-render `items` without it -- confirmed live (2026-12-
+  // 15) as the real cause of a batch of duplicated pages: a fast double-
+  // press of the "a" shortcut (or a double-click/double-tap) can both
+  // land while this closure still sees the same already-rendered item,
+  // since the optimistic `setItems` below only *schedules* its removal
+  // rather than removing it synchronously. A plain ref, checked and set
+  // before anything else here, closes that window regardless of render
+  // timing.
+  const approvingScanIdsRef = useRef<Set<string>>(new Set());
+
   const doApprove = (item: SplitQueueItem) => {
     if (!projectId) return;
+    if (approvingScanIdsRef.current.has(item.scan_id)) return;
+    approvingScanIdsRef.current.add(item.scan_id);
     // Optimistic: the approval itself (creating pages, re-scoring,
     // etc.) happens server-side regardless, so there's no reason the
     // human has to sit watching that round trip before the next page
@@ -375,13 +388,17 @@ export default function SplitReview() {
     });
     const approve =
       item.kind === "single" ? api.approveSingle(projectId, item.scan_id) : api.approveSplit(projectId, item.scan_id, deferLeft, deferRight);
-    approve.catch((err: Error) => {
-      // The optimistic removal above was wrong -- it never actually
-      // went through server-side, so put it back rather than silently
-      // leaving it gone from the queue.
-      notifications.show({ message: `Failed to approve ${item.filename}: ${err.message}`, color: "red" });
-      reload();
-    });
+    approve
+      .catch((err: Error) => {
+        // The optimistic removal above was wrong -- it never actually
+        // went through server-side, so put it back rather than silently
+        // leaving it gone from the queue.
+        notifications.show({ message: `Failed to approve ${item.filename}: ${err.message}`, color: "red" });
+        reload();
+      })
+      .finally(() => {
+        approvingScanIdsRef.current.delete(item.scan_id);
+      });
   };
 
   const approveSelectedRow = () => {

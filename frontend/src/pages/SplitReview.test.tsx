@@ -74,6 +74,30 @@ describe("SplitReview", () => {
     resolveApprove();
   });
 
+  it("ignores a second approve for the same scan fired before the first one's optimistic removal has rendered", async () => {
+    // Confirmed live (2026-12-15) as the real cause of a batch of
+    // duplicated pages: a fast double-press of "a" (or a double-
+    // click/double-tap) landed twice on the same still-rendered item
+    // before React re-rendered `items` without it, so each press called
+    // approveSplit independently for the same scan. Dispatching both
+    // keydowns before the Promise from the first approve call resolves
+    // (and before any `act`/await lets React flush a re-render)
+    // reproduces that race directly.
+    vi.mocked(api.splitQueue).mockResolvedValue(ITEMS);
+    let resolveApprove!: () => void;
+    vi.mocked(api.approveSplit).mockReturnValue(new Promise((resolve) => (resolveApprove = () => resolve(undefined))));
+
+    renderSplitReview();
+    await waitFor(() => expect(screen.getByText(/page_0001.jpg/)).toBeInTheDocument());
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+
+    expect(api.approveSplit).toHaveBeenCalledTimes(1);
+
+    resolveApprove();
+  });
+
   it("positions the split-line overlay using each scan's own width, not a fixed assumption", async () => {
     // Regression: the overlay used to divide by a hardcoded 2000px,
     // which only happened to be right by coincidence for some scans --
