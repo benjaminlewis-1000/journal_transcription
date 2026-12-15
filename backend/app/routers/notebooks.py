@@ -12,15 +12,15 @@ router = APIRouter(prefix="/projects/{project_id}/notebooks", tags=["notebooks"]
 @router.get("", response_model=list[NotebookOut])
 def list_notebooks(project_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
     notebooks = db.query(Notebook).filter_by(project_id=project_id).all()
-    transcribed_notebook_ids = {
+    reviewed_notebook_ids = {
         row[0]
         for row in db.query(Page.notebook_id)
-        .filter(Page.notebook_id.in_([nb.id for nb in notebooks]), Page.status.in_(["transcribed", "reviewed"]))
+        .filter(Page.notebook_id.in_([nb.id for nb in notebooks]), Page.status == "reviewed")
         .distinct()
         .all()
     }
     return [
-        NotebookOut(id=nb.id, label=nb.label, layout=nb.layout, has_transcribed_pages=nb.id in transcribed_notebook_ids)
+        NotebookOut(id=nb.id, label=nb.label, layout=nb.layout, has_reviewed_pages=nb.id in reviewed_notebook_ids)
         for nb in notebooks
     ]
 

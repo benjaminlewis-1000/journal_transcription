@@ -38,7 +38,7 @@ describe("ProjectList", () => {
 
   it("renders a project card with its languages, notebooks, and the Drive folder's display name", async () => {
     mockListed();
-    vi.mocked(api.listNotebooks).mockResolvedValue([{ id: "nb1", label: "Book 1", layout: "single", has_transcribed_pages: true }]);
+    vi.mocked(api.listNotebooks).mockResolvedValue([{ id: "nb1", label: "Book 1", layout: "single", has_reviewed_pages: true }]);
 
     renderWithProviders(<ProjectList />);
 
@@ -51,7 +51,7 @@ describe("ProjectList", () => {
 
   it("disables the Read button for a notebook with no transcribed pages yet", async () => {
     mockListed();
-    vi.mocked(api.listNotebooks).mockResolvedValue([{ id: "nb1", label: "Book 1", layout: "single", has_transcribed_pages: false }]);
+    vi.mocked(api.listNotebooks).mockResolvedValue([{ id: "nb1", label: "Book 1", layout: "single", has_reviewed_pages: false }]);
 
     renderWithProviders(<ProjectList />);
 
@@ -61,7 +61,7 @@ describe("ProjectList", () => {
 
   it("enables the Read button once a notebook has at least one transcribed page", async () => {
     mockListed();
-    vi.mocked(api.listNotebooks).mockResolvedValue([{ id: "nb1", label: "Book 1", layout: "single", has_transcribed_pages: true }]);
+    vi.mocked(api.listNotebooks).mockResolvedValue([{ id: "nb1", label: "Book 1", layout: "single", has_reviewed_pages: true }]);
 
     renderWithProviders(<ProjectList />);
 

@@ -52,12 +52,14 @@ class NotebookOut(BaseModel):
     id: str
     label: str
     layout: str
-    # Whether this notebook has any page that's actually gone through
-    # transcription yet (status "transcribed" or "reviewed") -- the
-    # reading screen has nothing to show before that, so the project
-    # list's "Read" button is disabled until this is true rather than
-    # linking to a screen that's just empty.
-    has_transcribed_pages: bool = False
+    # Whether this notebook has at least one "reviewed" page -- the
+    # reading screen only ever shows stitched entries (see stitch.py's
+    # READY_FOR_STITCH), which are built exclusively from reviewed
+    # pages, never merely-transcribed ones. Confirmed live (2026-12-15):
+    # gating this on "transcribed or reviewed" instead left Read enabled
+    # for notebooks with hundreds of transcribed-but-unreviewed pages
+    # and zero actual entries -- enabled, but genuinely empty.
+    has_reviewed_pages: bool = False
 
     class Config:
         from_attributes = True

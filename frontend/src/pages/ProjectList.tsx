@@ -67,12 +67,12 @@ function ProjectCard({ project, notebooks }: { project: Project; notebooks: Note
               <Text size="sm">
                 {nb.label} <Text span c="dimmed" size="xs">({nb.layout})</Text>
               </Text>
-              {nb.has_transcribed_pages ? (
+              {nb.has_reviewed_pages ? (
                 <Button component={Link} to={`/projects/${project.id}/notebooks/${nb.id}/entries`} size="xs" variant="subtle">
                   Read
                 </Button>
               ) : (
-                <Tooltip label="No pages transcribed yet">
+                <Tooltip label="No pages reviewed yet">
                   <Button size="xs" variant="subtle" disabled>
                     Read
                   </Button>

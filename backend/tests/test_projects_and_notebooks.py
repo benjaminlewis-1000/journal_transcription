@@ -163,32 +163,42 @@ def test_reorder_pages_is_the_only_other_writer_of_seq(client, db_session):
     assert reloaded[pages[2].id] == 0
 
 
-def test_list_notebooks_flags_whether_any_page_has_been_transcribed(client, db_session):
+def test_list_notebooks_flags_whether_any_page_has_been_reviewed(client, db_session):
+    # The reading screen only ever shows stitched entries, which are
+    # built exclusively from "reviewed" pages (see stitch.py) -- a
+    # notebook full of merely-transcribed-but-unreviewed pages has
+    # nothing for it to show yet, same as a wholly untranscribed one.
     from app.models import Project
 
     project = Project(name="Mine", source_type="local", source_path_or_folder_id="/a")
     db_session.add(project)
     db_session.flush()
-    empty_nb = Notebook(project_id=project.id, label="empty", sort_key="empty")
-    transcribed_nb = Notebook(project_id=project.id, label="transcribed", sort_key="transcribed")
-    db_session.add_all([empty_nb, transcribed_nb])
+    untranscribed_nb = Notebook(project_id=project.id, label="untranscribed", sort_key="untranscribed")
+    transcribed_only_nb = Notebook(project_id=project.id, label="transcribed_only", sort_key="transcribed_only")
+    reviewed_nb = Notebook(project_id=project.id, label="reviewed", sort_key="reviewed")
+    db_session.add_all([untranscribed_nb, transcribed_only_nb, reviewed_nb])
     db_session.flush()
 
-    scan = Scan(notebook_id=empty_nb.id, filename="s1.jpg", source_ref="/x/s1.jpg", file_hash="h1")
+    scan = Scan(notebook_id=untranscribed_nb.id, filename="s1.jpg", source_ref="/x/s1.jpg", file_hash="h1")
     db_session.add(scan)
     db_session.flush()
-    db_session.add(Page(scan_id=scan.id, notebook_id=empty_nb.id, seq=0, image_path="/x/p1.jpg", status="ready"))
+    db_session.add(Page(scan_id=scan.id, notebook_id=untranscribed_nb.id, seq=0, image_path="/x/p1.jpg", status="ready"))
 
-    scan2 = Scan(notebook_id=transcribed_nb.id, filename="s2.jpg", source_ref="/x/s2.jpg", file_hash="h2")
+    scan2 = Scan(notebook_id=transcribed_only_nb.id, filename="s2.jpg", source_ref="/x/s2.jpg", file_hash="h2")
     db_session.add(scan2)
     db_session.flush()
-    db_session.add(Page(scan_id=scan2.id, notebook_id=transcribed_nb.id, seq=0, image_path="/x/p2.jpg", status="transcribed"))
+    db_session.add(Page(scan_id=scan2.id, notebook_id=transcribed_only_nb.id, seq=0, image_path="/x/p2.jpg", status="transcribed"))
+
+    scan3 = Scan(notebook_id=reviewed_nb.id, filename="s3.jpg", source_ref="/x/s3.jpg", file_hash="h3")
+    db_session.add(scan3)
+    db_session.flush()
+    db_session.add(Page(scan_id=scan3.id, notebook_id=reviewed_nb.id, seq=0, image_path="/x/p3.jpg", status="reviewed"))
     db_session.commit()
 
     resp = client.get(f"/projects/{project.id}/notebooks", headers=auth_headers("root", "journal-admins"))
     assert resp.status_code == 200
-    by_label = {nb["label"]: nb["has_transcribed_pages"] for nb in resp.json()}
-    assert by_label == {"empty": False, "transcribed": True}
+    by_label = {nb["label"]: nb["has_reviewed_pages"] for nb in resp.json()}
+    assert by_label == {"untranscribed": False, "transcribed_only": False, "reviewed": True}
 
 
 def test_reorder_rejects_a_page_from_a_different_notebook(client, db_session):

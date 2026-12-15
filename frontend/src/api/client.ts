@@ -82,7 +82,7 @@ export interface Notebook {
   id: string;
   label: string;
   layout: "single" | "spread" | "mixed";
-  has_transcribed_pages: boolean;
+  has_reviewed_pages: boolean;
 }
 
 export interface SplitQueueItem {
