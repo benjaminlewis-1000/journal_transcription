@@ -93,8 +93,17 @@ function fuzzyAnchorTextFor(lineText: string, flag: ReviewFlag): string | null {
 }
 
 function anchorTextForCandidates(lineText: string, candidates: string[]): string | null {
-  const exact = candidates.find((c) => lineText.includes(c));
-  if (exact) return exact;
+  // Longest matching candidate wins, not just the first one found --
+  // confirmed live (2026-12-15): a phrase-level non-English tag
+  // ("Eu gosto machinas") sharing a bbox with the single word it
+  // contains ("machinas", from an older, already-resolved flag) merges
+  // into the same group (see groupOverlappingFlags), and `.find` was
+  // returning whichever candidate happened to come first in the merged
+  // group's flag order -- here, the short word from the oldest flag --
+  // collapsing the whole group's anchor down to just that word instead
+  // of the phrase a human had deliberately tagged.
+  const exactMatches = candidates.filter((c) => lineText.includes(c));
+  if (exactMatches.length) return exactMatches.reduce((longest, c) => (c.length > longest.length ? c : longest));
   return fuzzyAnchorTextForCandidates(lineText, candidates);
 }
 

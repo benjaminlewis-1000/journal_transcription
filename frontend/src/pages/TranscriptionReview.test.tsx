@@ -686,6 +686,55 @@ describe("TranscriptionReview", () => {
     expect(await screen.findByText("Eu gosto machinas")).toBeInTheDocument();
   });
 
+  it("prefers the longest candidate within a single bbox-merged group of flags", async () => {
+    // Confirmed live on page 74e41ae8 (2026-12-15): an old, already-
+    // resolved "machinas" flag (left over from the original
+    // transcription) shares a bbox with a new phrase-level "Eu gosto
+    // machinas" Portuguese tag -- real values pulled from that page --
+    // so groupOverlappingFlags merges them into ONE group. Within that
+    // group, anchorTextForCandidates used to return whichever candidate
+    // text happened to come first (the short, older "machinas"),
+    // discarding the longer phrase entirely even though it's also a
+    // valid match in the very same group.
+    const oldWordFlag: ReviewFlag = {
+      id: "old-word",
+      line: 1,
+      text: "machinas",
+      alts: [],
+      reason: "uncertain spelling",
+      status: "edited",
+      kind: "uncertain",
+      lang: null,
+      bbox: { x0: 1137, y0: 1171, x1: 1436, y1: 1259 },
+      bbox_approx: true,
+    };
+    const phraseFlag: ReviewFlag = {
+      id: "phrase",
+      line: 1,
+      text: "Eu gosto machinas",
+      alts: [],
+      reason: 'marked non-English ("pt")',
+      status: "accepted",
+      kind: "non_english",
+      lang: "pt",
+      bbox: { x0: 802, y0: 1171, x1: 1436, y1: 1264 },
+      bbox_approx: true,
+    };
+    const page: ReviewPage = {
+      ...PAGE,
+      lines: [{ n: 1, text: "Eu gosto machinas", new_paragraph: true, y: null }],
+      flags: [oldWordFlag, phraseFlag],
+    };
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(page);
+
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    expect(await screen.findByText("Eu gosto machinas")).toBeInTheDocument();
+    expect(screen.queryByText("Eu gosto")).not.toBeInTheDocument();
+  });
+
   it("shows a detected date candidate and confirms it into a marker", async () => {
     const page: ReviewPage = {
       ...PAGE,
