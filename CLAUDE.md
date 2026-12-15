@@ -68,6 +68,39 @@ especially, since "it's slow" has no stack trace to point at):
   the actual click target was read end-to-end instead of re-examining the
   same memoization logic a third time.
 
+## Queue/display order is allowed to diverge from physical order — don't derive identity from it
+
+Confirmed live (2026-12-15): `Page.seq` was assigned at split-review
+*approval* time as "count of pages created so far" — but the split-review
+queue is deliberately ordered worst-split-score-first (so a human fixes
+the hardest splits first first), which has nothing to do with filename or
+physical page order. Two scans with near-tied scores got approved out of
+filename order, which silently scrambled `seq` for every page from that
+point on, and stitching quietly produced wrong (or missing) entries as a
+result — found only by pulling up the actual scanned images and noticing
+a sentence that continued verbatim across a "gap." Separately, the same
+investigation turned up 23 scans with duplicate pages: `approve-split`
+had no guard against being called twice for the same scan, and the
+split-review screen's approve action (bound to both a click and a
+keyboard shortcut) could fire twice for the same still-rendered item
+before React re-rendered without it.
+
+Two durable lessons, not just a one-off fix:
+- **Any screen that queues/orders work by something other than physical
+  order (confidence, severity, age, random) is a candidate for this bug
+  if anything downstream derives permanent identity, ordering, or
+  position from the order items get acted on.** `insert_seq_for_scan`
+  (`app/services/notebook_pages.py`) is the fix for this one instance —
+  before building something similar elsewhere, check whether it has the
+  same shape.
+- **A mutating endpoint with no idempotency guard is exploitable by any
+  double-fire, not just a malicious retry** — a fast double-press of a
+  keyboard shortcut, a flaky double-click, or a slow response the client
+  retries are all ordinary, expected user behavior. `approve_split`/
+  `approve_row` (`app/routers/scans.py`) now check `scan.human_reviewed`
+  first; this wasn't audited across every other mutating endpoint in the
+  app, and probably should be.
+
 ## Git
 
 Commit frequently rather than batching many unrelated changes into one
@@ -242,12 +275,22 @@ table list itself:
   Fixing a header date must call `reflow_inferred_dates`
   (`app/services/dates.py`) to re-propagate dates after it.
 
-**Phase boundary**: Phase 2 tables (`ocr_runs`, `ocr_words`) and the
-`vision_ocr.py` / `benchmark.py` stubs exist in the schema now so the later
-work needs no migration, but nothing in the phase-1 pipeline
-(`worker.py`, the routers) calls into them yet. When starting phase 2 work,
-wire calls in rather than restructuring what's there — that was the point
-of stubbing the tables early.
+**Phase boundary**: this comment used to say nothing calls into `ocr_runs`/
+`ocr_words`/`vision_ocr.py` yet — confirmed stale (2026-12-15, while
+investigating an unrelated duplicate-pages bug): `vision_ocr.py` is
+actually wired into the worker's regular tick loop
+(`worker.py`'s `run_vision_ocr_pending`, called from the same tick list as
+`run_cli_credential_heartbeat`), and its output is real, actively-read
+data — `pages_review.py`'s `ensure_review_cache` fuses `OcrWord` rows into
+each accepted run's own line/bbox positions (cached via
+`Run.cached_ocr_run_id`) to locate a flagged span on the page image. By
+this date there were 1,693 `ocr_runs` rows and 426,560 `ocr_words` rows in
+the live database — not a dormant stub. `benchmark.py`, on the other
+hand, genuinely is still unused: nothing outside that file imports from
+it (`transcribe.py`'s own comment referencing it is just a forward
+pointer, not a real call site). When picking up whatever "phase 2" means
+next, check what's actually wired with a fresh grep rather than trusting
+this paragraph's history of going stale.
 
 **Split detection** (`app/services/split.py`) is pure image code, no API
 calls: the spine is found as the darkest smoothed column band in the
