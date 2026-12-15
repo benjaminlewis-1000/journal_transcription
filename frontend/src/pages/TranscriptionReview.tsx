@@ -1490,9 +1490,17 @@ export default function TranscriptionReview() {
 
   return (
     <Group align="flex-start" gap="xl" wrap="nowrap">
-      <Box w={220} style={{ flexShrink: 0 }} data-testid="queue-rail">
+      <Box
+        w={220}
+        // Sticks to the viewport instead of scrolling away with the page,
+        // and fills down to the bottom of the viewport (minus the app
+        // header) instead of stopping at a fixed 600px -- the queue list
+        // itself scrolls internally past that.
+        style={{ flexShrink: 0, position: "sticky", top: 70, alignSelf: "flex-start" }}
+        data-testid="queue-rail"
+      >
         <Title order={4}>Queue ({queue.length})</Title>
-        <ScrollArea.Autosize mah={600}>{queueList}</ScrollArea.Autosize>
+        <ScrollArea style={{ height: "calc(100vh - 140px)" }}>{queueList}</ScrollArea>
       </Box>
 
       {current && (
