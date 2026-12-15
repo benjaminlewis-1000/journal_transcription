@@ -1,3 +1,5 @@
+from datetime import datetime, timedelta
+
 from app.models import Notebook, Page, PageText, Project, ProjectMember, Run, Scan, Span, User
 from tests.conftest import auth_headers
 
@@ -529,3 +531,96 @@ def test_get_page_surfaces_date_candidates_and_markers(client, db_session, tmp_p
     assert len(body2["date_markers"]) == 1
     # The confirmed line's own candidate no longer needs to nag the human.
     assert not any(c["line_n"] == 1 for c in body2["date_candidates"])
+
+
+def test_second_reviewer_cannot_acquire_a_lease_already_held(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    _add_member(db_session, "editor-b", project.id, "editor")
+
+    resp_a = client.post(f"/projects/{project.id}/pages/{page.id}/lease", headers=auth_headers(AUTH_SUBJECT))
+    assert resp_a.status_code == 200
+
+    resp_b = client.post(f"/projects/{project.id}/pages/{page.id}/lease", headers=auth_headers("editor-b"))
+    assert resp_b.status_code == 409
+    assert AUTH_SUBJECT in resp_b.json()["detail"]
+
+
+def test_same_reviewer_can_refresh_their_own_lease(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    assert client.post(f"/projects/{project.id}/pages/{page.id}/lease", headers=auth_headers(AUTH_SUBJECT)).status_code == 200
+    resp = client.post(f"/projects/{project.id}/pages/{page.id}/lease", headers=auth_headers(AUTH_SUBJECT))
+    assert resp.status_code == 200
+
+
+def test_an_expired_lease_can_be_taken_by_someone_else(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    holder = _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    _add_member(db_session, "editor-b", project.id, "editor")
+
+    page.leased_by = holder.id
+    page.leased_at = datetime.utcnow() - timedelta(minutes=10)
+    db_session.commit()
+
+    resp_b = client.post(f"/projects/{project.id}/pages/{page.id}/lease", headers=auth_headers("editor-b"))
+    assert resp_b.status_code == 200
+    db_session.refresh(page)
+    assert page.leased_by != holder.id
+
+
+def test_releasing_a_lease_lets_someone_else_take_it_immediately(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    _add_member(db_session, "editor-b", project.id, "editor")
+
+    client.post(f"/projects/{project.id}/pages/{page.id}/lease", headers=auth_headers(AUTH_SUBJECT))
+    client.post(f"/projects/{project.id}/pages/{page.id}/lease/release", headers=auth_headers(AUTH_SUBJECT))
+
+    resp_b = client.post(f"/projects/{project.id}/pages/{page.id}/lease", headers=auth_headers("editor-b"))
+    assert resp_b.status_code == 200
+
+
+def test_editing_a_page_leased_by_someone_else_is_rejected(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "original"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    _add_member(db_session, "editor-b", project.id, "editor")
+
+    client.post(f"/projects/{project.id}/pages/{page.id}/lease", headers=auth_headers(AUTH_SUBJECT))
+
+    resp = client.put(
+        f"/projects/{project.id}/pages/{page.id}/text",
+        json={"lines": [{"n": 1, "text": "edited by the wrong person", "new_paragraph": True}]},
+        headers=auth_headers("editor-b"),
+    )
+    assert resp.status_code == 409
+    db_session.refresh(page)
+    assert page.text.text == "whatever"
+
+
+def test_review_queue_surfaces_an_active_lease_but_not_an_expired_one(client, db_session, tmp_path):
+    raw_json = {"lines": [{"n": 1, "text": "Hello world"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    holder = _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+
+    page.leased_by = holder.id
+    page.leased_at = datetime.utcnow()
+    db_session.commit()
+
+    resp = client.get(f"/projects/{project.id}/pages/review-queue", headers=auth_headers(AUTH_SUBJECT))
+    item = next(i for i in resp.json() if i["page_id"] == page.id)
+    assert item["leased_by"] == holder.id
+    assert item["leased_by_name"] == AUTH_SUBJECT
+
+    page.leased_at = datetime.utcnow() - timedelta(minutes=10)
+    db_session.commit()
+
+    resp2 = client.get(f"/projects/{project.id}/pages/review-queue", headers=auth_headers(AUTH_SUBJECT))
+    item2 = next(i for i in resp2.json() if i["page_id"] == page.id)
+    assert item2["leased_by"] is None

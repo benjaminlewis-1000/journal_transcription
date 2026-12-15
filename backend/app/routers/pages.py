@@ -1,11 +1,13 @@
+from datetime import datetime, timedelta
+
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
-from sqlalchemy import func
+from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_project_role
 from app.db import get_db
-from app.models import DateMarker, Notebook, Page, PageText, Run, Span
+from app.models import DateMarker, Notebook, Page, PageText, Run, Span, User
 from app.schemas import (
     DateMarkerIn,
     DateMarkerOut,
@@ -27,6 +29,13 @@ from app.services.stitch import stitch_notebook
 
 router = APIRouter(prefix="/projects/{project_id}/pages", tags=["pages"])
 
+# How long a review-screen lease survives with no refresh before it's
+# treated as abandoned and up for grabs again -- see the lease endpoints
+# and _assert_lease_free below. Chosen to match "truly no action going
+# on for five minutes" from the feature request this implements, not
+# derived from anything else.
+LEASE_TTL = timedelta(minutes=5)
+
 
 def _get_page_in_project(db: Session, project_id: str, page_id: str) -> Page:
     """Every page lookup goes through this, not a bare `db.get(Page, ...)`:
@@ -40,6 +49,89 @@ def _get_page_in_project(db: Session, project_id: str, page_id: str) -> Page:
     if page is None or not page_belongs_to_project(db, page, project_id):
         raise HTTPException(status_code=404)
     return page
+
+
+def _assert_lease_free(db: Session, page: Page, current: CurrentUser) -> None:
+    """Guards every edit the review screen can make (line text, flag
+    resolution, date markers) against two reviewers working the same
+    page at once -- the mutation itself races on nothing (SQLite's own
+    transaction serializes it fine either way), this is purely "is it
+    polite for *this* user to be making this change right now." A lease
+    older than LEASE_TTL is treated as abandoned, same as the acquire
+    endpoint below, so a crashed/closed-without-releasing tab doesn't
+    lock a page out forever.
+    """
+    if page.leased_by is None or page.leased_by == current.user.id:
+        return
+    if page.leased_at is None or datetime.utcnow() - page.leased_at >= LEASE_TTL:
+        return
+    holder = db.get(User, page.leased_by)
+    raise HTTPException(
+        status_code=409,
+        detail=f"This page is currently being reviewed by {holder.display_name if holder else 'another user'} -- your change wasn't saved.",
+    )
+
+
+@router.post("/{page_id}/lease")
+def acquire_lease(
+    project_id: str,
+    page_id: str,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    db: Session = Depends(get_db),
+):
+    """Acquires the review-screen lease on this page, or refreshes it if
+    the caller already holds it (the review screen calls this both on
+    first opening a page and periodically while the user is active on
+    it -- see useActivityHeartbeat's optional page-lease refresh). The
+    conditional UPDATE's WHERE clause is what actually prevents two
+    reviewers from both landing on the same page: whichever request's
+    UPDATE commits first changes leased_by, so the second one's WHERE
+    clause no longer matches and it affects zero rows -- no separate
+    locking needed, and no race window between "check if it's free" and
+    "take it" the way a plain read-then-write would have.
+    """
+    _get_page_in_project(db, project_id, page_id)
+    now = datetime.utcnow()
+    stale_cutoff = now - LEASE_TTL
+    result = db.execute(
+        update(Page)
+        .where(Page.id == page_id)
+        .where(or_(Page.leased_by.is_(None), Page.leased_by == current.user.id, Page.leased_at < stale_cutoff))
+        .values(leased_by=current.user.id, leased_at=now)
+    )
+    db.commit()
+    if result.rowcount == 0:
+        holder = db.get(Page, page_id)
+        holder_user = db.get(User, holder.leased_by) if holder else None
+        raise HTTPException(
+            status_code=409,
+            detail=f"This page is already being reviewed by {holder_user.display_name if holder_user else 'another user'}.",
+        )
+    return {"ok": True}
+
+
+@router.post("/{page_id}/lease/release")
+def release_lease(
+    project_id: str,
+    page_id: str,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    db: Session = Depends(get_db),
+):
+    """Releases the caller's own lease early (navigating away from the
+    page within the review screen, or leaving the route entirely) so
+    the page is immediately available to someone else instead of sitting
+    greyed-out for up to LEASE_TTL for no reason. A no-op, not an error,
+    if the caller doesn't currently hold it (already released, already
+    expired and taken by someone else, or never acquired) -- the review
+    screen fires this unconditionally on unmount/navigation without
+    first checking which case it is.
+    """
+    page = _get_page_in_project(db, project_id, page_id)
+    if page.leased_by == current.user.id:
+        page.leased_by = None
+        page.leased_at = None
+        db.commit()
+    return {"ok": True}
 
 
 @router.post("/{page_id}/defer")
@@ -245,13 +337,30 @@ def review_queue(
         .filter(PageText.page_id.in_(page_ids))
         .all()
     )
+    # Only an active (unexpired) lease is surfaced -- an expired one is
+    # exactly as available as no lease at all, and showing it would grey
+    # out a page nobody is actually holding (acquire_lease above lets
+    # anyone take it at that point regardless).
+    stale_cutoff = datetime.utcnow() - LEASE_TTL
+    leases_by_page = {
+        row.page_id: (row.leased_by, row.display_name)
+        for row in (
+            db.query(Page.id.label("page_id"), Page.leased_by, User.display_name)
+            .join(User, User.id == Page.leased_by)
+            .filter(Page.id.in_(page_ids), Page.leased_by.isnot(None), Page.leased_at >= stale_cutoff)
+            .all()
+        )
+    }
     out = []
     for page in pages:
+        leased_by, leased_by_name = leases_by_page.get(page.id, (None, None))
         out.append({
             "page_id": page.id,
             "image_path": page.image_path,
             "open_flags": open_counts.get(page.id, 0),
             "model": models_by_page.get(page.id),
+            "leased_by": leased_by,
+            "leased_by_name": leased_by_name,
         })
     return out
 
@@ -294,6 +403,7 @@ def update_text(project_id: str, page_id: str, body: PageLinesUpdate, current: C
     reviewed and pulled it out of the queue.
     """
     page = _get_page_in_project(db, project_id, page_id)
+    _assert_lease_free(db, page, current)
 
     if page.text is None:
         raise HTTPException(status_code=400, detail="page has no transcription run yet")
@@ -335,6 +445,11 @@ def update_line_range(
     page_text.text itself depended on it beyond what's already
     reconstructed by paragraph breaks.
     """
+    # No lease check here, unlike the review-screen mutations below --
+    # this is the reading screen's own edit-in-place path (EntryReader.tsx),
+    # a different editor entirely with no lease UI, so enforcing one would
+    # just produce an inexplicable 409 with no way for that screen to
+    # explain or resolve it.
     page = _get_page_in_project(db, project_id, page_id)
     if page.text is None:
         raise HTTPException(status_code=400, detail="page has no transcription run yet")
@@ -377,7 +492,8 @@ def resolve_flag(project_id: str, page_id: str, span_id: str, body: FlagResolve,
     there's a record of what was chosen) independent of whether/when
     the page's text is actually saved.
     """
-    _get_page_in_project(db, project_id, page_id)
+    page = _get_page_in_project(db, project_id, page_id)
+    _assert_lease_free(db, page, current)
     span = db.get(Span, span_id)
     if span is None or span.run.page_id != page_id:
         raise HTTPException(status_code=404)
@@ -404,6 +520,7 @@ def create_non_english_flag(project_id: str, page_id: str, body: NonEnglishFlagC
     this works on a word that was never flagged for anything else.
     """
     page = _get_page_in_project(db, project_id, page_id)
+    _assert_lease_free(db, page, current)
     accepted_run = next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
     if accepted_run is None:
         raise HTTPException(status_code=400, detail="page has no accepted transcription yet")
@@ -452,7 +569,8 @@ def create_date_marker(project_id: str, page_id: str, body: DateMarkerIn, curren
     review screen's "confirm this candidate" and "edit this marker" are
     the same action from the human's side.
     """
-    _get_page_in_project(db, project_id, page_id)
+    page = _get_page_in_project(db, project_id, page_id)
+    _assert_lease_free(db, page, current)
     existing = db.query(DateMarker).filter_by(page_id=page_id, line_n=body.line_n).one_or_none()
     if existing is not None:
         existing.date = body.date
@@ -474,7 +592,8 @@ def list_date_markers(project_id: str, page_id: str, current: CurrentUser = Depe
 
 @router.delete("/{page_id}/date-markers/{marker_id}")
 def delete_date_marker(project_id: str, page_id: str, marker_id: str, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
-    _get_page_in_project(db, project_id, page_id)
+    page = _get_page_in_project(db, project_id, page_id)
+    _assert_lease_free(db, page, current)
     marker = db.get(DateMarker, marker_id)
     if marker is None or marker.page_id != page_id:
         raise HTTPException(status_code=404)
