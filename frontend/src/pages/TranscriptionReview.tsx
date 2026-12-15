@@ -1097,6 +1097,21 @@ export default function TranscriptionReview() {
   }, [current?.page_id, queue]);
 
 
+  // Guards the auto-open below against firing twice for the same mount --
+  // confirmed live (2026-12-15): under StrictMode (the dev domain always
+  // runs this), this effect runs, cleans up, and runs again on mount,
+  // firing two separate openPage calls for the first page. Both resolve
+  // and apply, and since apply() unconditionally nulls out
+  // imgNaturalSize/imgRenderedSize, the second apply wiped out the
+  // measurements the first one's image had already loaded and sized
+  // correctly -- with the image's src unchanged between the two, onLoad
+  // never fires again to recompute them, so the page was stuck looking
+  // unspaced until a real navigation away and back forced a fresh image
+  // load. A plain ref (not state) survives the StrictMode remount in a
+  // way a state flag wouldn't need to, and costs nothing on every other
+  // (single-fire) mount.
+  const autoOpenedRef = useRef(false);
+
   useEffect(() => {
     if (!projectId) return;
     api.reviewQueue(projectId).then((items) => {
@@ -1104,7 +1119,10 @@ export default function TranscriptionReview() {
       // Opening the review queue should drop you straight into the
       // first page instead of an empty screen -- nobody actually wants
       // to click the first queue item by hand every time.
-      if (items.length > 0) openPage(items[0].page_id);
+      if (items.length > 0 && !autoOpenedRef.current) {
+        autoOpenedRef.current = true;
+        openPage(items[0].page_id);
+      }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
@@ -1174,6 +1192,15 @@ export default function TranscriptionReview() {
       autosaveLines(projectId, current.page_id, linesWithLiveEdit(lines, editingLineN));
     }
     const apply = (p: ReviewPage) => {
+      // The image's own src only changes (and so only re-fires onLoad)
+      // when the page actually changes -- resetting these for a second
+      // apply of the *same* page would leave them null with nothing left
+      // to repopulate them, since the browser won't refire onLoad for an
+      // unchanged src. See the StrictMode double-invoke comment above.
+      if (currentRef.current?.page_id !== p.page_id) {
+        setImgNaturalSize(null);
+        setImgRenderedSize(null);
+      }
       setCurrent(p);
       setLines(p.lines);
       setFlags(p.flags);
@@ -1183,8 +1210,6 @@ export default function TranscriptionReview() {
       setDismissedCandidateLines(new Set());
       setEditingLineN(null);
       setActiveFlagId(null);
-      setImgNaturalSize(null);
-      setImgRenderedSize(null);
     };
     // Already prefetched (see pageCacheRef above) -- apply it straight
     // from memory, no network wait at all. Dropped from the cache the

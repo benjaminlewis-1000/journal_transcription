@@ -1,6 +1,7 @@
 import { MantineProvider } from "@mantine/core";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import TranscriptionReview from "./TranscriptionReview";
@@ -51,6 +52,36 @@ describe("TranscriptionReview", () => {
 
     expect(await screen.findByText("wrld")).toBeInTheDocument();
     expect(screen.getByText("second line")).toBeInTheDocument();
+  });
+
+  it("auto-opens the first queued page only once under StrictMode's double-invoked mount effect", async () => {
+    // Confirmed live (2026-12-15): the dev domain runs under StrictMode,
+    // which deliberately runs a mount effect twice -- this fired the
+    // "open the first page automatically" effect twice, each with its
+    // own openPage()/apply() call. Since apply() unconditionally reset
+    // imgNaturalSize/imgRenderedSize to null, the second (duplicate)
+    // apply wiped out the measurements the first one's image had already
+    // loaded and sized correctly, and because the image's src never
+    // actually changed between the two applies, onLoad never refired to
+    // recompute them -- the page was stuck looking unspaced until a real
+    // navigation away and back forced a fresh image load.
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+
+    render(
+      <StrictMode>
+        <MantineProvider theme={theme}>
+          <MemoryRouter initialEntries={["/projects/p1/review"]}>
+            <Routes>
+              <Route path="/projects/:projectId/review" element={<TranscriptionReview />} />
+            </Routes>
+          </MemoryRouter>
+        </MantineProvider>
+      </StrictMode>
+    );
+
+    expect(await screen.findByText("wrld")).toBeInTheDocument();
+    expect(api.getPage).toHaveBeenCalledTimes(1);
   });
 
   it("clicking a flagged word offers alternatives and resolves it", async () => {
