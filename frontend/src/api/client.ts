@@ -283,10 +283,42 @@ export const api = {
   },
 
   reviewQueue: (projectId: string, notebookId?: string) =>
-    request<{ page_id: string; image_path: string; open_flags: number; model: string | null }[]>(
-      `/projects/${projectId}/pages/review-queue${notebookId ? `?notebook_id=${notebookId}` : ""}`
-    ),
+    request<
+      {
+        page_id: string;
+        image_path: string;
+        open_flags: number;
+        model: string | null;
+        // Optional (rather than always-present-but-nullable) so every
+        // existing call site/test fixture that predates page leases
+        // doesn't need updating just to add `null, null` -- openPage and
+        // the queue sidebar both already treat a missing leased_by the
+        // same as an explicit null.
+        leased_by?: string | null;
+        leased_by_name?: string | null;
+      }[]
+    >(`/projects/${projectId}/pages/review-queue${notebookId ? `?notebook_id=${notebookId}` : ""}`),
   getPage: (projectId: string, pageId: string) => request<ReviewPage>(`/projects/${projectId}/pages/${pageId}`),
+  // Acquires the review-screen lease on a page, or refreshes it if the
+  // caller already holds it -- throws (409, message names the holder)
+  // if someone else has it and their lease hasn't expired. See
+  // app/routers/pages.py's acquire_lease for why the conflict can never
+  // actually race: the DB update itself is the lock.
+  acquirePageLease: (projectId: string, pageId: string) =>
+    request<{ ok: true }>(`/projects/${projectId}/pages/${pageId}/lease`, { method: "POST" }),
+  releasePageLease: (projectId: string, pageId: string) =>
+    request<{ ok: true }>(`/projects/${projectId}/pages/${pageId}/lease/release`, { method: "POST" }),
+  // For the tab-close/navigate-away release only -- same sendBeacon
+  // reasoning as heartbeatBeacon above, and no body needed since the
+  // endpoint infers the caller from their session cookie alone.
+  releasePageLeaseBeacon: (projectId: string, pageId: string) => {
+    const url = `${BASE}/projects/${projectId}/pages/${pageId}/lease/release`;
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon(url);
+    } else {
+      fetch(url, { method: "POST", keepalive: true }).catch(() => undefined);
+    }
+  },
   updatePageText: (
     projectId: string,
     pageId: string,

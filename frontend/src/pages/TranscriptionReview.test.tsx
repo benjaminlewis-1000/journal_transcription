@@ -3,7 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import TranscriptionReview from "./TranscriptionReview";
 import { api, ReviewFlag, ReviewPage } from "../api/client";
 import { theme } from "../theme";
@@ -41,6 +41,17 @@ async function openQueuePage(idPattern: RegExp) {
 }
 
 describe("TranscriptionReview", () => {
+  // Every test gets a free, unleased page by default -- acquirePageLease
+  // resolving means "yours now," matching the common case where no other
+  // reviewer is involved at all. Tests about leasing itself override
+  // these individually.
+  beforeEach(() => {
+    vi.mocked(api.me).mockResolvedValue({ id: "me", auth_subject: "me", display_name: "Me", is_admin: false, timezone: "UTC" });
+    vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.releasePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.releasePageLeaseBeacon).mockReturnValue(undefined);
+  });
+
   it("opens a queued page and shows its lines with the flagged word highlighted", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
@@ -52,6 +63,47 @@ describe("TranscriptionReview", () => {
 
     expect(await screen.findByText("wrld")).toBeInTheDocument();
     expect(screen.getByText("second line")).toBeInTheDocument();
+    expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg1");
+  });
+
+  it("greys out a page another reviewer has leased, labels who holds it, and skips it on auto-open", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5", leased_by: "other-user", leased_by_name: "Alex" },
+      { page_id: "pg2", image_path: "/img2.jpg", open_flags: 0, model: "claude-sonnet-5-5", leased_by: null, leased_by_name: null },
+    ]);
+    vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, page_id: "pg2" });
+
+    renderReview();
+
+    // Auto-open landed on the free page, not the reserved one.
+    await screen.findByText("wrld");
+    expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg2");
+    expect(api.acquirePageLease).not.toHaveBeenCalledWith("p1", "pg1");
+
+    expect(await screen.findByText(/Reserved by Alex/)).toBeInTheDocument();
+  });
+
+  it("rejects opening a page someone else already holds and falls through to the next one", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5", leased_by: null, leased_by_name: null },
+      { page_id: "pg2", image_path: "/img2.jpg", open_flags: 0, model: "claude-sonnet-5-5", leased_by: null, leased_by_name: null },
+    ]);
+    vi.mocked(api.getPage).mockImplementation((_projectId, pageId) =>
+      Promise.resolve({ ...PAGE, page_id: pageId })
+    );
+    // pg1 looked free in the last queue poll, but someone else actually
+    // grabbed it a moment before this click landed -- the race the
+    // queue's own 30s staleness can't close, only the acquire call can.
+    vi.mocked(api.acquirePageLease).mockImplementation((_projectId, pageId) =>
+      pageId === "pg1" ? Promise.reject(new Error("This page is already being reviewed by Alex.")) : Promise.resolve({ ok: true })
+    );
+
+    renderReview();
+
+    // Auto-open tries pg1 first (both look free), gets rejected, and
+    // falls through to pg2 instead of leaving the screen empty.
+    await screen.findByText("wrld");
+    expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg2");
   });
 
   it("auto-opens the first queued page only once under StrictMode's double-invoked mount effect", async () => {

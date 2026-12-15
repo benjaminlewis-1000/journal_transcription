@@ -957,7 +957,13 @@ function DateChip({
 
 export default function TranscriptionReview() {
   const { projectId } = useParams();
-  const [queue, setQueue] = useState<{ page_id: string; open_flags: number; model: string | null }[]>([]);
+  const [queue, setQueue] = useState<
+    { page_id: string; open_flags: number; model: string | null; leased_by?: string | null; leased_by_name?: string | null }[]
+  >([]);
+  const [myUserId, setMyUserId] = useState<string | null>(null);
+  useEffect(() => {
+    api.me().then((me) => setMyUserId(me.id));
+  }, []);
   const [current, setCurrent] = useState<ReviewPage | null>(null);
   const [lines, setLines] = useState<ReviewLine[]>([]);
   const [flags, setFlags] = useState<ReviewFlag[]>([]);
@@ -1053,12 +1059,49 @@ export default function TranscriptionReview() {
   const projectIdRef = useRef(projectId);
   const dateMarkersRef = useRef(dateMarkers);
   const flagsRef = useRef(flags);
+  const queueRef = useRef(queue);
   editingLineNRef.current = editingLineN;
   linesRef.current = lines;
   currentRef.current = current;
   projectIdRef.current = projectId;
   dateMarkersRef.current = dateMarkers;
   flagsRef.current = flags;
+  queueRef.current = queue;
+
+  // Keeps the review-screen lease (see openPage below for acquiring it)
+  // alive only as long as there's genuinely been mouse/key/scroll
+  // activity, same signal useActivityHeartbeat uses for the usage
+  // report -- a tab left open but untouched simply stops refreshing and
+  // lets the backend's own LEASE_TTL expire it, rather than this timer
+  // explicitly releasing it. That's the "truly no action for five
+  // minutes" the feature request asked for: nothing here measures five
+  // minutes directly, the backend's expiry check does, from the same
+  // leased_at this refresh bumps.
+  const leaseHasActivityRef = useRef(false);
+  useEffect(() => {
+    const mark = () => {
+      leaseHasActivityRef.current = true;
+    };
+    const events = ["mousemove", "mousedown", "keydown", "scroll", "touchstart"];
+    events.forEach((e) => window.addEventListener(e, mark, { passive: true }));
+    const interval = setInterval(() => {
+      const pid = projectIdRef.current;
+      const page = currentRef.current;
+      if (!pid || !page || !leaseHasActivityRef.current || document.visibilityState !== "visible") return;
+      leaseHasActivityRef.current = false;
+      api.acquirePageLease(pid, page.page_id).catch((err: Error) => {
+        notifications.show({
+          message: `Lost the lease on this page -- ${err.message}`,
+          color: "orange",
+        });
+      });
+    }, 60_000);
+    return () => {
+      events.forEach((e) => window.removeEventListener(e, mark));
+      clearInterval(interval);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // Prefetch cache for "whatever page comes next" -- keyed by page_id,
   // populated ahead of time (see the effect below) so that by the time
@@ -1114,16 +1157,31 @@ export default function TranscriptionReview() {
 
   useEffect(() => {
     if (!projectId) return;
-    api.reviewQueue(projectId).then((items) => {
-      setQueue(items);
-      // Opening the review queue should drop you straight into the
-      // first page instead of an empty screen -- nobody actually wants
-      // to click the first queue item by hand every time.
-      if (items.length > 0 && !autoOpenedRef.current) {
-        autoOpenedRef.current = true;
-        openPage(items[0].page_id);
-      }
-    });
+    const loadQueue = () =>
+      api.reviewQueue(projectId).then((items) => {
+        setQueue(items);
+        // Opening the review queue should drop you straight into the
+        // first available page instead of an empty screen -- nobody
+        // actually wants to click the first queue item by hand every
+        // time. Skips anything already leased by someone else so this
+        // doesn't immediately bounce off a 409 and a notification on
+        // the very first load.
+        if (!autoOpenedRef.current) {
+          const first = items.find((item) => !item.leased_by);
+          if (first) {
+            autoOpenedRef.current = true;
+            openPage(first.page_id);
+          }
+        }
+      });
+    loadQueue();
+    // Keeps the greyed-out "reserved" state in the queue sidebar
+    // reasonably live -- this is purely cosmetic (see acquirePageLease's
+    // own atomic check for what actually prevents a collision), so a
+    // 30s poll is plenty; nobody's correctness depends on this firing
+    // any faster.
+    const interval = setInterval(loadQueue, 30_000);
+    return () => clearInterval(interval);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
@@ -1182,12 +1240,44 @@ export default function TranscriptionReview() {
           linesWithLiveEdit(linesRef.current, editingLineNRef.current)
         );
       }
+      // Releases the lease on whatever page was open when this screen
+      // unmounts (navigating to a different part of the app entirely --
+      // openPage itself handles releasing when switching pages while
+      // staying on this screen). Immediately frees the page for someone
+      // else rather than leaving it greyed out for up to LEASE_TTL.
+      if (currentRef.current && projectIdRef.current) {
+        api.releasePageLease(projectIdRef.current, currentRef.current.page_id).catch(() => undefined);
+      }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const openPage = (pageId: string) => {
+  // Backstop for an actual tab close/reload, where the unmount cleanup
+  // above never gets to run at all -- sendBeacon is the browser's
+  // guaranteed-attempted fire-and-forget mechanism for exactly this
+  // moment (same reasoning as useActivityHeartbeat's own beacon path).
+  // Deliberately on `pagehide`, not `visibilitychange`: switching tabs
+  // to glance at something else is not "navigating away" and must not
+  // release a lease still being actively used.
+  useEffect(() => {
+    const releaseOnHide = () => {
+      if (currentRef.current && projectIdRef.current) {
+        api.releasePageLeaseBeacon(projectIdRef.current, currentRef.current.page_id);
+      }
+    };
+    window.addEventListener("pagehide", releaseOnHide);
+    return () => window.removeEventListener("pagehide", releaseOnHide);
+  }, []);
+
+  // Every page shown here must be leased to the current user first --
+  // acquiring is what actually prevents two reviewers from landing on
+  // the same page (see acquire_lease's atomic UPDATE), not anything
+  // client-side. `triedPageIds` tracks pages already rejected in this
+  // one call chain so a queue full of leased pages fails closed (one
+  // notification) instead of recursing forever.
+  const openPage = (pageId: string, triedPageIds: Set<string> = new Set()) => {
     if (!projectId) return;
+    const previous = currentRef.current;
     if (editingLineN !== null && current) {
       autosaveLines(projectId, current.page_id, linesWithLiveEdit(lines, editingLineN));
     }
@@ -1211,18 +1301,38 @@ export default function TranscriptionReview() {
       setEditingLineN(null);
       setActiveFlagId(null);
     };
-    // Already prefetched (see pageCacheRef above) -- apply it straight
-    // from memory, no network wait at all. Dropped from the cache the
-    // instant it's used: this page's own data can change (a flag gets
-    // resolved, text gets edited) after landing on it, so a *second*
-    // visit later must never silently serve this now-stale snapshot.
-    const cached = pageCacheRef.current.get(pageId);
-    if (cached) {
-      pageCacheRef.current.delete(pageId);
-      apply(cached);
-      return;
-    }
-    api.getPage(projectId, pageId).then(apply);
+    const loadPage = () => {
+      // Already prefetched (see pageCacheRef above) -- apply it straight
+      // from memory, no network wait at all. Dropped from the cache the
+      // instant it's used: this page's own data can change (a flag gets
+      // resolved, text gets edited) after landing on it, so a *second*
+      // visit later must never silently serve this now-stale snapshot.
+      const cached = pageCacheRef.current.get(pageId);
+      if (cached) {
+        pageCacheRef.current.delete(pageId);
+        apply(cached);
+        return;
+      }
+      api.getPage(projectId, pageId).then(apply);
+    };
+    api
+      .acquirePageLease(projectId, pageId)
+      .then(() => {
+        // Only release the page we're actually leaving once the new
+        // page's lease is confirmed ours -- fire-and-forget, nothing
+        // here waits on it or blocks the switch on its result.
+        if (previous && previous.page_id !== pageId) {
+          api.releasePageLease(projectId, previous.page_id).catch(() => undefined);
+        }
+        loadPage();
+      })
+      .catch((err: Error) => {
+        notifications.show({ message: err.message, color: "orange" });
+        const tried = new Set(triedPageIds).add(pageId);
+        const next = queueRef.current.find((item) => !tried.has(item.page_id));
+        if (next) openPage(next.page_id, tried);
+        else notifications.show({ message: "No other unreserved pages left in the queue.", color: "orange" });
+      });
   };
 
   // From here down: handlers passed as props to the memoized `Line`
@@ -1243,18 +1353,24 @@ export default function TranscriptionReview() {
     const projectId = projectIdRef.current;
     const current = currentRef.current;
     if (!projectId || !current) return;
-    api.createDateMarker(projectId, current.page_id, lineN, iso, rawText ?? undefined).then((marker) => {
-      setDateMarkers((prev) => [...prev.filter((m) => m.line_n !== lineN), marker]);
-    });
+    api
+      .createDateMarker(projectId, current.page_id, lineN, iso, rawText ?? undefined)
+      .then((marker) => {
+        setDateMarkers((prev) => [...prev.filter((m) => m.line_n !== lineN), marker]);
+      })
+      .catch((err: Error) => notifications.show({ message: err.message, color: "red" }));
   }, []);
 
   const removeDateMarker = useCallback((markerId: string) => {
     const projectId = projectIdRef.current;
     const current = currentRef.current;
     if (!projectId || !current) return;
-    api.deleteDateMarker(projectId, current.page_id, markerId).then(() => {
-      setDateMarkers((prev) => prev.filter((m) => m.id !== markerId));
-    });
+    api
+      .deleteDateMarker(projectId, current.page_id, markerId)
+      .then(() => {
+        setDateMarkers((prev) => prev.filter((m) => m.id !== markerId));
+      })
+      .catch((err: Error) => notifications.show({ message: err.message, color: "red" }));
   }, []);
 
   // Inserts a blank line between two existing ones (or before the first /
@@ -1301,9 +1417,12 @@ export default function TranscriptionReview() {
     // it up here rather than leave it stranded.
     const marker = dateMarkersRef.current.find((m) => m.line_n === n);
     if (marker) {
-      api.deleteDateMarker(projectId, current.page_id, marker.id).then(() => {
-        setDateMarkers((prev) => prev.filter((m) => m.id !== marker.id));
-      });
+      api
+        .deleteDateMarker(projectId, current.page_id, marker.id)
+        .then(() => {
+          setDateMarkers((prev) => prev.filter((m) => m.id !== marker.id));
+        })
+        .catch((err: Error) => notifications.show({ message: err.message, color: "red" }));
     }
   }, []);
 
@@ -1471,15 +1590,18 @@ export default function TranscriptionReview() {
     // flush applies -- otherwise text typed just before tagging a word
     // would be silently dropped.
     const updatedLines = linesWithLiveEdit(linesRef.current, lineN);
-    api.createNonEnglishFlag(projectId, current.page_id, lineN, text, code).then((flag) => {
-      const updatedFlags = [...flagsRef.current, flag];
-      setLines(updatedLines);
-      setFlags(updatedFlags);
-      autosaveLines(projectId, current.page_id, updatedLines);
-      patchLineLayout(lineN, updatedLines, updatedFlags);
-      setLangTagPrompt(null);
-      setEditingLineN(null);
-    });
+    api
+      .createNonEnglishFlag(projectId, current.page_id, lineN, text, code)
+      .then((flag) => {
+        const updatedFlags = [...flagsRef.current, flag];
+        setLines(updatedLines);
+        setFlags(updatedFlags);
+        autosaveLines(projectId, current.page_id, updatedLines);
+        patchLineLayout(lineN, updatedLines, updatedFlags);
+        setLangTagPrompt(null);
+        setEditingLineN(null);
+      })
+      .catch((err: Error) => notifications.show({ message: err.message, color: "red" }));
   }, []);
 
   // Ordinary responsive sizing, same as the image always had: the <img>
@@ -1502,31 +1624,45 @@ export default function TranscriptionReview() {
 
   if (!projectId) return null;
 
+  // "Reserved" means leased by someone else -- a page this same user
+  // has leased (this tab's `current` page, or one of their other open
+  // tabs) is never greyed out, since clicking it will succeed too (see
+  // acquire_lease's own WHERE clause treating the same user as a
+  // refresh, not a conflict).
+  const reservedByOthers = queue.filter((item) => !!item.leased_by && item.leased_by !== myUserId);
+
   const queueList = (
     <Stack gap={2}>
-      {queue.map((item) => (
-        <NavLink
-          key={item.page_id}
-          label={
-            // userSelect: "text" overrides NavLink's default (non-
-            // selectable, so a drag-to-copy just reads as a click) --
-            // the id is referenced elsewhere (bug reports, this chat),
-            // so it needs to be copyable, not just clickable.
-            <Text span style={{ userSelect: "text" }} onMouseDown={(e) => e.stopPropagation()}>
-              {item.page_id.slice(0, 8)}
-            </Text>
-          }
-          description={item.model ?? undefined}
-          style={{ borderLeft: `3px solid var(--mantine-color-${modelColor(item.model)}-6)` }}
-          rightSection={
-            <Badge size="sm" color="yellow" variant="light">
-              {item.open_flags}
-            </Badge>
-          }
-          active={current?.page_id === item.page_id}
-          onClick={() => openPage(item.page_id)}
-        />
-      ))}
+      {queue.map((item) => {
+        const reserved = !!item.leased_by && item.leased_by !== myUserId;
+        return (
+          <NavLink
+            key={item.page_id}
+            label={
+              // userSelect: "text" overrides NavLink's default (non-
+              // selectable, so a drag-to-copy just reads as a click) --
+              // the id is referenced elsewhere (bug reports, this chat),
+              // so it needs to be copyable, not just clickable.
+              <Text span style={{ userSelect: "text" }} onMouseDown={(e) => e.stopPropagation()}>
+                {item.page_id.slice(0, 8)}
+              </Text>
+            }
+            description={reserved ? `Reserved by ${item.leased_by_name}` : item.model ?? undefined}
+            style={{
+              borderLeft: `3px solid var(--mantine-color-${modelColor(item.model)}-6)`,
+              opacity: reserved ? 0.5 : 1,
+            }}
+            disabled={reserved}
+            rightSection={
+              <Badge size="sm" color="yellow" variant="light">
+                {item.open_flags}
+              </Badge>
+            }
+            active={current?.page_id === item.page_id}
+            onClick={() => openPage(item.page_id)}
+          />
+        );
+      })}
     </Stack>
   );
 
@@ -1553,6 +1689,11 @@ export default function TranscriptionReview() {
         data-testid="queue-rail"
       >
         <Title order={4}>Queue ({queue.length})</Title>
+        {reservedByOthers.length > 0 && (
+          <Text size="xs" c="dimmed">
+            {reservedByOthers.length} page{reservedByOthers.length === 1 ? "" : "s"} reserved by other reviewers
+          </Text>
+        )}
         <ScrollArea style={{ flex: 1 }}>{queueList}</ScrollArea>
       </Box>
 
