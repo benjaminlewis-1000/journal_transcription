@@ -1,6 +1,7 @@
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse
-from sqlalchemy.orm import Session, selectinload
+from sqlalchemy import func
+from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_project_role
 from app.db import get_db
@@ -213,31 +214,44 @@ def review_queue(
     still stays deterministic rather than whatever the query planner
     happens to return.
     """
-    # Eager-load runs/spans/text: without this, each page below triggers
-    # its own lazy query for page.runs and another per run for
-    # run.spans -- confirmed as the cause of a multi-second load with
-    # ~1200 pages (thousands of round-trips instead of 3 queries total).
     query = (
         db.query(Page)
         .join(Notebook, Page.notebook_id == Notebook.id)
-        .options(selectinload(Page.runs).selectinload(Run.spans), selectinload(Page.text))
         .filter(project_membership_clause(db, project_id), Page.status == "transcribed")
     )
     if notebook_id:
         query = query.filter(notebook_membership_clause(db, notebook_id))
     pages = query.all()
     pages.sort(key=lambda page: resolve_display_notebook(db, page, project_id, notebook_id)[1:])
+
+    # Two small aggregates instead of eager-loading every page's full
+    # run/span history (confirmed live, 2026-12-15: that used to take
+    # ~1.3s for ~1600 pages, almost entirely spent deserializing each
+    # run's raw_json -- the full transcription output, including every
+    # superseded retry -- and every span's bbox/alts JSON, none of which
+    # this endpoint actually shows). Only the open-span count and the
+    # accepted run's model name are ever used below.
+    page_ids = [p.id for p in pages]
+    open_counts = dict(
+        db.query(Run.page_id, func.count(Span.id))
+        .join(Span, Span.run_id == Run.id)
+        .filter(Run.page_id.in_(page_ids), Span.review_status == "open")
+        .group_by(Run.page_id)
+        .all()
+    )
+    models_by_page = dict(
+        db.query(PageText.page_id, Run.model)
+        .join(Run, Run.id == PageText.run_id)
+        .filter(PageText.page_id.in_(page_ids))
+        .all()
+    )
     out = []
     for page in pages:
-        open_spans = [
-            s for run in page.runs for s in run.spans if s.review_status == "open"
-        ]
-        accepted_run = next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
         out.append({
             "page_id": page.id,
             "image_path": page.image_path,
-            "open_flags": len(open_spans),
-            "model": accepted_run.model if accepted_run else None,
+            "open_flags": open_counts.get(page.id, 0),
+            "model": models_by_page.get(page.id),
         })
     return out
 
