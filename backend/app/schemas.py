@@ -52,6 +52,12 @@ class NotebookOut(BaseModel):
     id: str
     label: str
     layout: str
+    # Whether this notebook has any page that's actually gone through
+    # transcription yet (status "transcribed" or "reviewed") -- the
+    # reading screen has nothing to show before that, so the project
+    # list's "Read" button is disabled until this is true rather than
+    # linking to a screen that's just empty.
+    has_transcribed_pages: bool = False
 
     class Config:
         from_attributes = True

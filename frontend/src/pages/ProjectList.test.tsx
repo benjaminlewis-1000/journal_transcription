@@ -38,7 +38,7 @@ describe("ProjectList", () => {
 
   it("renders a project card with its languages, notebooks, and the Drive folder's display name", async () => {
     mockListed();
-    vi.mocked(api.listNotebooks).mockResolvedValue([{ id: "nb1", label: "Book 1", layout: "single" }]);
+    vi.mocked(api.listNotebooks).mockResolvedValue([{ id: "nb1", label: "Book 1", layout: "single", has_transcribed_pages: true }]);
 
     renderWithProviders(<ProjectList />);
 
@@ -47,6 +47,28 @@ describe("ProjectList", () => {
     expect(screen.getByText("Portuguese")).toBeInTheDocument();
     expect(screen.getByText(/Book 1/)).toBeInTheDocument();
     expect(screen.getByText("Brazil Mission Scans")).toBeInTheDocument(); // not the raw folder id
+  });
+
+  it("disables the Read button for a notebook with no transcribed pages yet", async () => {
+    mockListed();
+    vi.mocked(api.listNotebooks).mockResolvedValue([{ id: "nb1", label: "Book 1", layout: "single", has_transcribed_pages: false }]);
+
+    renderWithProviders(<ProjectList />);
+
+    const readButton = await screen.findByRole("button", { name: "Read" });
+    expect(readButton).toBeDisabled();
+  });
+
+  it("enables the Read button once a notebook has at least one transcribed page", async () => {
+    mockListed();
+    vi.mocked(api.listNotebooks).mockResolvedValue([{ id: "nb1", label: "Book 1", layout: "single", has_transcribed_pages: true }]);
+
+    renderWithProviders(<ProjectList />);
+
+    // Enabled, it's a Link (an <a>, role "link"), not a <button> --
+    // only the disabled state renders as a plain, non-navigating Button.
+    const readLink = await screen.findByRole("link", { name: "Read" });
+    expect(readLink).toHaveAttribute("href", "/projects/p1/notebooks/nb1/entries");
   });
 
   it("shows the current ingest status on mount, even without clicking Ingest", async () => {

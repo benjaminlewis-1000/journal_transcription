@@ -1,4 +1,4 @@
-import { Badge, Button, Card, Group, SimpleGrid, Stack, Text, Title } from "@mantine/core";
+import { Badge, Button, Card, Group, SimpleGrid, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { IconRefresh } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
@@ -67,9 +67,17 @@ function ProjectCard({ project, notebooks }: { project: Project; notebooks: Note
               <Text size="sm">
                 {nb.label} <Text span c="dimmed" size="xs">({nb.layout})</Text>
               </Text>
-              <Button component={Link} to={`/projects/${project.id}/notebooks/${nb.id}/entries`} size="xs" variant="subtle">
-                Read
-              </Button>
+              {nb.has_transcribed_pages ? (
+                <Button component={Link} to={`/projects/${project.id}/notebooks/${nb.id}/entries`} size="xs" variant="subtle">
+                  Read
+                </Button>
+              ) : (
+                <Tooltip label="No pages transcribed yet">
+                  <Button size="xs" variant="subtle" disabled>
+                    Read
+                  </Button>
+                </Tooltip>
+              )}
             </Group>
           ))}
           {notebooks.length === 0 && (
