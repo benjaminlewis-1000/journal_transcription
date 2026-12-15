@@ -253,6 +253,16 @@ class Page(Base):
     # forever, and surfaces in the admin setup-status banner.
     transcription_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_transcription_error: Mapped[str | None] = mapped_column(String, nullable=True)
+    # Who currently has this page open on the review screen, and when
+    # their lease was last refreshed -- lets the review queue hide/grey a
+    # page someone else is actively working so two reviewers never edit
+    # the same page at once (see routers/pages.py's lease endpoints).
+    # Both null means unleased. A lease older than LEASE_TTL is treated
+    # as expired everywhere it's checked rather than requiring a
+    # background sweep -- nothing clears these columns on expiry, so a
+    # stale leased_by/leased_at pair sitting here is normal, not a bug.
+    leased_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    leased_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     __table_args__ = (UniqueConstraint("notebook_id", "seq", name="uq_page_seq_per_notebook"),)
 
