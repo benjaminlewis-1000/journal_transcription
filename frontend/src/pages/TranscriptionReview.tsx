@@ -581,10 +581,10 @@ const Line = memo(function Line({
   activeGroupKey,
   langTagText,
   editingInputRef,
+  liveEditTextRef,
   onSetActiveGroup,
   onResolveGroup,
   onStartEdit,
-  onTextChange,
   onCommitEdit,
   onStartLangTag,
   onSelectLangTag,
@@ -605,10 +605,10 @@ const Line = memo(function Line({
   activeGroupKey: string | null;
   langTagText: string | null;
   editingInputRef: React.RefObject<HTMLInputElement>;
+  liveEditTextRef: React.MutableRefObject<string | null>;
   onSetActiveGroup: (key: string | null) => void;
   onResolveGroup: (group: ReviewFlag[], replacement: string | null, lang?: string) => void;
   onStartEdit: (n: number, lineText: string, e: React.MouseEvent<HTMLElement>) => void;
-  onTextChange: (n: number, text: string) => void;
   onCommitEdit: (n: number) => void;
   onStartLangTag: (n: number, text: string) => void;
   onSelectLangTag: (n: number, text: string, code: string) => void;
@@ -727,8 +727,20 @@ const Line = memo(function Line({
             <TextInput
               autoFocus
               ref={editingInputRef}
-              value={line.text}
-              onChange={(e) => onTextChange(line.n, e.currentTarget.value)}
+              // Uncontrolled: typing writes to a plain ref (liveEditTextRef),
+              // never to React state, so a keystroke here causes literally
+              // zero re-renders anywhere -- not even of this Line. The
+              // text is only read back out of that ref once editing ends,
+              // in commitLineEdit/selectLangTag. Confirmed live
+              // (2026-12-14): even with every line isolated into its own
+              // memoized component, routing every keystroke through
+              // setLines on the parent still re-rendered the whole page's
+              // other, non-Line chrome (the queue sidebar, toolbar, etc.)
+              // on every character typed.
+              defaultValue={line.text}
+              onChange={(e) => {
+                liveEditTextRef.current = e.currentTarget.value;
+              }}
               onBlur={() => {
                 // Mid-tag-flow for this line (the language dropdown is
                 // open) -- don't exit edit mode out from under it just
@@ -777,7 +789,7 @@ const Line = memo(function Line({
                 const start = input.selectionStart ?? 0;
                 const end = input.selectionEnd ?? 0;
                 if (start === end) return;
-                onStartLangTag(line.n, line.text.slice(start, end));
+                onStartLangTag(line.n, input.value.slice(start, end));
               }}
             >
               🌐
@@ -987,6 +999,15 @@ export default function TranscriptionReview() {
   // edited, then the 🌐 button reads it straight off the input element
   // (selectionStart/End), independent of whatever flags already exist.
   const editingInputRef = useRef<HTMLInputElement | null>(null);
+  // The edit box's live text, kept as a plain ref (never a state value)
+  // so a keystroke writes here instead of through React at all -- no
+  // render, not even of Line. Reading editingInputRef.current.value
+  // directly looked equivalent but isn't: on an unmount (navigating away
+  // mid-edit, see the cleanup effect below), React detaches/nulls DOM
+  // refs before -- not after -- that effect's cleanup runs, so the input
+  // element is already gone by the time it'd be read. This ref is just a
+  // plain object, untouched by that teardown.
+  const liveEditTextRef = useRef<string | null>(null);
   const [langTagPrompt, setLangTagPrompt] = useState<{ lineN: number; text: string } | null>(null);
   // Set by the click that starts editing a line (see clickedCharIndex),
   // applied once the TextInput actually mounts -- autoFocus alone would
@@ -1105,10 +1126,26 @@ export default function TranscriptionReview() {
     );
   };
 
+  // The line currently being edited is uncontrolled (see Line's TextInput)
+  // -- its latest text lives only in the DOM input, not in `lines` state,
+  // until commitLineEdit runs. Anything that saves "the current text"
+  // while a line might still be mid-edit (switching pages, unmounting)
+  // has to fold that live DOM value back in first, or it'd save stale
+  // pre-edit text and silently drop whatever was just typed.
+  const linesWithLiveEdit = (lns: typeof lines, editingN: number | null) => {
+    const liveText = editingN !== null ? liveEditTextRef.current : null;
+    if (liveText === null) return lns;
+    return lns.map((l) => (l.n === editingN ? { ...l, text: liveText } : l));
+  };
+
   useEffect(() => {
     return () => {
       if (editingLineNRef.current !== null && currentRef.current && projectIdRef.current) {
-        autosaveLines(projectIdRef.current, currentRef.current.page_id, linesRef.current);
+        autosaveLines(
+          projectIdRef.current,
+          currentRef.current.page_id,
+          linesWithLiveEdit(linesRef.current, editingLineNRef.current)
+        );
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1117,7 +1154,7 @@ export default function TranscriptionReview() {
   const openPage = (pageId: string) => {
     if (!projectId) return;
     if (editingLineN !== null && current) {
-      autosaveLines(projectId, current.page_id, lines);
+      autosaveLines(projectId, current.page_id, linesWithLiveEdit(lines, editingLineN));
     }
     const apply = (p: ReviewPage) => {
       setCurrent(p);
@@ -1274,10 +1311,6 @@ export default function TranscriptionReview() {
     }
   };
 
-  const setLineText = useCallback((n: number, text: string) => {
-    setLines((prev) => prev.map((l) => (l.n === n ? { ...l, text } : l)));
-  }, []);
-
   // A structural toggle, not a text edit -- saves immediately rather
   // than waiting for the input to blur, same as insertLineBefore/
   // removeLine. The model sometimes guesses a paragraph break wrong in
@@ -1365,6 +1398,7 @@ export default function TranscriptionReview() {
 
   const startEditingLine = useCallback((n: number, lineText: string, e: React.MouseEvent<HTMLElement>) => {
     pendingCursorPosRef.current = clickedCharIndex(e, lineText);
+    liveEditTextRef.current = lineText;
     setEditingLineN(n);
   }, []);
 
@@ -1375,10 +1409,13 @@ export default function TranscriptionReview() {
   const commitLineEdit = useCallback((n: number) => {
     const projectId = projectIdRef.current;
     const current = currentRef.current;
-    const lines = linesRef.current;
+    // The box's live DOM value, not the (possibly stale, pre-edit)
+    // `lines` state -- see linesWithLiveEdit's comment.
+    const updatedLines = linesWithLiveEdit(linesRef.current, n);
     setEditingLineN(null);
-    if (projectId && current) autosaveLines(projectId, current.page_id, lines);
-    patchLineLayout(n, lines, flagsRef.current);
+    setLines(updatedLines);
+    if (projectId && current) autosaveLines(projectId, current.page_id, updatedLines);
+    patchLineLayout(n, updatedLines, flagsRef.current);
   }, []);
 
   const startLangTag = useCallback((n: number, text: string) => setLangTagPrompt({ lineN: n, text }), []);
@@ -1388,10 +1425,16 @@ export default function TranscriptionReview() {
     const projectId = projectIdRef.current;
     const current = currentRef.current;
     if (!projectId || !current) return;
+    // Exits edit mode as part of this flow too, so the same live-DOM-value
+    // flush applies -- otherwise text typed just before tagging a word
+    // would be silently dropped.
+    const updatedLines = linesWithLiveEdit(linesRef.current, lineN);
     api.createNonEnglishFlag(projectId, current.page_id, lineN, text, code).then((flag) => {
       const updatedFlags = [...flagsRef.current, flag];
+      setLines(updatedLines);
       setFlags(updatedFlags);
-      patchLineLayout(lineN, linesRef.current, updatedFlags);
+      autosaveLines(projectId, current.page_id, updatedLines);
+      patchLineLayout(lineN, updatedLines, updatedFlags);
       setLangTagPrompt(null);
       setEditingLineN(null);
     });
@@ -1605,10 +1648,10 @@ export default function TranscriptionReview() {
                   activeGroupKey={activeGroupKey}
                   langTagText={langTagText}
                   editingInputRef={editingInputRef}
+                  liveEditTextRef={liveEditTextRef}
                   onSetActiveGroup={setActiveFlagId}
                   onResolveGroup={resolveFlagGroup}
                   onStartEdit={startEditingLine}
-                  onTextChange={setLineText}
                   onCommitEdit={commitLineEdit}
                   onStartLangTag={startLangTag}
                   onSelectLangTag={selectLangTag}
