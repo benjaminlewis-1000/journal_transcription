@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import TranscriptionReview from "./TranscriptionReview";
-import { api, ReviewPage } from "../api/client";
+import { api, ReviewFlag, ReviewPage } from "../api/client";
 import { theme } from "../theme";
 
 vi.mock("../api/client");
@@ -623,6 +623,67 @@ describe("TranscriptionReview", () => {
 
     await waitFor(() => expect(api.createNonEnglishFlag).toHaveBeenCalledWith("p1", "pg1", 1, "Paulo Cesar", "pt"));
     expect(await screen.findByText("Paulo Cesar")).toBeInTheDocument();
+  });
+
+  it("prefers a longer phrase tag over a shorter one already flagged at the same starting point", async () => {
+    // Confirmed live on a real page (2026-12-15): tagging the full phrase
+    // "Eu gosto machinas" as Portuguese kept silently losing to an
+    // earlier, shorter "Eu gosto " flag that happened to come first in
+    // the flags array -- both start at character 0, and the layout
+    // picked whichever was first in array order rather than the one
+    // that actually covers more text.
+    const shortFlag: ReviewFlag = {
+      id: "short1",
+      line: 1,
+      text: "Eu gosto ",
+      alts: [],
+      reason: 'marked non-English ("pt")',
+      status: "accepted",
+      kind: "non_english",
+      lang: "pt",
+      bbox: null,
+      bbox_approx: false,
+    };
+    const page: ReviewPage = {
+      ...PAGE,
+      lines: [{ n: 1, text: "Eu gosto machinas", new_paragraph: true, y: null }],
+      flags: [shortFlag],
+    };
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(page);
+    vi.mocked(api.createNonEnglishFlag).mockResolvedValue({
+      ...shortFlag,
+      id: "long1",
+      text: "Eu gosto machinas",
+    });
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    // The shorter flag already wins the inline slot on page load.
+    expect(await screen.findByText("Eu gosto")).toBeInTheDocument();
+
+    await user.click(screen.getByText("Eu gosto"));
+    // Clicking the already-flagged segment opens its own popover rather
+    // than starting a line edit -- enter edit mode from the plain-text
+    // tail of the line instead, same as a real reviewer would.
+    await user.click(screen.getByText("machinas"));
+    const input = screen.getByDisplayValue("Eu gosto machinas") as HTMLInputElement;
+    input.setSelectionRange(0, 18); // the whole phrase
+
+    await user.click(screen.getByTitle("Tag selected text as non-English"));
+    const select = await screen.findByPlaceholderText("Search language...");
+    await user.click(select);
+    await user.type(select, "Portug");
+    await user.click(await screen.findByText("Portuguese"));
+
+    await waitFor(() =>
+      expect(api.createNonEnglishFlag).toHaveBeenCalledWith("p1", "pg1", 1, "Eu gosto machinas", "pt")
+    );
+    // The full phrase now renders as one inline unit, not split with the
+    // shorter flag still occupying the first 9 characters.
+    expect(await screen.findByText("Eu gosto machinas")).toBeInTheDocument();
   });
 
   it("shows a detected date candidate and confirms it into a marker", async () => {

@@ -167,7 +167,15 @@ function layoutLineFlags(
       matches.push({ start: idx, end: idx + anchor!.length, group });
     }
   }
-  matches.sort((a, b) => a.start - b.start);
+  // Longest-first on a tied start, not just array order -- confirmed
+  // live (2026-12-15): tagging "Eu gosto machinas" as a phrase, when
+  // "machinas" (or an earlier, shorter attempt at the same phrase) was
+  // already flagged starting at the same character, kept losing the
+  // inline slot to whichever flag simply happened to come first in the
+  // flags array (effectively creation order) -- not the one that
+  // actually covers the most text. A human tagging a longer phrase is
+  // always the more useful one to show inline.
+  matches.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start));
 
   const kept: typeof matches = [];
   let cursor = 0;
