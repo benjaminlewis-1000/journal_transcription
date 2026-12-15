@@ -12,7 +12,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import Notebook, NotebookPage, OcrRun, OcrWord, Page, PageText, Project, Scan
 from app.schemas import ApproveSplitBody, LayoutFix, RotationFix, SplitFix
-from app.services.notebook_pages import next_notebook_seq
+from app.services.notebook_pages import insert_seq_for_scan
 from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_split, split_image
 
 router = APIRouter(prefix="/projects/{project_id}/scans", tags=["scans"])
@@ -102,21 +102,6 @@ def split_queue(
     ]
 
 
-def _next_seq(db: Session, notebook_id: str) -> int:
-    """Callers must flush after adding each page before calling this
-    again for the same notebook -- the app's session factory has
-    autoflush disabled (see app/db.py), so this COUNT query would
-    otherwise not see pages added earlier in the same uncommitted
-    batch (score_pending_scans / approve_row looping over several
-    scans in one notebook before a single final commit), and hand out
-    the same seq twice. Shares its counting space with pointer rows
-    (see app/services/notebook_pages.py) so a page ingest.py points
-    into this notebook later can never collide with a page actually
-    created here.
-    """
-    return next_notebook_seq(db, notebook_id)
-
-
 def _split_and_create_pages(db: Session, scan: Scan, split_x: int) -> list[Page]:
     image = Image.open(scan.source_ref)
     left, right = split_image(image, split_x, split_x_bottom=scan.split_x_bottom, rotation=scan.rotation)
@@ -125,7 +110,9 @@ def _split_and_create_pages(db: Session, scan: Scan, split_x: int) -> list[Page]
     out_dir = Path(settings.journal_data_dir) / "pages" / scan.notebook_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    next_seq = _next_seq(db, scan.notebook_id)
+    # Positioned by this scan's filename rank, not by whatever order
+    # scans get approved in -- see insert_seq_for_scan's own docstring.
+    next_seq = insert_seq_for_scan(db, scan, count=2)
     pages = []
     for side, img in (("L", left), ("R", right)):
         path = out_dir / f"{scan.id}_{side}.jpg"
@@ -155,7 +142,7 @@ def _create_single_page(db: Session, scan: Scan) -> Page:
     page = Page(
         scan_id=scan.id,
         notebook_id=scan.notebook_id,
-        seq=_next_seq(db, scan.notebook_id),
+        seq=insert_seq_for_scan(db, scan, count=1),
         side="single",
         image_path=str(path),
         status="ready",
@@ -219,6 +206,16 @@ def approve_split(
         raise HTTPException(status_code=404)
     if scan.split_x is None:
         raise HTTPException(status_code=400, detail="scan has no proposed split yet")
+    # Confirmed live (2026-12-15): with no guard here, a double-submit
+    # (a fast double-press of the review screen's "a" shortcut, landing
+    # before the queue item it approved had actually disappeared) just
+    # silently created a second, fully independent pair of pages for the
+    # same photo -- re-transcribed, re-reviewed, and counted separately
+    # forever after. human_reviewed is only ever set True by this
+    # endpoint (or approve-row, which shares it), so it's a reliable
+    # "already done" check regardless of how the repeat call arrived.
+    if scan.human_reviewed:
+        raise HTTPException(status_code=409, detail="This scan has already been approved.")
     pages = _split_and_create_pages(db, scan, scan.split_x)
     # A spread's two Pages don't exist until this moment, unlike a
     # single's -- so "defer this half" (a cover/doodle half-page) has to
@@ -259,7 +256,7 @@ def approve_row(project_id: str, scan_ids: list[str], current: CurrentUser = Dep
     created = 0
     for scan_id in scan_ids:
         scan = db.get(Scan, scan_id)
-        if scan is None or scan.split_x is None:
+        if scan is None or scan.split_x is None or scan.human_reviewed:
             continue
         _split_and_create_pages(db, scan, scan.split_x)
         scan.split_status = "reviewed"

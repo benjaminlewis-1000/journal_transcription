@@ -214,6 +214,91 @@ def test_approve_split_can_defer_one_half_as_a_cover_or_doodle(client, db_sessio
     assert pages["R"].include_image is False
 
 
+def test_approving_scans_out_of_filename_order_still_yields_filename_order_seq(client, db_session, tmp_path, monkeypatch):
+    # Confirmed live (2026-12-15): split review deliberately queues
+    # worst-split-score-first, nothing to do with filename order -- a
+    # human approving in queue order used to bake that order straight
+    # into Page.seq via "next_notebook_seq" (always append). Here,
+    # scan0003 is approved FIRST despite sorting last by filename, and
+    # scan0001 LAST despite sorting first -- seq must still end up
+    # matching filename order (0001 < 0002 < 0003) regardless.
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    scans = {}
+    for name in ("sixth0001.jpg", "sixth0002.jpg", "sixth0003.jpg"):
+        img_path = tmp_path / name
+        _spread_image(img_path)
+        scan = Scan(notebook_id=notebook.id, filename=name, source_ref=str(img_path), file_hash=f"h-{name}")
+        db_session.add(scan)
+        scans[name] = scan
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    # Approved out of filename order: 0003, then 0001, then 0002.
+    for name in ("sixth0003.jpg", "sixth0001.jpg", "sixth0002.jpg"):
+        resp = client.post(f"/projects/{project_id}/scans/{scans[name].id}/approve-split", headers=headers)
+        assert resp.status_code == 200
+
+    for name, expected_l_seq in (("sixth0001.jpg", 0), ("sixth0002.jpg", 2), ("sixth0003.jpg", 4)):
+        pages = db_session.query(Page).filter_by(scan_id=scans[name].id).order_by(Page.side).all()
+        assert [p.seq for p in pages] == [expected_l_seq, expected_l_seq + 1], name
+
+
+def test_approve_split_rejects_a_scan_already_approved(client, db_session, tmp_path, monkeypatch):
+    # Confirmed live (2026-12-15): a fast double-press of the review
+    # screen's approve shortcut called this endpoint twice for the same
+    # scan with no guard at all, silently creating a second, fully
+    # independent pair of pages for the same photo. human_reviewed is
+    # only ever set True by this endpoint (or approve-row), so it's a
+    # reliable "already done" check.
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "spread_dup.jpg"
+    _spread_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="spread_dup.jpg", source_ref=str(img_path), file_hash="hdup")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    first = client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers)
+    assert first.status_code == 200
+
+    second = client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers)
+    assert second.status_code == 409
+
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 2
+
+
+def test_approve_row_skips_a_scan_already_approved_instead_of_duplicating_it(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+
+    img_path = tmp_path / "spread_row_dup.jpg"
+    _spread_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="spread_row_dup.jpg", source_ref=str(img_path), file_hash="hrowdup")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers)
+    resp = client.post(f"/projects/{project_id}/scans/approve-row", json=[scan.id], headers=headers)
+
+    assert resp.status_code == 200
+    assert resp.json()["approved"] == 0
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 2
+
+
 def test_split_queue_exposes_a_singles_page_id_and_deferring_leaves_the_queue(client, db_session, tmp_path, monkeypatch):
     headers = auth_headers("root", "journal-admins")
     project_id = _make_project(client, headers, tmp_path, monkeypatch)
