@@ -1660,14 +1660,21 @@ export default function TranscriptionReview() {
             </Box>
           </Box>
 
-          {/* overflowX: auto, not wrapping -- a line's text never wraps
-              (see `whiteSpace: "nowrap"` below), so its row is always
-              exactly one line tall regardless of content length, which is
-              what keeps every row's position an exact multiple of the
-              page's uniform line pitch. A line too long to fit the
-              column's width just scrolls sideways instead of wrapping (or
-              shifting any line's vertical position). */}
-          <Box pos="relative" flex={1} style={{ minHeight: imgRenderedSize?.h ?? undefined, overflowX: "auto" }}>
+          {/* Scrolls horizontally, not wrapping -- a line's text never
+              wraps (see `whiteSpace: "nowrap"` below), so its row is
+              always exactly one line tall regardless of content length,
+              which is what keeps every row's position an exact multiple
+              of the page's uniform line pitch. A line too long to fit
+              the column's width just scrolls sideways instead of
+              wrapping (or shifting any line's vertical position).
+              Mantine's ScrollArea (type="always"), not plain
+              `overflowX: "auto"` -- a bare CSS overflow scrollbar is an
+              OS-controlled overlay on most platforms (invisible until
+              you're actively scrolling, or hovering, depending on OS
+              settings), which made the fact that a line could be
+              scrolled at all easy to miss entirely. */}
+          <ScrollArea type="always" scrollbars="x" style={{ flex: 1 }}>
+          <Box pos="relative" style={{ minHeight: imgRenderedSize?.h ?? undefined }}>
             {lines.map((line) => {
               // Exactly the scaled anchor, nothing else added -- the
               // backend already guarantees every gap between lines is
@@ -1726,6 +1733,7 @@ export default function TranscriptionReview() {
               );
             })}
           </Box>
+          </ScrollArea>
           </Group>
         </Stack>
       )}
