@@ -1493,14 +1493,25 @@ export default function TranscriptionReview() {
       <Box
         w={220}
         // Sticks to the viewport instead of scrolling away with the page,
-        // and fills down to the bottom of the viewport (minus the app
-        // header) instead of stopping at a fixed 600px -- the queue list
-        // itself scrolls internally past that.
-        style={{ flexShrink: 0, position: "sticky", top: 70, alignSelf: "flex-start" }}
+        // and fills all the way down to the bottom of the viewport
+        // (minus the app header) instead of stopping at a fixed 600px --
+        // the Title's own height comes out of this box's total via flex,
+        // rather than being double-subtracted into a second guessed
+        // constant (that mismatch was the ~100px dead gap at the bottom
+        // of the list, confirmed live 2026-12-15).
+        style={{
+          flexShrink: 0,
+          position: "sticky",
+          top: 70,
+          alignSelf: "flex-start",
+          height: "calc(100vh - 86px)",
+          display: "flex",
+          flexDirection: "column",
+        }}
         data-testid="queue-rail"
       >
         <Title order={4}>Queue ({queue.length})</Title>
-        <ScrollArea style={{ height: "calc(100vh - 140px)" }}>{queueList}</ScrollArea>
+        <ScrollArea style={{ flex: 1 }}>{queueList}</ScrollArea>
       </Box>
 
       {current && (
