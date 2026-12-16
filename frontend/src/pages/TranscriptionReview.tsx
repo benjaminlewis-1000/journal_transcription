@@ -7,6 +7,11 @@ import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
 import { conflictCode, isLeaseConflict, PageTextSaver, SaveStatus } from "../utils/pageTextSaver";
 import { ReviewChannel, ReviewMessage } from "../utils/reviewChannel";
 
+// After a "released" message, how long to wait before taking the page
+// back: a tab-close release goes by sendBeacon and may land just after
+// its message does.
+const RESUME_DELAY_MS = 300;
+
 // No mouse/key/scroll/touch activity for this long saves the reviewer's
 // work, releases their page and sends them back to the projects page.
 // Deliberately shorter than the backend's LEASE_TTL (5 min,
@@ -31,7 +36,11 @@ const waitForSaves = (saver: PageTextSaver, pageId?: string) =>
 // Why this window can't change the page on screen any more -- from the
 // backend's 409 X-Conflict code (see routers/pages.py's _conflict).
 type LostKind = "taken" | "moved" | "stale" | "reviewed";
-type LostPage = { pageId: string; message: string; kind: LostKind; saved?: boolean };
+// `saved`: nothing shown on the page is unsaved (so it's safe to replace
+// it with the latest copy once the page is free again -- see tryResume).
+// `freeAgain`: the page has been let go since, but `saved` is false, so
+// the reviewer picks between copying their text and reloading.
+type LostPage = { pageId: string; message: string; kind: LostKind; saved?: boolean; freeAgain?: boolean };
 
 function lostKindFor(code: string | undefined): LostKind {
   switch (code) {
@@ -1153,14 +1162,16 @@ export default function TranscriptionReview() {
   lostPageRef.current = lostPage;
   // Replaced every render (see the assignment further down) so the
   // saver's callbacks, created once, always reach the current closure.
-  const onLeaseLostRef = useRef<(pageId: string, message: string, code?: string) => void>(() => undefined);
+  const onLeaseLostRef = useRef<(pageId: string, message: string, code?: string, changeRejected?: boolean) => void>(
+    () => undefined
+  );
   const saverRef = useRef<PageTextSaver | null>(null);
   if (saverRef.current === null) {
     saverRef.current = new PageTextSaver(
       (pid, pageId, payload, baseVersion) => api.updatePageText(pid, pageId, payload.lines, payload.markReviewed, baseVersion),
       {
         onStatus: (status, detail) => setSaveState({ status, message: detail.message, pageId: detail.pageId }),
-        onConflict: (pageId, message, code) => onLeaseLostRef.current(pageId, message, code),
+        onConflict: (pageId, message, code) => onLeaseLostRef.current(pageId, message, code, true),
       }
     );
   }
@@ -1353,12 +1364,14 @@ export default function TranscriptionReview() {
   // way a state flag wouldn't need to, and costs nothing on every other
   // (single-fire) mount.
   const autoOpenedRef = useRef(false);
+  const onQueueLoadedRef = useRef<(items: typeof queue) => void>(() => undefined);
 
   useEffect(() => {
     if (!projectId) return;
     const loadQueue = () =>
       api.reviewQueue(projectId).then((items) => {
         setQueue(items);
+        onQueueLoadedRef.current(items);
         // Opening the review queue should drop you straight into the
         // first available page instead of an empty screen -- nobody
         // actually wants to click the first queue item by hand every
@@ -1437,10 +1450,21 @@ export default function TranscriptionReview() {
   // reviewer has come back to the same page in the meantime (it's theirs
   // again), unless the screen itself has gone.
   const unmountedRef = useRef(false);
+  // The page this screen is on or is opening right now -- what "come back
+  // to the same page" means below. Not currentRef: that still shows the
+  // page being left until the next one has loaded, so with no save
+  // pending (flush resolving at once) every page switch skipped its
+  // release and left the old page reserved until LEASE_TTL.
+  const wantedPageIdRef = useRef<string | null>(null);
   const releaseAfterSaves = (pid: string, pageId: string) => {
     saverRef.current!.flush(pageId).then(() => {
-      if (!unmountedRef.current && currentRef.current?.page_id === pageId) return;
-      api.releasePageLease(pid, pageId).catch(() => undefined);
+      if (!unmountedRef.current && wantedPageIdRef.current === pageId) return;
+      api
+        .releasePageLease(pid, pageId)
+        // A window of this reviewer that lost this page to this one
+        // takes it back (see tryResume).
+        .then(() => ReviewChannel.announce(REVIEW_WINDOW_ID, { type: "released", pageId }))
+        .catch(() => undefined);
     });
   };
 
@@ -1448,7 +1472,7 @@ export default function TranscriptionReview() {
   // page's lease is someone else's now, which locks the page (see
   // lostPage) instead of a one-off toast.
   const reportMutationError = (pageId: string, err: Error, prefix?: string) => {
-    if (isLeaseConflict(err)) onLeaseLostRef.current(pageId, err.message, conflictCode(err));
+    if (isLeaseConflict(err)) onLeaseLostRef.current(pageId, err.message, conflictCode(err), true);
     else notifications.show({ message: prefix ? `${prefix}: ${err.message}` : err.message, color: "red" });
   };
 
@@ -1512,12 +1536,42 @@ export default function TranscriptionReview() {
   useEffect(() => {
     const releaseOnHide = () => {
       if (currentRef.current && projectIdRef.current) {
-        api.releasePageLeaseBeacon(projectIdRef.current, currentRef.current.page_id);
+        const pageId = currentRef.current.page_id;
+        api.releasePageLeaseBeacon(projectIdRef.current, pageId);
+        if (lostPageRef.current?.pageId !== pageId) ReviewChannel.announce(REVIEW_WINDOW_ID, { type: "released", pageId });
       }
     };
     window.addEventListener("pagehide", releaseOnHide);
     return () => window.removeEventListener("pagehide", releaseOnHide);
   }, []);
+
+  // Shows a freshly loaded page (after acquiring its lease).
+  const applyPage = (p: ReviewPage) => {
+    // The image's own src only changes (and so only re-fires onLoad)
+    // when the page actually changes -- resetting these for a second
+    // apply of the *same* page would leave them null with nothing left
+    // to repopulate them, since the browser won't refire onLoad for an
+    // unchanged src. See the StrictMode double-invoke comment above.
+    if (currentRef.current?.page_id !== p.page_id) {
+      setImgNaturalSize(null);
+      setImgRenderedSize(null);
+    }
+    setCurrent(p);
+    // A fresh lease was just acquired for p (see openPage/tryResume), so
+    // whatever page was lost is no longer the one on screen.
+    lostPageRef.current = null;
+    setLostPage(null);
+    // Every save from here is based on this copy of the text.
+    saverRef.current!.setVersion(p.page_id, p.text_version);
+    setLines(p.lines);
+    setFlags(p.flags);
+    setLineLayout(computeLineLayouts(p.lines, p.flags));
+    setDateMarkers(p.date_markers ?? []);
+    setDateCandidates(p.date_candidates ?? []);
+    setDismissedCandidateLines(new Set());
+    setEditingLineN(null);
+    setActiveFlagId(null);
+  };
 
   // Every page shown here must be leased to this window first --
   // acquiring is what actually prevents two reviewers (or two windows of
@@ -1538,32 +1592,7 @@ export default function TranscriptionReview() {
     if (editingLineN !== null && current) {
       autosaveLines(projectId, current.page_id, linesWithLiveEdit(lines, editingLineN));
     }
-    const apply = (p: ReviewPage) => {
-      // The image's own src only changes (and so only re-fires onLoad)
-      // when the page actually changes -- resetting these for a second
-      // apply of the *same* page would leave them null with nothing left
-      // to repopulate them, since the browser won't refire onLoad for an
-      // unchanged src. See the StrictMode double-invoke comment above.
-      if (currentRef.current?.page_id !== p.page_id) {
-        setImgNaturalSize(null);
-        setImgRenderedSize(null);
-      }
-      setCurrent(p);
-      // A fresh lease was just acquired for p (see below), so whatever
-      // page was lost is no longer the one on screen.
-      lostPageRef.current = null;
-      setLostPage(null);
-      // Every save from here is based on this copy of the text.
-      saverRef.current!.setVersion(p.page_id, p.text_version);
-      setLines(p.lines);
-      setFlags(p.flags);
-      setLineLayout(computeLineLayouts(p.lines, p.flags));
-      setDateMarkers(p.date_markers ?? []);
-      setDateCandidates(p.date_candidates ?? []);
-      setDismissedCandidateLines(new Set());
-      setEditingLineN(null);
-      setActiveFlagId(null);
-    };
+    const apply = applyPage;
     const loadPage = (currentVersion: string | null | undefined) => {
       // Coming back to a page whose last saves are still going: wait for
       // them, or the copy loaded below would predate them.
@@ -1591,6 +1620,7 @@ export default function TranscriptionReview() {
     api
       .acquirePageLease(projectId, pageId, opts.takeOver ?? false)
       .then((res) => {
+        wantedPageIdRef.current = pageId;
         // Any other window of this reviewer still showing this page (in
         // this browser) locks right now -- see utils/reviewChannel.ts.
         channelRef.current?.post({ type: "taken", pageId });
@@ -1788,7 +1818,10 @@ export default function TranscriptionReview() {
     if (nextId) {
       openPage(nextId);
     } else {
+      // The end of the queue: nothing comes next to release this one.
       setCurrent(null);
+      wantedPageIdRef.current = null;
+      releaseAfterSaves(projectId, savedPageId);
     }
   };
 
@@ -1798,15 +1831,21 @@ export default function TranscriptionReview() {
   // visible text so it can still be copied out. A page already left
   // behind (e.g. a mark-reviewed save landing after moving on) just gets
   // a notification that stays until dismissed.
-  onLeaseLostRef.current = (pageId: string, message: string, code?: string) => {
-    lockPage({ pageId, message, kind: lostKindFor(code) });
+  onLeaseLostRef.current = (pageId: string, message: string, code?: string, changeRejected = false) => {
+    lockPage({ pageId, message, kind: lostKindFor(code) }, changeRejected);
   };
 
   // Puts the page on screen into the read-only "lost" state (see
   // LostPage); for a page already left behind, a notification instead.
-  const lockPage = (lost: LostPage) => {
+  const lockPage = (lost: LostPage, changeRejected = false) => {
     if (currentRef.current?.page_id === lost.pageId) {
       if (lostPageRef.current?.pageId === lost.pageId) return; // already locked, keep the first reason
+      // Nothing on screen is unsaved unless a change was just refused, a
+      // save is still queued, or a line is mid-edit (folded in below).
+      lost = {
+        ...lost,
+        saved: lost.saved ?? (!changeRejected && !saverRef.current!.hasUnsaved(lost.pageId) && editingLineNRef.current === null),
+      };
       if (editingLineNRef.current !== null) {
         setLines(linesWithLiveEdit(linesRef.current, editingLineNRef.current));
         setEditingLineN(null);
@@ -1834,6 +1873,9 @@ export default function TranscriptionReview() {
     if (msg.type === "reviewed") {
       setQueue((prev) => prev.filter((item) => item.page_id !== msg.pageId));
       pageCacheRef.current.delete(msg.pageId);
+      markLostPageReviewed(msg.pageId, "This page was marked reviewed in another window.");
+    } else if (msg.type === "released") {
+      setTimeout(() => tryResumeRef.current(msg.pageId), RESUME_DELAY_MS);
     } else if (msg.type === "taken") {
       pageCacheRef.current.delete(msg.pageId);
       if (currentRef.current?.page_id === msg.pageId) {
@@ -1885,6 +1927,79 @@ export default function TranscriptionReview() {
   // A stale page ("changed somewhere else"): load the latest copy.
   const reloadLostPage = () => {
     if (current) openPage(current.page_id);
+  };
+
+  // A page this window lost (to another of the reviewer's windows, or to
+  // another reviewer) that's free again: take it back, load the latest
+  // saved text and unlock -- automatically when nothing on screen is
+  // unsaved, otherwise only when asked ("Reload and continue"), since
+  // that replaces what's shown. Automatic only while this window is
+  // visible: a background tab waits until it's looked at again (the queue
+  // refresh on return finds the page free), rather than grabbing pages
+  // nobody is looking at. Triggered by a "released" message from a window
+  // in this browser, or by a queue refresh showing the page free.
+  const resumingRef = useRef(false);
+  const tryResumeRef = useRef<(pageId: string, manual?: boolean) => void>(() => undefined);
+  tryResumeRef.current = (pageId: string, manual = false) => {
+    const pid = projectIdRef.current;
+    const lost = lostPageRef.current;
+    if (!pid || !lost || lost.pageId !== pageId || currentRef.current?.page_id !== pageId) return;
+    if (lost.kind !== "moved" && lost.kind !== "taken") return;
+    if (!manual) {
+      if (!lost.saved) {
+        if (!lost.freeAgain) {
+          const updated = { ...lost, freeAgain: true };
+          lostPageRef.current = updated;
+          setLostPage(updated);
+        }
+        return;
+      }
+      if (document.visibilityState !== "visible") return;
+    }
+    if (resumingRef.current) return;
+    resumingRef.current = true;
+    api
+      .acquirePageLease(pid, pageId)
+      .then(() => api.getPage(pid, pageId))
+      .then((p) => {
+        // Moved on, or the page changed hands again, meanwhile.
+        if (lostPageRef.current?.pageId !== pageId || currentRef.current?.page_id !== pageId) return;
+        wantedPageIdRef.current = pageId;
+        channelRef.current?.post({ type: "taken", pageId });
+        lastActivityAtRef.current = Date.now(); // a fresh start on it, not an instant idle exit
+        applyPage(p);
+        notifications.show({
+          message: `Page ${pageId.slice(0, 8)} is free again, so it's back here with the latest saved text.`,
+          color: "blue",
+        });
+      })
+      .catch((err: Error) => {
+        if (conflictCode(err) === "not_awaiting_review") markLostPageReviewed(pageId, err.message);
+        else if (manual) notifications.show({ message: `Couldn't take the page back: ${err.message}`, color: "orange" });
+        // otherwise it's still held elsewhere: stay locked, try again on the next release/refresh
+      })
+      .finally(() => {
+        resumingRef.current = false;
+      });
+  };
+
+  // The locked page was marked reviewed elsewhere: nothing to resume.
+  const markLostPageReviewed = (pageId: string, message: string) => {
+    const lost = lostPageRef.current;
+    if (!lost || lost.pageId !== pageId || lost.kind === "reviewed") return;
+    const updated: LostPage = { ...lost, kind: "reviewed", message, freeAgain: false };
+    lostPageRef.current = updated;
+    setLostPage(updated);
+  };
+
+  // After every queue load: if the page this window lost is free now, or
+  // no longer waiting for review, act on it (see tryResume).
+  onQueueLoadedRef.current = (items) => {
+    const lost = lostPageRef.current;
+    if (!lost || currentRef.current?.page_id !== lost.pageId) return;
+    const item = items.find((i) => i.page_id === lost.pageId);
+    if (!item) markLostPageReviewed(lost.pageId, "This page isn't waiting for review any more.");
+    else if (!item.leased_by || item.leased_here) tryResumeRef.current(lost.pageId);
   };
 
   const copyMyVersion = () => {
@@ -2207,16 +2322,23 @@ export default function TranscriptionReview() {
               style={{ position: "sticky", top: 70, zIndex: 5, boxShadow: "var(--mantine-shadow-md)" }}
             >
               <Text size="sm">
-                {lostPage.saved
-                  ? `${lostPage.message} Everything you changed here was saved first.`
-                  : lostPage.kind === "moved"
-                    ? `${lostPage.message} Anything shown below that hadn't saved yet exists only in this window.`
-                    : `${lostPage.message} It's read-only here. Your version is still shown below but hasn't been saved.`}
+                {lostPage.freeAgain
+                  ? "It's free again now. Reloading brings in the latest saved text and replaces what's shown below, so copy anything you need first."
+                  : lostPage.saved
+                    ? `${lostPage.message} Everything you changed here was saved first.`
+                    : lostPage.kind === "moved"
+                      ? `${lostPage.message} Anything shown below that hadn't saved yet exists only in this window.`
+                      : `${lostPage.message} It's read-only here. Your version is still shown below but hasn't been saved.`}
               </Text>
               <Group gap="xs" mt="xs">
                 {!lostPage.saved && (
                   <Button size="xs" variant="light" color="red" onClick={copyMyVersion}>
                     Copy my version
+                  </Button>
+                )}
+                {lostPage.freeAgain && (
+                  <Button size="xs" onClick={() => tryResumeRef.current(lostPage.pageId, true)}>
+                    Reload and continue
                   </Button>
                 )}
                 {lostPage.kind === "stale" ? (

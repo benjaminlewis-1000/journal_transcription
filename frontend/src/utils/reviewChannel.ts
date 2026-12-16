@@ -10,6 +10,10 @@
 //                      it locks at once.
 //   reviewed        -- "I marked this page reviewed": other windows drop
 //                      it from their queue.
+//   released        -- "I let go of this page" (moved on, closed, idled
+//                      out): a window that lost the page to this one
+//                      takes it back and reloads it (see
+//                      TranscriptionReview's tryResume).
 //   handoff-request -- "I want this page": the window holding it answers
 //   handoff-ack        with an ack, saves everything it has (including a
 //   handoff-done       half-typed line), lets go, locks, and reports done.
@@ -21,6 +25,7 @@
 export type ReviewMessage =
   | { type: "taken"; pageId: string; from: string }
   | { type: "reviewed"; pageId: string; from: string }
+  | { type: "released"; pageId: string; from: string }
   | { type: "handoff-request"; pageId: string; from: string }
   | { type: "handoff-ack"; pageId: string; from: string; to: string }
   | { type: "handoff-done"; pageId: string; from: string; to: string; ok: boolean; message?: string };
@@ -70,6 +75,16 @@ export class ReviewChannel {
   close() {
     this.listeners.clear();
     this.ch?.close();
+  }
+
+  /** Sends one message without a long-lived channel -- for a window
+   * that's leaving (its screen's own channel may already be closed by
+   * the time a release lands). */
+  static announce(windowId: string, msg: Outgoing) {
+    if (typeof BroadcastChannel === "undefined") return;
+    const ch = new BroadcastChannel(CHANNEL_NAME);
+    ch.postMessage({ ...msg, from: windowId });
+    ch.close();
   }
 
   /** Asks whichever window of this browser holds `pageId` to save and let go. */

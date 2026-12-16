@@ -1163,7 +1163,10 @@ describe("TranscriptionReview", () => {
   it("stays on the lost-page banner if the idle exit's final save bounces off someone else's reservation", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
-      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      // Mom took the page meanwhile -- the queue's later refreshes say so.
+      vi.mocked(api.reviewQueue)
+        .mockResolvedValueOnce(QUEUE_ONE)
+        .mockResolvedValue([{ ...QUEUE_ONE[0], leased_by: "mom", leased_by_name: "Mom" }]);
       vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
       vi.mocked(api.updatePageText).mockRejectedValue(
         conflict("This page is currently being reviewed by Mom -- your change wasn't saved.")
@@ -1213,7 +1216,9 @@ describe("TranscriptionReview", () => {
 
       const banner = await screen.findByTestId("lost-page-banner");
       expect(banner).toHaveTextContent("This page is open in another window now");
-      expect(screen.getByRole("button", { name: /copy my version/i })).toBeInTheDocument();
+      // Nothing here was unsaved, so there's nothing to copy.
+      expect(banner).toHaveTextContent("Everything you changed here was saved first");
+      expect(screen.queryByRole("button", { name: /copy my version/i })).not.toBeInTheDocument();
       expect(screen.getByTestId("page-content")).toHaveStyle({ pointerEvents: "none", opacity: "0.35", filter: "grayscale(1)" });
     } finally {
       other.channel.close();
@@ -1401,5 +1406,146 @@ describe("TranscriptionReview", () => {
     } finally {
       other.channel.close();
     }
+  });
+
+  // --- Taking a lost page back once it's free again.
+
+  const UPDATED_PAGE: ReviewPage = {
+    ...PAGE,
+    flags: [],
+    text_version: "v2",
+    lines: [{ n: 1, text: "edited in the other window", new_paragraph: true, y: null }],
+  };
+
+  it("takes the page back, with the latest text, when the other window lets it go", async () => {
+    const other = otherWindow();
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      vi.mocked(api.getPage).mockResolvedValueOnce({ ...PAGE, flags: [] }).mockResolvedValue(UPDATED_PAGE);
+      renderReview();
+      await screen.findByText("second line");
+      other.post({ type: "taken", pageId: "pg1" });
+      await screen.findByTestId("lost-page-banner");
+
+      other.post({ type: "released", pageId: "pg1" });
+
+      expect(await screen.findByText("edited in the other window")).toBeInTheDocument();
+      expect(screen.queryByTestId("lost-page-banner")).not.toBeInTheDocument();
+      expect(screen.getByTestId("page-content")).not.toHaveStyle({ opacity: "0.35" });
+      expect(vi.mocked(api.acquirePageLease).mock.calls.filter(([, id]) => id === "pg1").length).toBe(2);
+      await waitFor(() => expect(other.received).toContainEqual(expect.objectContaining({ type: "taken", pageId: "pg1" })));
+    } finally {
+      other.channel.close();
+    }
+  });
+
+  it("doesn't replace unsaved text on its own when the page frees up: offers Reload and continue", async () => {
+    const other = otherWindow();
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      vi.mocked(api.getPage).mockResolvedValueOnce({ ...PAGE, flags: [] }).mockResolvedValue(UPDATED_PAGE);
+      vi.mocked(api.updatePageText).mockRejectedValue(
+        conflictWithCode("You've opened this page in another window -- your change wasn't saved here.", "lease_held_by_you")
+      );
+      const user = userEvent.setup();
+      renderReview();
+      await user.click(await screen.findByText("second line"));
+      await user.type(await screen.findByDisplayValue("second line"), " (unsaved)");
+      await user.click(screen.getByText(/Hello/)); // blur: the save is refused
+      await screen.findByTestId("lost-page-banner");
+
+      other.post({ type: "released", pageId: "pg1" });
+
+      const banner = screen.getByTestId("lost-page-banner");
+      await waitFor(() => expect(banner).toHaveTextContent("It's free again now"));
+      expect(screen.getByText("second line (unsaved)")).toBeInTheDocument(); // still there to copy
+      expect(api.getPage).toHaveBeenCalledTimes(1);
+
+      await user.click(within(banner).getByRole("button", { name: /reload and continue/i }));
+      expect(await screen.findByText("edited in the other window")).toBeInTheDocument();
+      expect(screen.queryByTestId("lost-page-banner")).not.toBeInTheDocument();
+    } finally {
+      other.channel.close();
+    }
+  });
+
+  it("says so, and stays put, when the other window marked the page reviewed instead", async () => {
+    const other = otherWindow();
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+      renderReview();
+      await screen.findByText("second line");
+      other.post({ type: "taken", pageId: "pg1" });
+      await screen.findByTestId("lost-page-banner");
+
+      other.post({ type: "reviewed", pageId: "pg1" });
+      other.post({ type: "released", pageId: "pg1" });
+
+      await waitFor(() => expect(screen.getByTestId("lost-page-banner")).toHaveTextContent("This page was marked reviewed elsewhere"));
+      await new Promise((r) => setTimeout(r, 500));
+      expect(api.getPage).toHaveBeenCalledTimes(1);
+    } finally {
+      other.channel.close();
+    }
+  });
+
+  it("takes the page back when its queue refresh shows it free (a window on another browser or device let go)", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValueOnce({ ...PAGE, flags: [] }).mockResolvedValue(UPDATED_PAGE);
+    renderReview();
+    await screen.findByText("second line");
+    // The other device took it: this window finds out on its lease refresh.
+    vi.mocked(api.acquirePageLease).mockRejectedValueOnce(conflictWithCode("You have this page open in another window.", "lease_held_by_you"));
+    fireEvent.focus(window);
+    await screen.findByTestId("lost-page-banner");
+
+    // Later, back to this window: the queue shows the page free again.
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ ...QUEUE_ONE[0], leased_by: null }]);
+    await new Promise((r) => setTimeout(r, 2_100)); // past the return-check debounce
+    fireEvent.focus(window);
+
+    expect(await screen.findByText("edited in the other window")).toBeInTheDocument();
+    expect(screen.queryByTestId("lost-page-banner")).not.toBeInTheDocument();
+  });
+
+  it("tells the reviewer's other windows when it lets a page go", async () => {
+    const other = otherWindow();
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_TWO);
+      vi.mocked(api.getPage).mockImplementation(async (_p, id) => ({ ...PAGE, page_id: id, flags: [] }));
+      renderReview();
+      await screen.findByText("second line");
+
+      fireEvent.click(screen.getByText("pg2"));
+
+      await waitFor(() => expect(other.received).toContainEqual(expect.objectContaining({ type: "released", pageId: "pg1" })));
+    } finally {
+      other.channel.close();
+    }
+  });
+
+  it("releases the page it leaves even with no save pending", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_TWO);
+    vi.mocked(api.getPage).mockImplementation(async (_p, id) => ({ ...PAGE, page_id: id, flags: [] }));
+    renderReview();
+    await screen.findByText("second line");
+
+    fireEvent.click(screen.getByText("pg2"));
+
+    await waitFor(() => expect(api.releasePageLease).toHaveBeenCalledWith("p1", "pg1"));
+    expect(api.releasePageLease).not.toHaveBeenCalledWith("p1", "pg2");
+  });
+
+  it("releases the last page in the queue once it's marked reviewed", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+    vi.mocked(api.updatePageText).mockResolvedValue({ ok: true, text_version: "v2" });
+    renderReview();
+    await screen.findByText("second line");
+
+    fireEvent.click(screen.getByRole("button", { name: /save & mark reviewed/i }));
+
+    await waitFor(() => expect(api.releasePageLease).toHaveBeenCalledWith("p1", "pg1"));
   });
 });
