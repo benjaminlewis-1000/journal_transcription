@@ -38,6 +38,12 @@ class ProjectOut(BaseModel):
     grouping_rule: str
     languages: list[str]
     archived: bool
+    # Review progress, for the project tile -- filled in by the project
+    # list only (see list_my_projects). "Done" = marked reviewed, or set
+    # aside as not journal content (deferred): either way a person has
+    # decided it and it won't come up for review.
+    pages_done: int | None = None
+    pages_total: int | None = None
 
     class Config:
         from_attributes = True

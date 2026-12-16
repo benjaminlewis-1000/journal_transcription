@@ -1,11 +1,13 @@
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, get_current_user, require_admin, require_credential_owner, require_project_role, visible_project_ids
 from app.db import get_db
-from app.models import IngestRun, Project, ProjectMember
+from app.models import IngestRun, Notebook, Page, Project, ProjectMember
 from app.schemas import ProjectCreate, ProjectOut, ProjectUpdate
 from app.services.ingest_run import run_ingest_tracked
+from app.services.notebook_pages import project_membership_clause
 from app.services.project_delete import delete_project as delete_project_cascade
 
 router = APIRouter(prefix="/projects", tags=["projects"])
@@ -19,12 +21,34 @@ def list_my_projects(current: CurrentUser = Depends(get_current_user), db: Sessi
     unrelated admin having blanket visibility into another admin's
     private projects would defeat the point of that separation.
     """
-    return (
+    projects = (
         db.query(Project)
         .filter(Project.id.in_(visible_project_ids(db, current)))
         .order_by(Project.created_at)
         .all()
     )
+    out = []
+    for project in projects:
+        done, total = _page_progress(db, project.id)
+        out.append(ProjectOut.model_validate(project).model_copy(update={"pages_done": done, "pages_total": total}))
+    return out
+
+
+def _page_progress(db: Session, project_id: str) -> tuple[int, int]:
+    """(pages a person has decided -- reviewed, or deferred as not journal
+    content -- , all pages) in this project, counted the same way the
+    review queue decides what belongs to a project (pages pointer-linked
+    in from another project included; see project_membership_clause).
+    Scans still waiting to be split aren't pages yet, so they're not in
+    the total until they are."""
+    done_case = case((or_(Page.status == "reviewed", Page.deferred.is_(True)), 1), else_=0)
+    total, done = (
+        db.query(func.count(Page.id), func.coalesce(func.sum(done_case), 0))
+        .join(Notebook, Page.notebook_id == Notebook.id)
+        .filter(project_membership_clause(db, project_id))
+        .one()
+    )
+    return int(done), int(total)
 
 
 @router.post("", response_model=ProjectOut)

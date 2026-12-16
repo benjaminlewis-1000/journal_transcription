@@ -1,4 +1,4 @@
-import { Badge, Button, Card, Group, SimpleGrid, Stack, Text, Title, Tooltip } from "@mantine/core";
+import { Badge, Button, Card, Group, Progress, SimpleGrid, Stack, Text, Title, Tooltip } from "@mantine/core";
 import { IconRefresh } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
@@ -41,6 +41,20 @@ function ProjectCard({ project, notebooks }: { project: Project; notebooks: Note
             ? project.source_display_name
             : project.source_path_or_folder_id}
         </Text>
+
+        {!!project.pages_total && (
+          <Tooltip label="Marked reviewed, or set aside as not journal content" withArrow>
+            <Stack gap={4} data-testid="review-progress">
+              <Group justify="space-between">
+                <Text size="sm">Reviewed</Text>
+                <Text size="sm" fw={600}>
+                  {(project.pages_done ?? 0).toLocaleString()} / {project.pages_total.toLocaleString()}
+                </Text>
+              </Group>
+              <Progress value={((project.pages_done ?? 0) / project.pages_total) * 100} size="sm" />
+            </Stack>
+          </Tooltip>
+        )}
 
         <IngestProgress status={status} />
 

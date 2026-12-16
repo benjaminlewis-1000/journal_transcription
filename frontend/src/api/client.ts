@@ -98,6 +98,10 @@ export interface Project {
   grouping_rule: string;
   languages: string[];
   archived: boolean;
+  // Review progress, from the project list only: pages marked reviewed
+  // or set aside (deferred), out of all pages in the project.
+  pages_done?: number | null;
+  pages_total?: number | null;
 }
 
 export interface IngestStatus {

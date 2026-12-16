@@ -236,3 +236,36 @@ def _make_editor(db):
     db.add(user)
     db.flush()
     return user
+
+
+def test_list_my_projects_reports_review_progress(client, db_session):
+    # For the project tile: pages a person has decided (reviewed, or set
+    # aside as not journal content) out of all pages.
+    admin_headers = auth_headers("root", "journal-admins")
+    project = client.post(
+        "/projects",
+        json={"name": "Mine", "source_type": "local", "source_path_or_folder_id": "/a", "languages": []},
+        headers=admin_headers,
+    ).json()
+    empty = client.post(
+        "/projects",
+        json={"name": "Empty", "source_type": "local", "source_path_or_folder_id": "/b", "languages": []},
+        headers=admin_headers,
+    ).json()
+    notebook = Notebook(project_id=project["id"], label="nb", sort_key="nb")
+    db_session.add(notebook)
+    db_session.flush()
+    for seq, (status, deferred) in enumerate(
+        [("reviewed", False), ("reviewed", False), ("ready", True), ("transcribed", False), ("ready", False)]
+    ):
+        scan = Scan(notebook_id=notebook.id, filename=f"s{seq}.jpg", source_ref=f"/x/s{seq}.jpg", file_hash=f"h{seq}")
+        db_session.add(scan)
+        db_session.flush()
+        db_session.add(Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status=status, deferred=deferred))
+    db_session.commit()
+
+    listed = {p["name"]: p for p in client.get("/projects", headers=admin_headers).json()}
+
+    assert (listed["Mine"]["pages_done"], listed["Mine"]["pages_total"]) == (3, 5)
+    assert (listed["Empty"]["pages_done"], listed["Empty"]["pages_total"]) == (0, 0)
+    assert empty["id"] in [p["id"] for p in listed.values()]

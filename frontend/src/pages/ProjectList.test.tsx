@@ -156,4 +156,25 @@ describe("ProjectList", () => {
     expect(screen.getByText(/2 files changed since last ingest/)).toBeInTheDocument();
     expect(screen.getByText(/page_0003\.jpg, page_0007\.jpg/)).toBeInTheDocument();
   });
+
+  it("shows how many pages have been reviewed out of the project's total", async () => {
+    mockListed();
+    vi.mocked(api.listProjects).mockResolvedValue([{ ...PROJECT, pages_done: 119, pages_total: 1635 }]);
+
+    renderWithProviders(<ProjectList />);
+
+    const progress = await screen.findByTestId("review-progress");
+    expect(progress).toHaveTextContent("Reviewed");
+    expect(progress).toHaveTextContent("119 / 1,635");
+  });
+
+  it("leaves the progress line out for a project with no pages yet", async () => {
+    mockListed();
+    vi.mocked(api.listProjects).mockResolvedValue([{ ...PROJECT, pages_done: 0, pages_total: 0 }]);
+
+    renderWithProviders(<ProjectList />);
+
+    await screen.findByText("Brazil Mission Journals");
+    expect(screen.queryByTestId("review-progress")).not.toBeInTheDocument();
+  });
 });
