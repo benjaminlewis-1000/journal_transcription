@@ -1,5 +1,5 @@
 import { MantineProvider } from "@mantine/core";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
@@ -15,6 +15,7 @@ const PAGE: ReviewPage = {
   page_id: "pg1",
   image_path: "/img.jpg",
   status: "transcribed",
+  text_version: "v1",
   model: "claude-sonnet-5-5",
   engine: "cli",
   lines: [
@@ -64,7 +65,7 @@ describe("TranscriptionReview", () => {
 
     expect(await screen.findByText("wrld")).toBeInTheDocument();
     expect(screen.getByText("second line")).toBeInTheDocument();
-    expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg1");
+    expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg1", false);
   });
 
   it("greys out a page another reviewer has leased, labels who holds it, and skips it on auto-open", async () => {
@@ -78,8 +79,8 @@ describe("TranscriptionReview", () => {
 
     // Auto-open landed on the free page, not the reserved one.
     await screen.findByText("wrld");
-    expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg2");
-    expect(api.acquirePageLease).not.toHaveBeenCalledWith("p1", "pg1");
+    expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg2", false);
+    expect(api.acquirePageLease).not.toHaveBeenCalledWith("p1", "pg1", false);
 
     expect(await screen.findByText(/Reserved by Alex/)).toBeInTheDocument();
   });
@@ -104,7 +105,7 @@ describe("TranscriptionReview", () => {
     // Auto-open tries pg1 first (both look free), gets rejected, and
     // falls through to pg2 instead of leaving the screen empty.
     await screen.findByText("wrld");
-    expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg2");
+    expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg2", false);
   });
 
   it("auto-opens the first queued page only once under StrictMode's double-invoked mount effect", async () => {
@@ -205,7 +206,7 @@ describe("TranscriptionReview", () => {
       expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [
         { n: 1, text: "Hello wrld", new_paragraph: true },
         { n: 2, text: "edited second line", new_paragraph: false },
-      ], true)
+      ], true, "v1")
     );
   });
 
@@ -276,7 +277,7 @@ describe("TranscriptionReview", () => {
           { n: 1, text: "Hello wrld", new_paragraph: true },
           { n: 2, text: "edited second line", new_paragraph: false },
         ],
-        false
+        false, "v1"
       )
     );
   });
@@ -312,7 +313,7 @@ describe("TranscriptionReview", () => {
           { n: 1, text: "Hello wrld", new_paragraph: true },
           { n: 2, text: "edited second line", new_paragraph: false },
         ],
-        false
+        false, "v1"
       )
     );
   });
@@ -345,7 +346,7 @@ describe("TranscriptionReview", () => {
           { n: 1, text: "Hello wrld", new_paragraph: true },
           { n: 2, text: "edited second line", new_paragraph: false },
         ],
-        false
+        false, "v1"
       )
     );
   });
@@ -419,7 +420,7 @@ describe("TranscriptionReview", () => {
     await waitFor(() =>
       expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [
         { n: 1, text: "L.D! It was still difficult to get up.", new_paragraph: true },
-      ], true)
+      ], true, "v1")
     );
   });
 
@@ -470,7 +471,7 @@ describe("TranscriptionReview", () => {
     await waitFor(() =>
       expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [
         { n: 1, text: "met a guy at Fennel Singing who came back", new_paragraph: true },
-      ], true)
+      ], true, "v1")
     );
   });
 
@@ -508,7 +509,7 @@ describe("TranscriptionReview", () => {
     await waitFor(() =>
       expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [
         { n: 1, text: "After the baptism, we had a party. Elizabeth had", new_paragraph: true },
-      ], true)
+      ], true, "v1")
     );
   });
 
@@ -542,7 +543,7 @@ describe("TranscriptionReview", () => {
     expect(screen.queryByText("old")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /save/i }));
     await waitFor(() =>
-      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [{ n: 1, text: "went to the store yesterday", new_paragraph: true }], true)
+      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [{ n: 1, text: "went to the store yesterday", new_paragraph: true }], true, "v1")
     );
   });
 
@@ -583,7 +584,7 @@ describe("TranscriptionReview", () => {
     expect(screen.queryByText("[struck word]")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /save/i }));
     await waitFor(() =>
-      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [{ n: 1, text: "something me", new_paragraph: true }], true)
+      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [{ n: 1, text: "something me", new_paragraph: true }], true, "v1")
     );
   });
 
@@ -610,7 +611,7 @@ describe("TranscriptionReview", () => {
           { n: 1, text: "Hello wrld", new_paragraph: true },
           { n: 2, text: "second line", new_paragraph: true },
         ],
-        false
+        false, "v1"
       )
     );
 
@@ -627,7 +628,7 @@ describe("TranscriptionReview", () => {
           { n: 1, text: "Hello wrld", new_paragraph: false },
           { n: 2, text: "second line", new_paragraph: true },
         ],
-        false
+        false, "v1"
       )
     );
   });
@@ -864,7 +865,7 @@ describe("TranscriptionReview", () => {
           { n: 1, text: "Hello wrld", new_paragraph: true },
           { n: 2, text: "second line", new_paragraph: false },
         ],
-        false
+        false, "v1"
       )
     );
   });
@@ -902,7 +903,7 @@ describe("TranscriptionReview", () => {
           { n: 1, text: "Hello wrld", new_paragraph: true },
           { n: 2, text: "second line", new_paragraph: false },
         ],
-        false
+        false, "v1"
       )
     );
     expect(screen.queryAllByTitle(/Remove this inserted line/)).toHaveLength(0);
@@ -1107,9 +1108,9 @@ describe("TranscriptionReview", () => {
     await user.type(input, "!");
     fireEvent.click(screen.getByText("pg2")); // switch pages mid-edit: autosaves pg1 first
 
-    await waitFor(() => expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg2"));
+    await waitFor(() => expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg2", false));
     await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg2"));
-    expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", expect.anything(), false);
+    expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", expect.anything(), false, "v1");
     expect(api.releasePageLease).not.toHaveBeenCalledWith("p1", "pg1");
 
     finishSave();
@@ -1151,7 +1152,7 @@ describe("TranscriptionReview", () => {
         "p1",
         "pg1",
         expect.arrayContaining([expect.objectContaining({ text: "unsaved words" })]),
-        false
+        false, "v1"
       );
       expect(api.releasePageLease).not.toHaveBeenCalledWith("p1", "pg1");
     } finally {
@@ -1181,5 +1182,223 @@ describe("TranscriptionReview", () => {
       vi.useRealTimers();
     }
   });
-});
 
+  // --- Per-window leases, cross-window messages and the text version
+  // check. A real BroadcastChannel on the same name stands in for the
+  // reviewer's other window (in the same browser).
+
+  const conflictWithCode = (message: string, code: string) => Object.assign(new Error(message), { status: 409, code });
+  type Msg = { type: string; pageId: string; from: string; to?: string; ok?: boolean };
+  function otherWindow() {
+    const channel = new BroadcastChannel("journal-review");
+    const received: Msg[] = [];
+    channel.onmessage = (e: MessageEvent) => received.push(e.data as Msg);
+    return { channel, received, post: (msg: Omit<Msg, "from">) => channel.postMessage({ ...msg, from: "other-window" }) };
+  }
+  const QUEUE_TWO = [
+    { page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+    { page_id: "pg2", image_path: "/img2.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+  ];
+
+  it("locks at once when the reviewer opens the same page in another window", async () => {
+    const other = otherWindow();
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+      renderReview();
+      await screen.findByText("second line");
+
+      other.post({ type: "taken", pageId: "pg1" });
+
+      const banner = await screen.findByTestId("lost-page-banner");
+      expect(banner).toHaveTextContent("This page is open in another window now");
+      expect(screen.getByRole("button", { name: /copy my version/i })).toBeInTheDocument();
+      expect(screen.getByTestId("review-lines")).toHaveStyle({ pointerEvents: "none" });
+    } finally {
+      other.channel.close();
+    }
+  });
+
+  it("hands its page to another window that asks: saves the half-typed line, lets go, then locks", async () => {
+    const other = otherWindow();
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+      vi.mocked(api.updatePageText).mockResolvedValue({ ok: true, text_version: "v2" });
+      renderReview();
+      fireEvent.click(await screen.findByText("second line"));
+      fireEvent.change(await screen.findByDisplayValue("second line"), { target: { value: "half-typed" } });
+
+      other.post({ type: "handoff-request", pageId: "pg1" });
+
+      await waitFor(() => expect(other.received.some((m) => m.type === "handoff-done")).toBe(true));
+      const done = other.received.find((m) => m.type === "handoff-done")!;
+      expect(done).toMatchObject({ pageId: "pg1", to: "other-window", ok: true });
+      expect(other.received.findIndex((m) => m.type === "handoff-ack")).toBeLessThan(other.received.indexOf(done));
+      expect(api.updatePageText).toHaveBeenCalledWith(
+        "p1",
+        "pg1",
+        expect.arrayContaining([expect.objectContaining({ text: "half-typed" })]),
+        false,
+        "v1"
+      );
+      expect(api.releasePageLease).toHaveBeenCalledWith("p1", "pg1");
+      expect(screen.getByTestId("lost-page-banner")).toHaveTextContent("Everything you changed here was saved first");
+      expect(screen.queryByRole("button", { name: /copy my version/i })).not.toBeInTheDocument();
+    } finally {
+      other.channel.close();
+    }
+  });
+
+  it("clicking a page open in the reviewer's other window asks that window for it, then takes it over", async () => {
+    const other = otherWindow();
+    other.channel.onmessage = (e: MessageEvent) => {
+      const m = e.data as Msg;
+      if (m.type === "handoff-request" && m.pageId === "pg2") {
+        other.post({ type: "handoff-ack", pageId: "pg2", to: m.from });
+        other.post({ type: "handoff-done", pageId: "pg2", to: m.from, ok: true });
+      }
+    };
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue([
+        QUEUE_TWO[0],
+        { ...QUEUE_TWO[1], leased_by: "me", leased_by_name: "Me", leased_here: false },
+      ]);
+      vi.mocked(api.getPage).mockImplementation(async (_p, id) => ({ ...PAGE, page_id: id, flags: [] }));
+      vi.mocked(api.acquirePageLease).mockImplementation(async (_p, id, takeOver) => {
+        if (id === "pg2" && !takeOver) throw conflictWithCode("You have this page open in another window.", "lease_held_by_you");
+        return { ok: true };
+      });
+      renderReview();
+      await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg1")); // auto-open skipped pg2
+      expect(await screen.findByText("Open in your other window")).toBeInTheDocument();
+
+      fireEvent.click(screen.getByText("pg2"));
+
+      await waitFor(() => expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg2", true));
+      await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg2"));
+    } finally {
+      other.channel.close();
+    }
+  });
+
+  it("takes the page over directly when no window in this browser answers (another device, or a closed window)", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      QUEUE_TWO[0],
+      { ...QUEUE_TWO[1], leased_by: "me", leased_by_name: "Me", leased_here: false },
+    ]);
+    vi.mocked(api.getPage).mockImplementation(async (_p, id) => ({ ...PAGE, page_id: id, flags: [] }));
+    vi.mocked(api.acquirePageLease).mockImplementation(async (_p, id, takeOver) => {
+      if (id === "pg2" && !takeOver) throw conflictWithCode("You have this page open in another window.", "lease_held_by_you");
+      return { ok: true };
+    });
+    renderReview();
+    fireEvent.click(await screen.findByText("Open in your other window"));
+
+    await waitFor(() => expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg2", true), { timeout: 2000 });
+    await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg2"));
+  });
+
+  it("drops a page reviewed in another window from the queue straight away", async () => {
+    const other = otherWindow();
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_TWO);
+      vi.mocked(api.getPage).mockImplementation(async (_p, id) => ({ ...PAGE, page_id: id, flags: [] }));
+      renderReview();
+      const rail = await screen.findByTestId("queue-rail");
+      await within(rail).findByText("pg2");
+
+      other.post({ type: "reviewed", pageId: "pg2" });
+
+      await waitFor(() => expect(within(rail).queryByText("pg2")).not.toBeInTheDocument());
+    } finally {
+      other.channel.close();
+    }
+  });
+
+  it("skips (and drops) a queued page that was already marked reviewed elsewhere", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_TWO);
+    vi.mocked(api.getPage).mockImplementation(async (_p, id) => ({ ...PAGE, page_id: id, flags: [] }));
+    vi.mocked(api.acquirePageLease).mockImplementation(async (_p, id) => {
+      if (id === "pg1") throw conflictWithCode("This page was already marked reviewed.", "not_awaiting_review");
+      return { ok: true };
+    });
+    renderReview();
+
+    await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg2"));
+    expect(api.getPage).not.toHaveBeenCalledWith("p1", "pg1");
+    await waitFor(() => expect(within(screen.getByTestId("queue-rail")).queryByText("pg1")).not.toBeInTheDocument());
+  });
+
+  it("locks a page whose save was refused as stale, and Reload brings in the latest text", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValueOnce({ ...PAGE, flags: [] }).mockResolvedValueOnce({
+      ...PAGE,
+      flags: [],
+      text_version: "v7",
+      lines: [{ n: 1, text: "someone else's fix", new_paragraph: true, y: null }],
+    });
+    vi.mocked(api.updatePageText).mockRejectedValue(
+      conflictWithCode("This page was changed somewhere else since you opened it -- your change wasn't saved.", "stale")
+    );
+    const user = userEvent.setup();
+    renderReview();
+    await user.click(await screen.findByText("second line"));
+    await user.type(await screen.findByDisplayValue("second line"), "!");
+    await user.click(screen.getByText(/Hello/)); // blur: autosave
+
+    const banner = await screen.findByTestId("lost-page-banner");
+    expect(banner).toHaveTextContent("This page was changed somewhere else");
+    await user.click(within(banner).getByRole("button", { name: /reload page/i }));
+
+    expect(await screen.findByText("someone else's fix")).toBeInTheDocument();
+    expect(screen.queryByTestId("lost-page-banner")).not.toBeInTheDocument();
+  });
+
+  it("re-checks the page when the window comes back to the front, and locks it if the text changed meanwhile", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+    vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true, text_version: "v1" });
+    renderReview();
+    await screen.findByText("second line");
+
+    vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true, text_version: "v2" });
+    fireEvent.focus(window);
+
+    expect(await screen.findByTestId("lost-page-banner")).toHaveTextContent("This page was changed somewhere else");
+  });
+
+  it("doesn't open a prefetched copy of the next page that's older than its current text", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_TWO);
+    vi.mocked(api.getPage).mockImplementation(async (_p, id) =>
+      id === "pg2" && vi.mocked(api.getPage).mock.calls.filter(([, i]) => i === "pg2").length === 1
+        ? { ...PAGE, page_id: "pg2", flags: [], text_version: "old", lines: [{ n: 1, text: "prefetched text", new_paragraph: true, y: null }] }
+        : { ...PAGE, page_id: id, flags: [], text_version: id === "pg2" ? "new" : "v1", lines: [{ n: 1, text: `${id} current text`, new_paragraph: true, y: null }] }
+    );
+    vi.mocked(api.acquirePageLease).mockImplementation(async (_p, id) => ({ ok: true, text_version: id === "pg2" ? "new" : "v1" }));
+    renderReview();
+    await screen.findByText("pg1 current text");
+    await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg2")); // the prefetch
+
+    fireEvent.click(screen.getByRole("button", { name: /save & mark reviewed/i }));
+
+    expect(await screen.findByText("pg2 current text")).toBeInTheDocument();
+    expect(screen.queryByText("prefetched text")).not.toBeInTheDocument();
+  });
+
+  it("tells the reviewer's other windows when it marks a page reviewed", async () => {
+    const other = otherWindow();
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_TWO);
+      vi.mocked(api.getPage).mockImplementation(async (_p, id) => ({ ...PAGE, page_id: id, flags: [] }));
+      renderReview();
+      await screen.findByText("second line");
+
+      fireEvent.click(screen.getByRole("button", { name: /save & mark reviewed/i }));
+
+      await waitFor(() => expect(other.received).toContainEqual(expect.objectContaining({ type: "reviewed", pageId: "pg1" })));
+    } finally {
+      other.channel.close();
+    }
+  });
+});

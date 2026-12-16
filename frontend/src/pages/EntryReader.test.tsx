@@ -1,6 +1,7 @@
 import { MantineProvider } from "@mantine/core";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { notifications } from "@mantine/notifications";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import EntryReader from "./EntryReader";
@@ -104,7 +105,7 @@ describe("EntryReader", () => {
         page_breaks: [{ offset: 12, page_seq: 6 }],
         segments: [
           { page_id: "pg5", page_seq: 5, start_line: 2, end_line: null, text: "First page." },
-          { page_id: "pg6", page_seq: 6, start_line: null, end_line: null, text: "Second page." },
+          { page_id: "pg6", page_seq: 6, start_line: null, end_line: null, text: "Second page.", text_version: "v6" },
         ],
       },
     ];
@@ -127,7 +128,47 @@ describe("EntryReader", () => {
     const saveButtons = screen.getAllByRole("button", { name: /save/i });
     await user.click(saveButtons[1]);
 
-    expect(api.updateLineRange).toHaveBeenCalledWith("p1", "pg6", null, null, "Corrected second page.");
+    expect(api.updateLineRange).toHaveBeenCalledWith("p1", "pg6", null, null, "Corrected second page.", "v6");
     await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(2));
+  });
+
+  it("keeps the draft and says so when the page changed since it was loaded", async () => {
+    const entries: Entry[] = [
+      {
+        id: "e1",
+        date: "2010-06-12",
+        date_source: "header",
+        text: "Only page.",
+        page_breaks: [],
+        segments: [{ page_id: "pg5", page_seq: 5, start_line: null, end_line: null, text: "Only page.", text_version: "v5" }],
+      },
+    ];
+    vi.mocked(api.listEntries).mockResolvedValue(entries);
+    vi.mocked(api.updateLineRange).mockRejectedValue(
+      Object.assign(new Error("This page was changed somewhere else since you opened it -- your change wasn't saved."), {
+        status: 409,
+        code: "stale",
+      })
+    );
+    const user = userEvent.setup();
+
+    renderEntryReader();
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    const box = screen.getByRole("textbox");
+    await user.clear(box);
+    await user.type(box, "My careful fix.");
+    await user.click(screen.getByRole("button", { name: /save/i }));
+
+    await waitFor(() =>
+      expect(notifications.show).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: "Page 5 wasn't saved",
+          message: expect.stringMatching(/changed somewhere else since you opened it/),
+          color: "red",
+        })
+      )
+    );
+    expect(box).toHaveValue("My careful fix.");
+    expect(api.listEntries).toHaveBeenCalledTimes(1); // not reloaded over the draft
   });
 });

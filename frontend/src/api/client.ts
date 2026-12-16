@@ -11,17 +11,33 @@ const AUTHELIA_URL = import.meta.env.VITE_AUTHELIA_URL ?? "https://auth.example.
 // `instanceof`, which a test's vi.mock of this module would break.
 export class ApiError extends Error {
   status: number;
-  constructor(message: string, status: number) {
+  // For a 409 from the page lease/text endpoints, which kind of conflict
+  // it is (the backend's X-Conflict header): "lease_held",
+  // "lease_held_by_you", "not_awaiting_review" or "stale" -- see
+  // routers/pages.py's _conflict.
+  code?: string;
+  constructor(message: string, status: number, code?: string) {
     super(message);
     this.name = "ApiError";
     this.status = status;
+    this.code = code;
   }
 }
 
+// A random id for this browser window (fresh on every load, so a reload
+// or a duplicated tab is a new window), sent with every request. A page's
+// review lease belongs to one window, not just one person: the same
+// reviewer with a page open in two windows would otherwise have both
+// saving whole-page line arrays over each other. getRandomValues rather
+// than randomUUID, which only exists on https/localhost.
+export const REVIEW_WINDOW_ID = Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+  b.toString(16).padStart(2, "0")
+).join("");
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
-    headers: { "Content-Type": "application/json" },
     ...init,
+    headers: { "Content-Type": "application/json", "X-Review-Window": REVIEW_WINDOW_ID, ...init?.headers },
   });
   if (!res.ok) {
     if (res.status === 401) {
@@ -57,7 +73,11 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       )}`;
       throw new Error(detail ?? "Forbidden");
     }
-    throw new ApiError(detail ?? `${init?.method ?? "GET"} ${path} failed: ${res.status} ${text}`, res.status);
+    throw new ApiError(
+      detail ?? `${init?.method ?? "GET"} ${path} failed: ${res.status} ${text}`,
+      res.status,
+      res.headers.get("X-Conflict") ?? undefined
+    );
   }
   if (res.headers.get("content-type")?.includes("application/json")) {
     return res.json() as Promise<T>;
@@ -166,6 +186,9 @@ export interface EntrySegment {
   start_line: number | null;
   end_line: number | null;
   text: string;
+  // The page's text version when read -- sent back with an edit so it's
+  // refused if the page changed since (see updateLineRange).
+  text_version?: string | null;
 }
 
 export interface Entry {
@@ -204,6 +227,10 @@ export interface ReviewPage {
   page_id: string;
   image_path: string;
   status: string;
+  // Changes on every write to the page's text. Each save says which
+  // version it was based on and is refused (409 "stale") if the text has
+  // changed since -- see utils/pageTextSaver.ts.
+  text_version?: string | null;
   lines: ReviewLine[];
   flags: ReviewFlag[];
   model: string | null;
@@ -312,44 +339,68 @@ export const api = {
         // same as an explicit null.
         leased_by?: string | null;
         leased_by_name?: string | null;
+        // Leased by this very window (see REVIEW_WINDOW_ID) -- a page
+        // leased_by the same user but not leased_here is open in one of
+        // their other windows.
+        leased_here?: boolean;
       }[]
     >(`/projects/${projectId}/pages/review-queue${notebookId ? `?notebook_id=${notebookId}` : ""}`),
   getPage: (projectId: string, pageId: string) => request<ReviewPage>(`/projects/${projectId}/pages/${pageId}`),
-  // Acquires the review-screen lease on a page, or refreshes it if the
-  // caller already holds it -- throws (409, message names the holder)
-  // if someone else has it and their lease hasn't expired. See
+  // Acquires the review-screen lease on a page for this window, or
+  // refreshes it if this window already holds it -- throws a 409 if
+  // another reviewer has it ("lease_held"), another of this reviewer's
+  // windows has it ("lease_held_by_you"; `takeOver` moves it here), or the
+  // page isn't waiting for review any more ("not_awaiting_review"). See
   // app/routers/pages.py's acquire_lease for why the conflict can never
-  // actually race: the DB update itself is the lock.
-  acquirePageLease: (projectId: string, pageId: string) =>
-    request<{ ok: true }>(`/projects/${projectId}/pages/${pageId}/lease`, { method: "POST" }),
+  // actually race: the DB update itself is the lock. Returns the page's
+  // current text version.
+  acquirePageLease: (projectId: string, pageId: string, takeOver = false) =>
+    request<{ ok: true; text_version?: string | null }>(
+      `/projects/${projectId}/pages/${pageId}/lease${takeOver ? "?take_over=true" : ""}`,
+      { method: "POST" }
+    ),
   releasePageLease: (projectId: string, pageId: string) =>
     request<{ ok: true }>(`/projects/${projectId}/pages/${pageId}/lease/release`, { method: "POST" }),
   // For the tab-close/navigate-away release only -- same sendBeacon
-  // reasoning as heartbeatBeacon above, and no body needed since the
-  // endpoint infers the caller from their session cookie alone.
+  // reasoning as heartbeatBeacon above. sendBeacon can't set headers, so
+  // the window id goes in the query string instead.
   releasePageLeaseBeacon: (projectId: string, pageId: string) => {
-    const url = `${BASE}/projects/${projectId}/pages/${pageId}/lease/release`;
+    const url = `${BASE}/projects/${projectId}/pages/${pageId}/lease/release?window=${REVIEW_WINDOW_ID}`;
     if (navigator.sendBeacon) {
       navigator.sendBeacon(url);
     } else {
       fetch(url, { method: "POST", keepalive: true }).catch(() => undefined);
     }
   },
+  // `baseVersion`: the page text version these lines were edited from
+  // (ReviewPage.text_version, then each save's returned text_version).
   updatePageText: (
     projectId: string,
     pageId: string,
     lines: { n: number; text: string; new_paragraph: boolean }[],
-    markReviewed: boolean = true
-  ) => request(`/projects/${projectId}/pages/${pageId}/text`, { method: "PUT", body: JSON.stringify({ lines, mark_reviewed: markReviewed }) }),
+    markReviewed: boolean = true,
+    baseVersion?: string | null
+  ) =>
+    request<{ ok: true; text_version?: string | null } | undefined>(`/projects/${projectId}/pages/${pageId}/text`, {
+      method: "PUT",
+      body: JSON.stringify({ lines, mark_reviewed: markReviewed, base_version: baseVersion ?? null }),
+    }),
   // Edit-in-place from the reading screen -- replaces just one entry
   // segment's worth of a page's lines (start_line/end_line must be
   // exactly that segment's own bounds, see Entry.segments) rather than
   // the whole page, and re-stitches server-side so the entry reflects
   // it immediately.
-  updateLineRange: (projectId: string, pageId: string, startLine: number | null, endLine: number | null, text: string) =>
-    request<{ ok: boolean }>(`/projects/${projectId}/pages/${pageId}/line-range`, {
+  updateLineRange: (
+    projectId: string,
+    pageId: string,
+    startLine: number | null,
+    endLine: number | null,
+    text: string,
+    baseVersion?: string | null
+  ) =>
+    request<{ ok: boolean; text_version?: string | null }>(`/projects/${projectId}/pages/${pageId}/line-range`, {
       method: "PUT",
-      body: JSON.stringify({ start_line: startLine, end_line: endLine, text }),
+      body: JSON.stringify({ start_line: startLine, end_line: endLine, text, base_version: baseVersion ?? null }),
     }),
   // Creating a marker on a line_n that already has one replaces it --
   // same endpoint serves both "confirm this candidate" and "edit this

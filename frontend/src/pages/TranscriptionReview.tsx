@@ -2,9 +2,10 @@ import { Alert, Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Select,
 import { notifications } from "@mantine/notifications";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { api, DateCandidate, DateMarker, ReviewFlag, ReviewLine, ReviewPage } from "../api/client";
+import { api, DateCandidate, DateMarker, REVIEW_WINDOW_ID, ReviewFlag, ReviewLine, ReviewPage } from "../api/client";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
-import { isLeaseConflict, PageTextSaver, SaveStatus } from "../utils/pageTextSaver";
+import { conflictCode, isLeaseConflict, PageTextSaver, SaveStatus } from "../utils/pageTextSaver";
+import { ReviewChannel, ReviewMessage } from "../utils/reviewChannel";
 
 // No mouse/key/scroll/touch activity for this long saves the reviewer's
 // work, releases their page and sends them back to the projects page.
@@ -19,8 +20,38 @@ export const IDLE_RELEASE_MS = 4 * 60_000;
 const IDLE_MINUTES = IDLE_RELEASE_MS / 60_000;
 const IDLE_CHECK_MS = 15_000;
 // How long the idle exit waits for pending saves before giving up and
-// leaving the reviewer on the page with the "not saved" warning instead.
+// leaving the reviewer on the page with the "not saved" warning instead
+// (also used when handing a page to another window, and before reloading
+// a page that still has saves in flight).
 const IDLE_FLUSH_WAIT_MS = 10_000;
+
+const waitForSaves = (saver: PageTextSaver, pageId?: string) =>
+  Promise.race([saver.flush(pageId), new Promise<void>((resolve) => setTimeout(resolve, IDLE_FLUSH_WAIT_MS))]);
+
+// Why this window can't change the page on screen any more -- from the
+// backend's 409 X-Conflict code (see routers/pages.py's _conflict).
+type LostKind = "taken" | "moved" | "stale" | "reviewed";
+type LostPage = { pageId: string; message: string; kind: LostKind; saved?: boolean };
+
+function lostKindFor(code: string | undefined): LostKind {
+  switch (code) {
+    case "lease_held_by_you":
+      return "moved";
+    case "stale":
+      return "stale";
+    case "not_awaiting_review":
+      return "reviewed";
+    default:
+      return "taken";
+  }
+}
+
+const LOST_TITLES: Record<LostKind, string> = {
+  taken: "Someone else has this page now",
+  moved: "This page is open in another window now",
+  stale: "This page was changed somewhere else",
+  reviewed: "This page was marked reviewed elsewhere",
+};
 
 const FLAG_COLOR: Record<string, string> = {
   open: "yellow",
@@ -1022,7 +1053,14 @@ export default function TranscriptionReview() {
   const { projectId } = useParams();
   const navigate = useNavigate();
   const [queue, setQueue] = useState<
-    { page_id: string; open_flags: number; model: string | null; leased_by?: string | null; leased_by_name?: string | null }[]
+    {
+      page_id: string;
+      open_flags: number;
+      model: string | null;
+      leased_by?: string | null;
+      leased_by_name?: string | null;
+      leased_here?: boolean;
+    }[]
   >([]);
   const [myUserId, setMyUserId] = useState<string | null>(null);
   useEffect(() => {
@@ -1108,23 +1146,39 @@ export default function TranscriptionReview() {
   // (a 409 from a save, a flag/date change, or the lease refresh) -- that
   // page goes read-only with a banner instead of silently dropping edits.
   const [saveState, setSaveState] = useState<{ status: SaveStatus; message?: string; pageId?: string }>({ status: "idle" });
-  const [lostPage, setLostPage] = useState<{ pageId: string; message: string } | null>(null);
+  const [lostPage, setLostPage] = useState<LostPage | null>(null);
   const lostPageRef = useRef(lostPage);
   lostPageRef.current = lostPage;
   // Replaced every render (see the assignment further down) so the
   // saver's callbacks, created once, always reach the current closure.
-  const onLeaseLostRef = useRef<(pageId: string, message: string) => void>(() => undefined);
+  const onLeaseLostRef = useRef<(pageId: string, message: string, code?: string) => void>(() => undefined);
   const saverRef = useRef<PageTextSaver | null>(null);
   if (saverRef.current === null) {
     saverRef.current = new PageTextSaver(
-      (pid, pageId, payload) => api.updatePageText(pid, pageId, payload.lines, payload.markReviewed),
+      (pid, pageId, payload, baseVersion) => api.updatePageText(pid, pageId, payload.lines, payload.markReviewed, baseVersion),
       {
         onStatus: (status, detail) => setSaveState({ status, message: detail.message, pageId: detail.pageId }),
-        onConflict: (pageId, message) => onLeaseLostRef.current(pageId, message),
+        onConflict: (pageId, message, code) => onLeaseLostRef.current(pageId, message, code),
       }
     );
   }
   const saver = saverRef.current;
+
+  // Messages to/from this reviewer's other review windows in the same
+  // browser (see utils/reviewChannel.ts). Created in an effect, not
+  // inline like the saver, so StrictMode's simulated unmount/remount
+  // closes and reopens it cleanly.
+  const channelRef = useRef<ReviewChannel | null>(null);
+  const onChannelMessageRef = useRef<(msg: ReviewMessage) => void>(() => undefined);
+  useEffect(() => {
+    const channel = new ReviewChannel(REVIEW_WINDOW_ID);
+    channelRef.current = channel;
+    channel.subscribe((msg) => onChannelMessageRef.current(msg));
+    return () => {
+      channel.close();
+      if (channelRef.current === channel) channelRef.current = null;
+    };
+  }, []);
 
   useEffect(() => {
     if (editingLineN === null || pendingCursorPosRef.current === null) return;
@@ -1167,6 +1221,45 @@ export default function TranscriptionReview() {
   const leaseHasActivityRef = useRef(false);
   // Same activity signal, as a timestamp -- the idle exit below reads it.
   const lastActivityAtRef = useRef(Date.now());
+
+  // Refreshes this window's lease on the page on screen and checks that
+  // the page's text hasn't changed under it. Run once a minute while the
+  // reviewer is active, and whenever this window comes back to the front
+  // -- the moment someone would start typing into a window that may have
+  // lost its page while they were elsewhere (another reviewer took it, or
+  // they opened it in a window in another browser/device; windows in the
+  // same browser hear about it instantly, see utils/reviewChannel.ts).
+  // Either way the page locks before they type, rather than on their
+  // first save.
+  const checkHoldRef = useRef<() => void>(() => undefined);
+  checkHoldRef.current = () => {
+    const pid = projectIdRef.current;
+    const page = currentRef.current;
+    if (!pid || !page || lostPageRef.current?.pageId === page.page_id) return;
+    const s = saverRef.current!;
+    const knownBefore = s.versionOf(page.page_id);
+    api
+      .acquirePageLease(pid, page.page_id)
+      .then((res) => {
+        const latest = res?.text_version;
+        const known = s.versionOf(page.page_id);
+        if (!latest || known === undefined || currentRef.current?.page_id !== page.page_id) return;
+        // A save of ours that landed (or is still going) since asking
+        // explains any difference -- only an unexplained one is stale.
+        if (s.hasUnsaved(page.page_id) || known !== knownBefore) return;
+        if (latest !== known) {
+          onLeaseLostRef.current(page.page_id, "This page was changed somewhere else since you opened it.", "stale");
+        }
+      })
+      .catch((err: Error) => {
+        // Same read-only state as a rejected save, rather than a toast
+        // that lets you keep typing into a page none of whose edits will
+        // save.
+        if (isLeaseConflict(err)) onLeaseLostRef.current(page.page_id, err.message, conflictCode(err));
+        else notifications.show({ message: `Couldn't refresh your reservation on this page: ${err.message}`, color: "orange" });
+      });
+  };
+
   useEffect(() => {
     const mark = () => {
       leaseHasActivityRef.current = true;
@@ -1175,24 +1268,36 @@ export default function TranscriptionReview() {
     const events = ["mousemove", "mousedown", "keydown", "scroll", "touchstart"];
     events.forEach((e) => window.addEventListener(e, mark, { passive: true }));
     const interval = setInterval(() => {
-      const pid = projectIdRef.current;
-      const page = currentRef.current;
-      if (!pid || !page || !leaseHasActivityRef.current || document.visibilityState !== "visible") return;
-      if (lostPageRef.current?.pageId === page.page_id) return;
+      if (!leaseHasActivityRef.current || document.visibilityState !== "visible") return;
       leaseHasActivityRef.current = false;
-      api.acquirePageLease(pid, page.page_id).catch((err: Error) => {
-        // Someone else has it now -- same read-only state as a rejected
-        // save, rather than a toast that lets you keep typing into a
-        // page none of whose edits will save.
-        if (isLeaseConflict(err)) onLeaseLostRef.current(page.page_id, err.message);
-        else notifications.show({ message: `Couldn't refresh your reservation on this page: ${err.message}`, color: "orange" });
-      });
+      checkHoldRef.current();
     }, 60_000);
     return () => {
       events.forEach((e) => window.removeEventListener(e, mark));
       clearInterval(interval);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Coming back to this window: re-check the page on screen, and refresh
+  // the queue (pages may have been reviewed or taken meanwhile). `focus`
+  // and `visibilitychange` both fire on a tab switch -- one check is
+  // enough.
+  const onReturnRef = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    let lastReturnAt = 0;
+    const onReturn = () => {
+      if (document.visibilityState !== "visible" || Date.now() - lastReturnAt < 2_000) return;
+      lastReturnAt = Date.now();
+      checkHoldRef.current();
+      onReturnRef.current();
+    };
+    window.addEventListener("focus", onReturn);
+    document.addEventListener("visibilitychange", onReturn);
+    return () => {
+      window.removeEventListener("focus", onReturn);
+      document.removeEventListener("visibilitychange", onReturn);
+    };
   }, []);
 
   // Prefetch cache for "whatever page comes next" -- keyed by page_id,
@@ -1257,7 +1362,9 @@ export default function TranscriptionReview() {
         // actually wants to click the first queue item by hand every
         // time. Skips anything already leased by someone else so this
         // doesn't immediately bounce off a 409 and a notification on
-        // the very first load.
+        // the very first load. That includes pages open in this
+        // reviewer's other windows: opening a second window never takes
+        // a page from the first (clicking one does, see moveHere).
         if (!autoOpenedRef.current) {
           const first = items.find((item) => !item.leased_by);
           if (first) {
@@ -1269,11 +1376,17 @@ export default function TranscriptionReview() {
     loadQueue();
     // Keeps the greyed-out "reserved" state in the queue sidebar
     // reasonably live -- this is purely cosmetic (see acquirePageLease's
-    // own atomic check for what actually prevents a collision), so a
-    // 30s poll is plenty; nobody's correctness depends on this firing
-    // any faster.
+    // own atomic check for what actually prevents a collision, and its
+    // refusal of a page that's already been reviewed), so a 30s poll is
+    // plenty, plus a refresh whenever this window comes back to the
+    // front. Pages reviewed in this reviewer's other windows in the same
+    // browser drop out immediately (the "reviewed" message).
+    onReturnRef.current = loadQueue;
     const interval = setInterval(loadQueue, 30_000);
-    return () => clearInterval(interval);
+    return () => {
+      clearInterval(interval);
+      onReturnRef.current = () => undefined;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
@@ -1333,7 +1446,7 @@ export default function TranscriptionReview() {
   // page's lease is someone else's now, which locks the page (see
   // lostPage) instead of a one-off toast.
   const reportMutationError = (pageId: string, err: Error, prefix?: string) => {
-    if (isLeaseConflict(err)) onLeaseLostRef.current(pageId, err.message);
+    if (isLeaseConflict(err)) onLeaseLostRef.current(pageId, err.message, conflictCode(err));
     else notifications.show({ message: prefix ? `${prefix}: ${err.message}` : err.message, color: "red" });
   };
 
@@ -1404,13 +1517,20 @@ export default function TranscriptionReview() {
     return () => window.removeEventListener("pagehide", releaseOnHide);
   }, []);
 
-  // Every page shown here must be leased to the current user first --
-  // acquiring is what actually prevents two reviewers from landing on
-  // the same page (see acquire_lease's atomic UPDATE), not anything
-  // client-side. `triedPageIds` tracks pages already rejected in this
-  // one call chain so a queue full of leased pages fails closed (one
-  // notification) instead of recursing forever.
-  const openPage = (pageId: string, triedPageIds: Set<string> = new Set()) => {
+  // Every page shown here must be leased to this window first --
+  // acquiring is what actually prevents two reviewers (or two windows of
+  // one reviewer) from landing on the same page (see acquire_lease's
+  // atomic UPDATE), not anything client-side. `triedPageIds` tracks pages
+  // already rejected in this one call chain so a queue full of leased
+  // pages fails closed (one notification) instead of recursing forever.
+  // `explicit`: the reviewer clicked this page (rather than the screen
+  // picking the next one), so a page open in their other window is moved
+  // here instead of skipped. `takeOver`: that move's own acquire.
+  const openPage = (
+    pageId: string,
+    triedPageIds: Set<string> = new Set(),
+    opts: { explicit?: boolean; takeOver?: boolean } = {}
+  ) => {
     if (!projectId) return;
     const previous = currentRef.current;
     if (editingLineN !== null && current) {
@@ -1429,7 +1549,10 @@ export default function TranscriptionReview() {
       setCurrent(p);
       // A fresh lease was just acquired for p (see below), so whatever
       // page was lost is no longer the one on screen.
+      lostPageRef.current = null;
       setLostPage(null);
+      // Every save from here is based on this copy of the text.
+      saverRef.current!.setVersion(p.page_id, p.text_version);
       setLines(p.lines);
       setFlags(p.flags);
       setLineLayout(computeLineLayouts(p.lines, p.flags));
@@ -1439,23 +1562,36 @@ export default function TranscriptionReview() {
       setEditingLineN(null);
       setActiveFlagId(null);
     };
-    const loadPage = () => {
-      // Already prefetched (see pageCacheRef above) -- apply it straight
-      // from memory, no network wait at all. Dropped from the cache the
-      // instant it's used: this page's own data can change (a flag gets
-      // resolved, text gets edited) after landing on it, so a *second*
-      // visit later must never silently serve this now-stale snapshot.
-      const cached = pageCacheRef.current.get(pageId);
-      if (cached) {
+    const loadPage = (currentVersion: string | null | undefined) => {
+      // Coming back to a page whose last saves are still going: wait for
+      // them, or the copy loaded below would predate them.
+      const s = saverRef.current!;
+      const hadUnsaved = s.hasUnsaved(pageId);
+      (hadUnsaved ? waitForSaves(s, pageId) : Promise.resolve()).then(() => {
+        // Already prefetched (see pageCacheRef above) -- apply it straight
+        // from memory, no network wait at all, as long as it's still the
+        // page's current text (the version acquire just returned): a copy
+        // prefetched before someone else edited the page would otherwise
+        // be shown, and the first save from it refused as stale. Dropped
+        // from the cache the instant it's looked at: this page's own data
+        // can change (a flag gets resolved, text gets edited) after
+        // landing on it, so a *second* visit later must never silently
+        // serve this now-stale snapshot.
+        const cached = pageCacheRef.current.get(pageId);
         pageCacheRef.current.delete(pageId);
-        apply(cached);
-        return;
-      }
-      api.getPage(projectId, pageId).then(apply);
+        if (cached && !hadUnsaved && (cached.text_version ?? null) === (currentVersion ?? null)) {
+          apply(cached);
+          return;
+        }
+        api.getPage(projectId, pageId).then(apply);
+      });
     };
     api
-      .acquirePageLease(projectId, pageId)
-      .then(() => {
+      .acquirePageLease(projectId, pageId, opts.takeOver ?? false)
+      .then((res) => {
+        // Any other window of this reviewer still showing this page (in
+        // this browser) locks right now -- see utils/reviewChannel.ts.
+        channelRef.current?.post({ type: "taken", pageId });
         // Only release the page we're actually leaving once the new
         // page's lease is confirmed ours, and its own last save has
         // landed (releaseAfterSaves) -- nothing here waits on it or
@@ -1463,9 +1599,20 @@ export default function TranscriptionReview() {
         if (previous && previous.page_id !== pageId) {
           releaseAfterSaves(projectId, previous.page_id);
         }
-        loadPage();
+        loadPage(res?.text_version);
       })
       .catch((err: Error) => {
+        const code = conflictCode(err);
+        if (code === "lease_held_by_you" && opts.explicit) {
+          moveHere(pageId);
+          return;
+        }
+        if (code === "not_awaiting_review") {
+          // Reviewed in another window (or bulk-approved) since this
+          // queue was loaded.
+          setQueue((prev) => prev.filter((item) => item.page_id !== pageId));
+          pageCacheRef.current.delete(pageId);
+        }
         notifications.show({ message: err.message, color: "orange" });
         const tried = new Set(triedPageIds).add(pageId);
         const next = queueRef.current.find((item) => !tried.has(item.page_id));
@@ -1473,6 +1620,35 @@ export default function TranscriptionReview() {
         else notifications.show({ message: "No other unreserved pages left in the queue.", color: "orange" });
       });
   };
+
+  // Clicking a page that's open in another of this reviewer's windows
+  // moves it here: that window (if it's in this browser) saves
+  // everything it has, lets go and locks, and this one opens the page
+  // with those edits. With no answer (it's on another device or
+  // browser, or already gone) this window just takes the page; if that
+  // window is still open somewhere, it locks the moment it's used again,
+  // and anything it hadn't saved stays there to copy.
+  const moveHere = (pageId: string) => {
+    const channel = channelRef.current;
+    const handoff = channel ? channel.requestHandoff(pageId) : Promise.resolve({ kind: "no-answer" as const });
+    handoff.then((result) => {
+      if (result.kind === "refused") {
+        notifications.show({
+          message: `Your other window couldn't save its changes to page ${pageId.slice(0, 8)} yet${
+            result.message ? ` (${result.message})` : ""
+          }, so it's still open there. Finish up in that window first.`,
+          color: "orange",
+          autoClose: false,
+        });
+        return;
+      }
+      // The latest render's openPage, not this one's: by now the page on
+      // screen (and its lines) may have moved on.
+      openPageRef.current(pageId, new Set(), { takeOver: true });
+    });
+  };
+  const openPageRef = useRef(openPage);
+  openPageRef.current = openPage;
 
   // From here down: handlers passed as props to the memoized `Line`
   // component (see its own definition below) are wrapped in
@@ -1595,6 +1771,9 @@ export default function TranscriptionReview() {
     // the page's lease is only released once it has landed. A failure
     // shows in the save-status indicator rather than vanishing.
     autosaveLines(projectId, savedPageId, lines, true);
+    // This reviewer's other windows (same browser) drop it from their
+    // queues now rather than on their next refresh.
+    channelRef.current?.post({ type: "reviewed", pageId: savedPageId });
 
     // Finishing a page should drop straight into the next one in
     // the queue -- the one that actually follows it in sidebar
@@ -1617,8 +1796,15 @@ export default function TranscriptionReview() {
   // visible text so it can still be copied out. A page already left
   // behind (e.g. a mark-reviewed save landing after moving on) just gets
   // a notification that stays until dismissed.
-  onLeaseLostRef.current = (pageId: string, message: string) => {
-    if (currentRef.current?.page_id === pageId) {
+  onLeaseLostRef.current = (pageId: string, message: string, code?: string) => {
+    lockPage({ pageId, message, kind: lostKindFor(code) });
+  };
+
+  // Puts the page on screen into the read-only "lost" state (see
+  // LostPage); for a page already left behind, a notification instead.
+  const lockPage = (lost: LostPage) => {
+    if (currentRef.current?.page_id === lost.pageId) {
+      if (lostPageRef.current?.pageId === lost.pageId) return; // already locked, keep the first reason
       if (editingLineNRef.current !== null) {
         setLines(linesWithLiveEdit(linesRef.current, editingLineNRef.current));
         setEditingLineN(null);
@@ -1627,11 +1813,76 @@ export default function TranscriptionReview() {
       setLangTagPrompt(null);
       // Set the ref now, not on the next render: the idle exit checks it
       // straight after its final save settles.
-      lostPageRef.current = { pageId, message };
-      setLostPage({ pageId, message });
+      lostPageRef.current = lost;
+      setLostPage(lost);
     } else {
-      notifications.show({ title: `Page ${pageId.slice(0, 8)} wasn't saved`, message, color: "red", autoClose: false });
+      notifications.show({
+        title: `Page ${lost.pageId.slice(0, 8)} wasn't saved`,
+        message: lost.message,
+        color: "red",
+        autoClose: false,
+      });
     }
+  };
+
+  // From this reviewer's other windows in the same browser (see
+  // utils/reviewChannel.ts).
+  onChannelMessageRef.current = (msg: ReviewMessage) => {
+    const channel = channelRef.current;
+    if (msg.type === "reviewed") {
+      setQueue((prev) => prev.filter((item) => item.page_id !== msg.pageId));
+      pageCacheRef.current.delete(msg.pageId);
+    } else if (msg.type === "taken") {
+      pageCacheRef.current.delete(msg.pageId);
+      if (currentRef.current?.page_id === msg.pageId) {
+        lockPage({
+          pageId: msg.pageId,
+          kind: "moved",
+          message: "You opened this page in another window, so it's read-only here.",
+        });
+      }
+    } else if (msg.type === "handoff-request" && channel) {
+      const pid = projectIdRef.current;
+      const s = saverRef.current!;
+      const onScreen = currentRef.current?.page_id === msg.pageId && lostPageRef.current?.pageId !== msg.pageId;
+      // Also answers for a page just left with saves still going, so the
+      // new window doesn't take it before they land.
+      if (!pid || !(onScreen || s.hasUnsaved(msg.pageId))) return;
+      channel.post({ type: "handoff-ack", pageId: msg.pageId, to: msg.from });
+      if (onScreen && editingLineNRef.current !== null) {
+        const lns = linesWithLiveEdit(linesRef.current, editingLineNRef.current);
+        setLines(lns);
+        setEditingLineN(null);
+        autosaveLines(pid, msg.pageId, lns);
+      }
+      waitForSaves(s, msg.pageId).then(async () => {
+        if (s.hasUnsaved(msg.pageId) || s.hasFailed(msg.pageId) || lostPageRef.current?.pageId === msg.pageId) {
+          channel.post({
+            type: "handoff-done",
+            pageId: msg.pageId,
+            to: msg.from,
+            ok: false,
+            message: "some changes there haven't saved",
+          });
+          return;
+        }
+        if (onScreen) {
+          lockPage({
+            pageId: msg.pageId,
+            kind: "moved",
+            saved: true,
+            message: "You opened this page in another window, so it's read-only here.",
+          });
+          await api.releasePageLease(pid, msg.pageId).catch(() => undefined);
+        }
+        channel.post({ type: "handoff-done", pageId: msg.pageId, to: msg.from, ok: true });
+      });
+    }
+  };
+
+  // A stale page ("changed somewhere else"): load the latest copy.
+  const reloadLostPage = () => {
+    if (current) openPage(current.page_id);
   };
 
   const copyMyVersion = () => {
@@ -1867,17 +2118,17 @@ export default function TranscriptionReview() {
 
   if (!projectId) return null;
 
-  // "Reserved" means leased by someone else -- a page this same user
-  // has leased (this tab's `current` page, or one of their other open
-  // tabs) is never greyed out, since clicking it will succeed too (see
-  // acquire_lease's own WHERE clause treating the same user as a
-  // refresh, not a conflict).
+  // "Reserved" means leased by someone else (greyed out, can't be
+  // opened). A page open in one of this reviewer's *other* windows isn't
+  // greyed out: clicking it moves it here (see moveHere).
   const reservedByOthers = queue.filter((item) => !!item.leased_by && item.leased_by !== myUserId);
 
   const queueList = (
     <Stack gap={2}>
       {queue.map((item) => {
         const reserved = !!item.leased_by && item.leased_by !== myUserId;
+        const inOtherWindow =
+          !!item.leased_by && item.leased_by === myUserId && !item.leased_here && current?.page_id !== item.page_id;
         return (
           <NavLink
             key={item.page_id}
@@ -1890,7 +2141,9 @@ export default function TranscriptionReview() {
                 {item.page_id.slice(0, 8)}
               </Text>
             }
-            description={reserved ? `Reserved by ${item.leased_by_name}` : item.model ?? undefined}
+            description={
+              reserved ? `Reserved by ${item.leased_by_name}` : inOtherWindow ? "Open in your other window" : item.model ?? undefined
+            }
             style={{
               borderLeft: `3px solid var(--mantine-color-${modelColor(item.model)}-6)`,
               opacity: reserved ? 0.5 : 1,
@@ -1902,7 +2155,7 @@ export default function TranscriptionReview() {
               </Badge>
             }
             active={current?.page_id === item.page_id}
-            onClick={() => openPage(item.page_id)}
+            onClick={() => openPage(item.page_id, undefined, { explicit: true })}
           />
         );
       })}
@@ -1943,17 +2196,29 @@ export default function TranscriptionReview() {
       {current && (
         <Stack flex={1} gap="xs">
           {pageLost && lostPage && (
-            <Alert color="red" title="Someone else has this page now" data-testid="lost-page-banner">
+            <Alert color={lostPage.saved ? "blue" : "red"} title={LOST_TITLES[lostPage.kind]} data-testid="lost-page-banner">
               <Text size="sm">
-                {lostPage.message} It's read-only here. Your version is still shown below but hasn't been saved.
+                {lostPage.saved
+                  ? `${lostPage.message} Everything you changed here was saved first.`
+                  : lostPage.kind === "moved"
+                    ? `${lostPage.message} Anything shown below that hadn't saved yet exists only in this window.`
+                    : `${lostPage.message} It's read-only here. Your version is still shown below but hasn't been saved.`}
               </Text>
               <Group gap="xs" mt="xs">
-                <Button size="xs" variant="light" color="red" onClick={copyMyVersion}>
-                  Copy my version
-                </Button>
-                <Button size="xs" onClick={leaveLostPage}>
-                  Next page
-                </Button>
+                {!lostPage.saved && (
+                  <Button size="xs" variant="light" color="red" onClick={copyMyVersion}>
+                    Copy my version
+                  </Button>
+                )}
+                {lostPage.kind === "stale" ? (
+                  <Button size="xs" onClick={reloadLostPage}>
+                    Reload page
+                  </Button>
+                ) : (
+                  <Button size="xs" onClick={leaveLostPage}>
+                    Next page
+                  </Button>
+                )}
               </Group>
             </Alert>
           )}

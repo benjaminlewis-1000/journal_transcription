@@ -154,4 +154,32 @@ describe("PageTextSaver", () => {
     await flushMicrotasks();
     expect(flushed).toBe(true);
   });
+
+  it("bases each save on the version the page was loaded with, then on what the previous save returned", async () => {
+    const send = vi.fn(async (_p: string, _id: string, payload: SavePayload, _base: string | undefined) => ({
+      text_version: `after-${payload.lines[0].text}`,
+    }));
+    const saver = new PageTextSaver(send, { onStatus: () => undefined, onConflict: () => undefined });
+    saver.setVersion("pg1", "loaded");
+
+    saver.enqueue("p1", "pg1", { lines: lines("a"), markReviewed: false });
+    await flushMicrotasks();
+    saver.enqueue("p1", "pg1", { lines: lines("b"), markReviewed: false });
+    await flushMicrotasks();
+
+    expect(send.mock.calls.map((c) => c[3])).toEqual(["loaded", "after-a"]);
+    expect(saver.versionOf("pg1")).toBe("after-b");
+  });
+
+  it("passes the kind of conflict along with a refused save", async () => {
+    const { calls, send } = controllableSend();
+    const codes: (string | undefined)[] = [];
+    const saver = new PageTextSaver(send, { onStatus: () => undefined, onConflict: (_id, _msg, code) => codes.push(code) });
+
+    saver.enqueue("p1", "pg1", { lines: lines("a"), markReviewed: false });
+    calls[0].reject(Object.assign(httpError("changed somewhere else", 409), { code: "stale" }));
+    await flushMicrotasks();
+
+    expect(codes).toEqual(["stale"]);
+  });
 });

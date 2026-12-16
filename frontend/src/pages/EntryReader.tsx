@@ -62,13 +62,28 @@ function EditableSegment({
   const [saving, setSaving] = useState(false);
   const dirty = draft !== segment.text;
 
+  // Sends the page text version this segment was loaded with: if the page
+  // was changed since (on the review screen, or another reading window),
+  // the save is refused rather than overwriting that change -- the draft
+  // stays in the box to copy, and the message says to reload first.
   const save = () => {
     setSaving(true);
     api
-      .updateLineRange(projectId, segment.page_id, segment.start_line, segment.end_line, draft)
+      .updateLineRange(projectId, segment.page_id, segment.start_line, segment.end_line, draft, segment.text_version)
       .then(() => {
         notifications.show({ message: `Page ${segment.page_seq} updated`, color: "green" });
         onSaved();
+      })
+      .catch((err: Error & { code?: string }) => {
+        notifications.show({
+          title: `Page ${segment.page_seq} wasn't saved`,
+          message:
+            err.code === "stale"
+              ? "This page was changed somewhere else since you opened it. Copy your edit, reload this page to see the latest, then make it again."
+              : err.message,
+          color: "red",
+          autoClose: false,
+        });
       })
       .finally(() => setSaving(false));
   };

@@ -9,21 +9,34 @@
 // So: one request in flight at a time, across all pages. Each page keeps
 // only its newest unsent version (in-between versions are skipped, since
 // every PUT carries the whole array). Failures are classified:
-//   - 409: someone else holds the page's review lease. Not retried --
-//     onConflict lets the screen lock the page and say so.
+//   - 409: another reviewer or another of this reviewer's windows holds
+//     the page's review lease, or the page's text changed since this
+//     window read it (see versions below). Not retried -- onConflict
+//     (with the backend's X-Conflict code) lets the screen lock the page
+//     and say which.
 //   - other 4xx: a request that will never succeed as sent. Dropped and
 //     reported (status "failed"), so it can't block every later save.
 //   - anything else (network error, 5xx): kept and retried with backoff,
 //     status "retrying", until it succeeds or retryNow() is called.
+//
+// Each save also says which version of the page's text it was edited
+// from (base version): the one the page was loaded with (setVersion),
+// then whatever each successful save returns. Saves are sent one at a
+// time, so every save is based on the previous one's result.
 
 export type SaveLine = { n: number; text: string; new_paragraph: boolean };
 export type SavePayload = { lines: SaveLine[]; markReviewed: boolean };
 export type SaveStatus = "idle" | "saving" | "saved" | "retrying" | "failed";
-export type SendFn = (projectId: string, pageId: string, payload: SavePayload) => Promise<unknown>;
+export type SendFn = (
+  projectId: string,
+  pageId: string,
+  payload: SavePayload,
+  baseVersion: string | undefined
+) => Promise<{ text_version?: string | null } | undefined | void>;
 
 export interface SaverCallbacks {
   onStatus: (status: SaveStatus, detail: { pageId?: string; message?: string; retryInMs?: number }) => void;
-  onConflict: (pageId: string, message: string) => void;
+  onConflict: (pageId: string, message: string, code: string | undefined) => void;
 }
 
 const MAX_RETRY_MS = 30_000;
@@ -33,11 +46,16 @@ function httpStatus(err: unknown): number | undefined {
   return typeof status === "number" ? status : undefined;
 }
 
-// A 409 from a page-mutating endpoint means the page's review lease is
-// held by someone else (backend _assert_lease_free / acquire_lease are
-// the only 409s in the pages router).
+// A 409 from a page lease/text endpoint: this window can't change the
+// page (backend _conflict in routers/pages.py -- the only 409s in the
+// pages router). conflictCode says which kind.
 export function isLeaseConflict(err: unknown): boolean {
   return httpStatus(err) === 409;
+}
+
+export function conflictCode(err: unknown): string | undefined {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : undefined;
 }
 
 function errorMessage(err: unknown): string {
@@ -56,6 +74,8 @@ export class PageTextSaver {
   // Pages whose last save was dropped as a permanent ("failed") error --
   // cleared again by a later successful save of the same page.
   private failed = new Set<string>();
+  // Each page's latest known text version (see the header comment).
+  private versions = new Map<string, string>();
 
   constructor(
     private readonly send: SendFn,
@@ -69,6 +89,16 @@ export class PageTextSaver {
     const markReviewed = payload.markReviewed || !!existing?.payload.markReviewed;
     this.pending.set(pageId, { projectId, payload: { lines: payload.lines, markReviewed } });
     this.pump();
+  }
+
+  /** Records the text version a page was just loaded with. */
+  setVersion(pageId: string, version: string | null | undefined) {
+    if (version) this.versions.set(pageId, version);
+    else this.versions.delete(pageId);
+  }
+
+  versionOf(pageId: string): string | undefined {
+    return this.versions.get(pageId);
   }
 
   /** True if anything (for one page, or any page) hasn't been saved yet. */
@@ -115,8 +145,9 @@ export class PageTextSaver {
     this.inFlight = pageId;
     this.cb.onStatus("saving", { pageId });
 
-    this.send(item.projectId, pageId, item.payload).then(
-      () => {
+    this.send(item.projectId, pageId, item.payload, this.versions.get(pageId)).then(
+      (result) => {
+        if (result && result.text_version) this.versions.set(pageId, result.text_version);
         this.inFlight = null;
         this.attempt = 0;
         this.failed.delete(pageId);
@@ -132,7 +163,7 @@ export class PageTextSaver {
           this.pending.delete(pageId);
           this.attempt = 0;
           this.settleWaiters();
-          this.cb.onConflict(pageId, errorMessage(err));
+          this.cb.onConflict(pageId, errorMessage(err), conflictCode(err));
           if (this.pending.size === 0) this.cb.onStatus("idle", {});
           this.pump();
           return;
