@@ -446,24 +446,32 @@ export default function SplitReview() {
     });
   };
 
+  // Replaced every render, so a key press always acts on the list as it's
+  // drawn right now. The listener itself is attached once: re-attaching
+  // it in an effect keyed on [items, selected] left a gap after every
+  // change -- between the redraw and the effect running -- where a press
+  // reached the previous closure and its stale list (a press right after
+  // the list loaded did nothing; a fast second press after an approve
+  // acted on the old list).
+  const onKeyRef = useRef<(e: KeyboardEvent) => void>(() => undefined);
+  onKeyRef.current = (e: KeyboardEvent) => {
+    // Without this, the browser's own default arrow-key behavior
+    // (scrolling, or moving a text caret if focus/caret-browsing
+    // landed on any text node) fires alongside ours -- visibly a
+    // stray cursor sweeping across the page image, on top of our
+    // own split-line movement.
+    if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(e.key)) e.preventDefault();
+    if (e.key === "a" || e.key === "A") approveSelectedRow();
+    if (e.key === "ArrowDown") setSelected((s) => Math.min(s + 1, items.length - 1));
+    if (e.key === "ArrowUp") setSelected((s) => Math.max(s - 1, 0));
+    if (e.key === "ArrowLeft") nudge(-5);
+    if (e.key === "ArrowRight") nudge(5);
+  };
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      // Without this, the browser's own default arrow-key behavior
-      // (scrolling, or moving a text caret if focus/caret-browsing
-      // landed on any text node) fires alongside ours -- visibly a
-      // stray cursor sweeping across the page image, on top of our
-      // own split-line movement.
-      if (["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(e.key)) e.preventDefault();
-      if (e.key === "a" || e.key === "A") approveSelectedRow();
-      if (e.key === "ArrowDown") setSelected((s) => Math.min(s + 1, items.length - 1));
-      if (e.key === "ArrowUp") setSelected((s) => Math.max(s - 1, 0));
-      if (e.key === "ArrowLeft") nudge(-5);
-      if (e.key === "ArrowRight") nudge(5);
-    };
+    const onKey = (e: KeyboardEvent) => onKeyRef.current(e);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [items, selected]);
+  }, []);
 
   // Warms the browser's own image cache for whatever's coming up next --
   // the full-resolution image the expanded view will actually request

@@ -52,6 +52,35 @@ describe("SplitReview", () => {
     await waitFor(() => expect(api.approveSplit).toHaveBeenCalledWith("p1", "s1", false, false));
   });
 
+  it("doesn't re-attach its key listener when the selection or list changes", async () => {
+    // Re-attaching it in an effect on every change left a gap (redraw
+    // done, effect not yet run) where a key press reached the previous
+    // closure and its stale list -- the "approve on A" test above failed
+    // intermittently under load because of it, and in the app a fast
+    // second press after an approve acted on the old list.
+    const added = vi.spyOn(window, "addEventListener");
+    // Only this screen's own shortcut listener (Mantine's popovers add
+    // and remove Escape handlers of their own as things re-render).
+    const ours = (fn: unknown) => /approveSelectedRow|onKeyRef/.test(String(fn));
+    const keydownAdds = () => added.mock.calls.filter(([type, fn]) => type === "keydown" && ours(fn)).length;
+    vi.mocked(api.splitQueue).mockResolvedValue(ITEMS);
+    vi.mocked(api.approveSplit).mockResolvedValue(undefined);
+
+    renderSplitReview();
+    await waitFor(() => expect(screen.getByText(/page_0001.jpg/)).toBeInTheDocument());
+    const before = keydownAdds();
+    for (let i = 0; i < 3; i++) {
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: i % 2 ? "ArrowUp" : "ArrowDown" }));
+      await new Promise((r) => setTimeout(r, 0));
+    }
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" }));
+    await waitFor(() => expect(api.approveSplit).toHaveBeenCalled());
+
+    expect(before).toBe(1);
+    expect(keydownAdds() - before).toBe(0);
+    added.mockRestore();
+  });
+
   it("removes the approved item from the grid immediately, without waiting for the API call to resolve", async () => {
     // Confirmed real lag otherwise: the human had to sit watching the
     // approve round trip finish before the next page would even show.
