@@ -47,6 +47,13 @@ def reorder_pages(project_id: str, notebook_id: str, page_ids_in_order: list[str
     Negative placeholders first, which can never collide with an existing
     non-negative seq, sidesteps that.
     """
+    # The per-page check below only proves each page is in `notebook_id`
+    # -- not that `notebook_id` is in this route's project, which is all
+    # require_project_role vouched for (audit 2026-12-15 #6).
+    notebook = db.get(Notebook, notebook_id)
+    if notebook is None or notebook.project_id != project_id:
+        raise HTTPException(status_code=404)
+
     pages = []
     for page_id in page_ids_in_order:
         page = db.get(Page, page_id)

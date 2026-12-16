@@ -1,4 +1,9 @@
-from app.models import Notebook, Page, Project, ProjectMember, Scan, User
+import numpy as np
+from PIL import Image
+
+from app.config import Settings
+from app.models import Batch, Notebook, Page, Project, ProjectMember, Scan, User
+from app.routers.scans import score_pending_scans
 from tests.conftest import auth_headers
 
 
@@ -82,3 +87,100 @@ def test_member_cannot_create_a_date_marker_on_another_projects_page(client, db_
         headers=auth_headers("mom"),
     )
     assert resp.status_code == 404
+
+
+# --- Scan/notebook/batch routes that take a second ID (audit 2026-12-15 #6).
+# require_project_role only vouches for membership of the URL's project;
+# each of these used to load the scan/notebook/batch by ID alone, so an
+# editor (or owner) of project B could act on project A's rows by sending
+# their IDs through B's URL.
+
+
+def _spread_jpeg(path):
+    arr = np.full((800, 1200), 230, dtype=np.uint8)
+    arr[:, 590:610] = 30
+    Image.fromarray(arr, mode="L").convert("RGB").save(path, "JPEG")
+
+
+def _two_projects_with_outsider(client, db_session, tmp_path, monkeypatch):
+    """Projects A and B, both created by the admin "root"; "mallory" is
+    owner of B only (owner >= editor, so every role check passes for her
+    in B's URLs). A has one scored, not-yet-approved spread scan."""
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    root = auth_headers("root", "journal-admins")
+    ids = []
+    for name in ("A", "B"):
+        resp = client.post(
+            "/projects",
+            json={"name": name, "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+            headers=root,
+        )
+        ids.append(resp.json()["id"])
+    a, b = ids
+    client.post(f"/admin/projects/{b}/members", json={"auth_subject": "mallory", "role": "owner"}, headers=root)
+    nb = Notebook(project_id=a, label="nbA", sort_key="nbA")
+    db_session.add(nb)
+    db_session.flush()
+    img_path = tmp_path / "spreadA.jpg"
+    _spread_jpeg(img_path)
+    scan = Scan(notebook_id=nb.id, filename="spreadA.jpg", source_ref=str(img_path), file_hash="hA")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, nb.id)
+    db_session.refresh(scan)
+    assert scan.split_x is not None
+    return a, b, nb, scan
+
+
+def test_outsider_cannot_fix_split_in_another_project(client, db_session, tmp_path, monkeypatch):
+    a, b, nb, scan = _two_projects_with_outsider(client, db_session, tmp_path, monkeypatch)
+    original = scan.split_x
+    r = client.post(f"/projects/{b}/scans/fix-split", json={"scan_id": scan.id, "split_x": 5}, headers=auth_headers("mallory"))
+    assert r.status_code == 404
+    db_session.refresh(scan)
+    assert scan.split_x == original
+
+
+def test_outsider_cannot_approve_split_in_another_project(client, db_session, tmp_path, monkeypatch):
+    a, b, nb, scan = _two_projects_with_outsider(client, db_session, tmp_path, monkeypatch)
+    r = client.post(f"/projects/{b}/scans/{scan.id}/approve-split", headers=auth_headers("mallory"))
+    assert r.status_code == 404
+    db_session.refresh(scan)
+    assert not scan.human_reviewed
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 0
+
+
+def test_outsider_cannot_approve_row_in_another_project(client, db_session, tmp_path, monkeypatch):
+    a, b, nb, scan = _two_projects_with_outsider(client, db_session, tmp_path, monkeypatch)
+    r = client.post(f"/projects/{b}/scans/approve-row", json=[scan.id], headers=auth_headers("mallory"))
+    assert r.status_code == 200 and r.json() == {"approved": 0}
+    db_session.refresh(scan)
+    assert not scan.human_reviewed
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 0
+
+
+def test_outsider_cannot_reorder_another_projects_notebook(client, db_session, tmp_path, monkeypatch):
+    a, b, nb, scan = _two_projects_with_outsider(client, db_session, tmp_path, monkeypatch)
+    r = client.post(f"/projects/{a}/scans/{scan.id}/approve-split", headers=auth_headers("root", "journal-admins"))
+    assert r.status_code == 200
+    pages = db_session.query(Page).filter_by(notebook_id=nb.id).order_by(Page.seq).all()
+    before = {p.id: p.seq for p in pages}
+    r = client.post(
+        f"/projects/{b}/notebooks/{nb.id}/reorder", json=[p.id for p in reversed(pages)], headers=auth_headers("mallory")
+    )
+    assert r.status_code == 404
+    for p in pages:
+        db_session.refresh(p)
+    assert {p.id: p.seq for p in pages} == before
+
+
+def test_outsider_cannot_collect_another_projects_batch(client, db_session, tmp_path, monkeypatch):
+    a, b, nb, scan = _two_projects_with_outsider(client, db_session, tmp_path, monkeypatch)
+    batch = Batch(project_id=a, api_batch_id="msgbatch_a", model="claude-test", status="submitted")
+    db_session.add(batch)
+    db_session.commit()
+    calls = []
+    monkeypatch.setattr("app.routers.batches.collect_batch_results", lambda db, batch: calls.append(batch.id))
+    r = client.post(f"/projects/{b}/batches/{batch.id}/collect", headers=auth_headers("mallory"))
+    assert r.status_code == 404
+    assert calls == []

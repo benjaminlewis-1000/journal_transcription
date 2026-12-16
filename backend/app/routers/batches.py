@@ -97,6 +97,10 @@ def collect_batch(project_id: str, batch_id: str, current: CurrentUser = Depends
     than waiting for the next tick. Safe to repeat.
     """
     batch = db.get(Batch, batch_id)
-    if batch is None:
+    # Owner of *this* project isn't owner of the batch's project --
+    # without the project check, any project owner could re-collect
+    # (and, per audit #1, clobber review edits in) another project's
+    # batch by ID (audit 2026-12-15 #6).
+    if batch is None or batch.project_id != project_id:
         raise HTTPException(status_code=404)
     return collect_batch_results(db, batch)

@@ -221,8 +221,8 @@ other project-owned row must check `.notebook.project_id == project_id`
 against the route's own path parameter**, not just require *some*
 membership — otherwise a guessed ID can leak across projects even though
 the user is a legitimate member of a different one. See
-`_get_page_in_project` in `app/routers/pages.py` and the equivalent check in
-`app/routers/scans.py`'s image-serving route for the pattern to follow when
+`_get_page_in_project` in `app/routers/pages.py` and `_get_scan_in_project`
+in `app/routers/scans.py` for the pattern to follow when
 adding new project-scoped routes.
 
 **Multi-admin, separate credentials per admin**: each admin is its own

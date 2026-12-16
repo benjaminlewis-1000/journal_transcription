@@ -18,6 +18,23 @@ from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_sp
 router = APIRouter(prefix="/projects/{project_id}/scans", tags=["scans"])
 
 
+def _get_scan_in_project(db: Session, project_id: str, scan_id: str) -> Scan:
+    """The scan, or 404 if it doesn't exist *or* belongs to a different
+    project than the route's own `project_id`. require_project_role only
+    checks membership of the path's project; without this, an editor of
+    one project could act on another project's scan by sending its ID
+    (audit 2026-12-15 #6 -- approve-split and fix-split had no check at
+    all). A foreign scan gets the same 404 as a missing one, so the
+    response doesn't confirm the ID exists. Same pattern as pages.py's
+    _get_page_in_project; every scan lookup in this router goes through
+    here rather than repeating the check inline.
+    """
+    scan = db.get(Scan, scan_id)
+    if scan is None or scan.notebook.project_id != project_id:
+        raise HTTPException(status_code=404)
+    return scan
+
+
 @router.get("/split-queue")
 def split_queue(
     project_id: str,
@@ -177,9 +194,7 @@ def get_scan_image(
     one's own request is). Omitted for the expanded/spine-editing view,
     which wants full resolution for precise placement.
     """
-    scan = db.get(Scan, scan_id)
-    if scan is None or scan.notebook.project_id != project_id:
-        raise HTTPException(status_code=404)
+    scan = _get_scan_in_project(db, project_id, scan_id)
     if scan.rotation == 0 and max_height is None:
         return FileResponse(scan.source_ref)
 
@@ -201,9 +216,7 @@ def approve_split(
     current: CurrentUser = Depends(require_project_role("editor")),
     db: Session = Depends(get_db),
 ):
-    scan = db.get(Scan, scan_id)
-    if scan is None:
-        raise HTTPException(status_code=404)
+    scan = _get_scan_in_project(db, project_id, scan_id)
     if scan.split_x is None:
         raise HTTPException(status_code=400, detail="scan has no proposed split yet")
     # Confirmed live (2026-12-15): with no guard here, a double-submit
@@ -240,9 +253,7 @@ def approve_single(project_id: str, scan_id: str, current: CurrentUser = Depends
     rotation/orientation and that it really is a single page, so there's
     nothing to (re)create here, just the human_reviewed flag itself.
     """
-    scan = db.get(Scan, scan_id)
-    if scan is None or scan.notebook.project_id != project_id:
-        raise HTTPException(status_code=404)
+    scan = _get_scan_in_project(db, project_id, scan_id)
     if scan.is_spread:
         raise HTTPException(status_code=400, detail="scan is a spread -- use approve-split instead")
     scan.human_reviewed = True
@@ -256,7 +267,12 @@ def approve_row(project_id: str, scan_ids: list[str], current: CurrentUser = Dep
     created = 0
     for scan_id in scan_ids:
         scan = db.get(Scan, scan_id)
-        if scan is None or scan.split_x is None or scan.human_reviewed:
+        # A scan from another project is skipped exactly like a missing
+        # one (see _get_scan_in_project) -- the review screen never sends
+        # one, so there's no legitimate request to fail loudly for.
+        if scan is None or scan.notebook.project_id != project_id:
+            continue
+        if scan.split_x is None or scan.human_reviewed:
             continue
         _split_and_create_pages(db, scan, scan.split_x)
         scan.split_status = "reviewed"
@@ -282,9 +298,7 @@ def unapprove_split(project_id: str, scan_id: str, current: CurrentUser = Depend
     was, since undoing the *approval* isn't the same as discarding a
     deliberate correction a human already made to the line.
     """
-    scan = db.get(Scan, scan_id)
-    if scan is None or scan.notebook.project_id != project_id:
-        raise HTTPException(status_code=404)
+    scan = _get_scan_in_project(db, project_id, scan_id)
     if not scan.human_reviewed:
         raise HTTPException(status_code=400, detail="This scan hasn't been approved yet")
 
@@ -301,9 +315,7 @@ def unapprove_split(project_id: str, scan_id: str, current: CurrentUser = Depend
 
 @router.post("/fix-split")
 def fix_split(project_id: str, body: SplitFix, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
-    scan = db.get(Scan, body.scan_id)
-    if scan is None:
-        raise HTTPException(status_code=404)
+    scan = _get_scan_in_project(db, project_id, body.scan_id)
     scan.split_x = body.split_x
     scan.split_x_bottom = body.split_x_bottom
     scan.notebook.project.last_split_activity_at = datetime.utcnow()
@@ -320,9 +332,7 @@ def fix_rotation(project_id: str, body: RotationFix, current: CurrentUser = Depe
     approved: the old split coordinates no longer apply to the rotated
     image, so it has to go through review again regardless.
     """
-    scan = db.get(Scan, body.scan_id)
-    if scan is None or scan.notebook.project_id != project_id:
-        raise HTTPException(status_code=404)
+    scan = _get_scan_in_project(db, project_id, body.scan_id)
     scan.rotation = body.rotation % 360
 
     result = score_split(Image.open(scan.source_ref), rotation=scan.rotation)
@@ -385,9 +395,7 @@ def fix_layout(project_id: str, body: LayoutFix, current: CurrentUser = Depends(
     re-score (score_pending_scans, fix_rotation) respects the override
     instead of silently reverting it back to the auto-guess.
     """
-    scan = db.get(Scan, body.scan_id)
-    if scan is None or scan.notebook.project_id != project_id:
-        raise HTTPException(status_code=404)
+    scan = _get_scan_in_project(db, project_id, body.scan_id)
 
     scan.is_spread_override = body.is_spread
     _delete_pages_if_untouched(db, scan)
