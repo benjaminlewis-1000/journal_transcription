@@ -1067,7 +1067,7 @@ describe("TranscriptionReview", () => {
     // Their unsaved edit stays visible (for "Copy my version"), but the
     // page is no longer clickable and can't be marked reviewed.
     expect(screen.getByText("edited second line")).toBeInTheDocument();
-    expect(screen.getByTestId("review-lines")).toHaveStyle({ pointerEvents: "none" });
+    expect(screen.getByTestId("page-content")).toHaveStyle({ pointerEvents: "none", opacity: "0.35", filter: "grayscale(1)" });
     expect(screen.getByRole("button", { name: /save & mark reviewed/i })).toBeDisabled();
 
     await new Promise((r) => setTimeout(r, 50));
@@ -1207,13 +1207,14 @@ describe("TranscriptionReview", () => {
       vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
       renderReview();
       await screen.findByText("second line");
+      expect(screen.getByTestId("page-content")).not.toHaveStyle({ opacity: "0.35" });
 
       other.post({ type: "taken", pageId: "pg1" });
 
       const banner = await screen.findByTestId("lost-page-banner");
       expect(banner).toHaveTextContent("This page is open in another window now");
       expect(screen.getByRole("button", { name: /copy my version/i })).toBeInTheDocument();
-      expect(screen.getByTestId("review-lines")).toHaveStyle({ pointerEvents: "none" });
+      expect(screen.getByTestId("page-content")).toHaveStyle({ pointerEvents: "none", opacity: "0.35", filter: "grayscale(1)" });
     } finally {
       other.channel.close();
     }

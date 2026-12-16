@@ -1003,9 +1003,11 @@ function DateChip({
   );
 }
 
-// A page lost to another reviewer: still visible (and its text
-// selectable through "Copy my version"), but nothing on it is clickable.
-const LOCKED_STYLE: React.CSSProperties = { pointerEvents: "none", opacity: 0.55 };
+// A page this window can't change any more (see LostPage): the whole
+// page area -- scan, text, flags -- goes grey and faint, so an inactive
+// window is obvious at a glance, not just from the banner. Still there to
+// read (and copy, via "Copy my version"), but nothing on it is clickable.
+const LOCKED_STYLE: React.CSSProperties = { pointerEvents: "none", opacity: 0.35, filter: "grayscale(1)" };
 
 function SaveStatusIndicator({
   state,
@@ -2196,7 +2198,14 @@ export default function TranscriptionReview() {
       {current && (
         <Stack flex={1} gap="xs">
           {pageLost && lostPage && (
-            <Alert color={lostPage.saved ? "blue" : "red"} title={LOST_TITLES[lostPage.kind]} data-testid="lost-page-banner">
+            // Sticks below the app header while scrolling a long page, so
+            // the reason (and its buttons) never scroll out of view.
+            <Alert
+              color={lostPage.saved ? "blue" : "red"}
+              title={LOST_TITLES[lostPage.kind]}
+              data-testid="lost-page-banner"
+              style={{ position: "sticky", top: 70, zIndex: 5, boxShadow: "var(--mantine-shadow-md)" }}
+            >
               <Text size="sm">
                 {lostPage.saved
                   ? `${lostPage.message} Everything you changed here was saved first.`
@@ -2222,6 +2231,11 @@ export default function TranscriptionReview() {
               </Group>
             </Alert>
           )}
+          <Stack
+            gap="xs"
+            data-testid="page-content"
+            style={{ transition: "opacity 200ms, filter 200ms", ...(pageLost ? LOCKED_STYLE : {}) }}
+          >
           {current.model && (
             <Badge size="sm" variant="light" color={modelColor(current.model)} style={{ alignSelf: "flex-start" }}>
               Transcribed with {current.model}
@@ -2237,7 +2251,7 @@ export default function TranscriptionReview() {
               own transcription at all). Surfaced here instead so it's
               always resolvable. */}
           {orphanFlags.length > 0 && (
-            <Group gap="xs" wrap="wrap" style={pageLost ? LOCKED_STYLE : undefined}>
+            <Group gap="xs" wrap="wrap">
               {orphanFlags.map((group) => (
                 <FlagPopover
                   key={groupKey(group)}
@@ -2340,7 +2354,7 @@ export default function TranscriptionReview() {
           <ScrollArea type="always" scrollbars="x" style={{ flex: 1 }}>
           <Box
             pos="relative"
-            style={{ minHeight: imgRenderedSize?.h ?? undefined, ...(pageLost ? LOCKED_STYLE : {}) }}
+            style={{ minHeight: imgRenderedSize?.h ?? undefined }}
             data-testid="review-lines"
           >
             {lines.map((line) => {
@@ -2403,6 +2417,7 @@ export default function TranscriptionReview() {
           </Box>
           </ScrollArea>
           </Group>
+          </Stack>
         </Stack>
       )}
 
@@ -2413,7 +2428,7 @@ export default function TranscriptionReview() {
             <Tooltip
               label={
                 pageLost
-                  ? "This page is someone else's now"
+                  ? "This page is read-only in this window"
                   : !canMarkReviewed
                     ? `Still open: ${openFlags.length} flagged word${openFlags.length === 1 ? "" : "s"}, ${unaddressedDateCandidates.length} date${unaddressedDateCandidates.length === 1 ? "" : "s"}`
                     : "Save & mark reviewed"
