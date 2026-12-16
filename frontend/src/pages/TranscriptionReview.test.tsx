@@ -1733,4 +1733,24 @@ describe("TranscriptionReview", () => {
     // shows as already resolved.
     await waitFor(() => expect(vi.mocked(api.getPage).mock.calls.filter(([, i]) => i === "pg2")).toHaveLength(2));
   });
+
+  it("grays out by itself within seconds when its page is taken elsewhere, even with nobody touching it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+      renderReview();
+      await screen.findByText("second line");
+      // Taken on another device: no message reaches this window.
+      vi.mocked(api.acquirePageLease).mockRejectedValue(
+        conflictWithCode("You have this page open in another window.", "lease_held_by_you")
+      );
+
+      await vi.advanceTimersByTimeAsync(15_000); // no mouse/keyboard activity at all
+
+      expect(await screen.findByTestId("lost-page-banner")).toHaveTextContent("This page is open in another window now");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

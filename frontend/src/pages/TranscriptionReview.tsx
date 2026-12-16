@@ -23,6 +23,8 @@ const RESUME_DELAY_MS = 300;
 // short timer so a background tab (timers throttled) still gets there.
 export const IDLE_RELEASE_MS = 4 * 60_000;
 const IDLE_MINUTES = IDLE_RELEASE_MS / 60_000;
+// How often a visible window re-checks (and refreshes) its page's lease.
+const LEASE_CHECK_MS = 15_000;
 const IDLE_CHECK_MS = 15_000;
 // How long the idle exit waits for pending saves before giving up and
 // leaving the reviewer on the page with the "not saved" warning instead
@@ -1329,17 +1331,10 @@ export default function TranscriptionReview() {
   flagsRef.current = flags;
   queueRef.current = queue;
 
-  // Keeps the review-screen lease (see openPage below for acquiring it)
-  // alive only as long as there's genuinely been mouse/key/scroll
-  // activity, same signal useActivityHeartbeat uses for the usage
-  // report -- a tab left open but untouched simply stops refreshing and
-  // lets the backend's own LEASE_TTL expire it, rather than this timer
-  // explicitly releasing it. That's the "truly no action for five
-  // minutes" the feature request asked for: nothing here measures five
-  // minutes directly, the backend's expiry check does, from the same
-  // leased_at this refresh bumps.
-  const leaseHasActivityRef = useRef(false);
-  // Same activity signal, as a timestamp -- the idle exit below reads it.
+  // Mouse/key/scroll/touch activity, as a timestamp -- the idle exit
+  // below reads it (that's what lets go of a page nobody's working on;
+  // the backend's LEASE_TTL is only the backstop for a window that
+  // vanished without letting go).
   const lastActivityAtRef = useRef(Date.now());
 
   // Refreshes this window's lease on the page on screen and checks that
@@ -1380,18 +1375,23 @@ export default function TranscriptionReview() {
       });
   };
 
+  // While this window is visible, check the page every LEASE_CHECK_MS
+  // whether or not it's being touched -- so a window left open beside
+  // another (or on another device) grays out by itself within seconds of
+  // its page being taken elsewhere, not only once it's used again. It
+  // refreshes the lease too; a visible window nobody touches still lets
+  // go after IDLE_RELEASE_MS (the idle exit), and a hidden one isn't
+  // checked at all (it re-checks the moment it's back, see below).
   useEffect(() => {
     const mark = () => {
-      leaseHasActivityRef.current = true;
       lastActivityAtRef.current = Date.now();
     };
     const events = ["mousemove", "mousedown", "keydown", "scroll", "touchstart"];
     events.forEach((e) => window.addEventListener(e, mark, { passive: true }));
     const interval = setInterval(() => {
-      if (!leaseHasActivityRef.current || document.visibilityState !== "visible") return;
-      leaseHasActivityRef.current = false;
+      if (document.visibilityState !== "visible") return;
       checkHoldRef.current();
-    }, 60_000);
+    }, LEASE_CHECK_MS);
     return () => {
       events.forEach((e) => window.removeEventListener(e, mark));
       clearInterval(interval);
