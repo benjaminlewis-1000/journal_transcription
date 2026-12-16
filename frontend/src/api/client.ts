@@ -231,6 +231,9 @@ export interface ReviewPage {
   // version it was based on and is refused (409 "stale") if the text has
   // changed since -- see utils/pageTextSaver.ts.
   text_version?: string | null;
+  // A fingerprint of everything shown for the page (text, flags, date
+  // markers) -- tells whether a prefetched copy is still current.
+  review_version?: string | null;
   lines: ReviewLine[];
   flags: ReviewFlag[];
   model: string | null;
@@ -355,7 +358,7 @@ export const api = {
   // actually race: the DB update itself is the lock. Returns the page's
   // current text version.
   acquirePageLease: (projectId: string, pageId: string, takeOver = false) =>
-    request<{ ok: true; text_version?: string | null }>(
+    request<{ ok: true; text_version?: string | null; review_version?: string | null }>(
       `/projects/${projectId}/pages/${pageId}/lease${takeOver ? "?take_over=true" : ""}`,
       { method: "POST" }
     ),

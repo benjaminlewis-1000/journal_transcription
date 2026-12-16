@@ -1707,4 +1707,30 @@ describe("TranscriptionReview", () => {
       expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [{ n: 1, text: "Hello world", new_paragraph: true }], false, "v1")
     );
   });
+
+  it("doesn't open a prefetched copy whose flags were resolved elsewhere since, even with the same text", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_TWO);
+    const prefetchedPg2 = { ...PAGE, page_id: "pg2", text_version: "same", review_version: "before" };
+    const currentPg2 = {
+      ...prefetchedPg2,
+      review_version: "after",
+      flags: [{ ...PAGE.flags[0], status: "edited" as const }],
+    };
+    vi.mocked(api.getPage).mockImplementation(async (_p, id) => {
+      if (id === "pg1") return { ...PAGE, flags: [] };
+      return vi.mocked(api.getPage).mock.calls.filter(([, i]) => i === "pg2").length === 1 ? prefetchedPg2 : currentPg2;
+    });
+    vi.mocked(api.acquirePageLease).mockImplementation(async (_p, id) =>
+      id === "pg2" ? { ok: true, text_version: "same", review_version: "after" } : { ok: true }
+    );
+    renderReview();
+    await screen.findByText("second line");
+    await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg2")); // the prefetch
+
+    fireEvent.click(screen.getByRole("button", { name: /save & mark reviewed/i }));
+
+    // Fetched again rather than shown from the prefetch, so the flag
+    // shows as already resolved.
+    await waitFor(() => expect(vi.mocked(api.getPage).mock.calls.filter(([, i]) => i === "pg2")).toHaveLength(2));
+  });
 });

@@ -32,5 +32,7 @@ describe("app entry point (main.tsx)", () => {
     await waitFor(() => {
       expect(root.textContent).toContain("Journal Transcription");
     });
-  });
+    // Importing the whole real app is slow (~2s alone); under the full
+    // suite's parallel load it crossed the 5s default and failed spuriously.
+  }, 20_000);
 });

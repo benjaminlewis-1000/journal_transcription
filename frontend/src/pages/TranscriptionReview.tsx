@@ -1701,24 +1701,31 @@ export default function TranscriptionReview() {
       autosaveLines(projectId, current.page_id, linesWithLiveEdit(lines, editingLineN));
     }
     const apply = applyPage;
-    const loadPage = (currentVersion: string | null | undefined) => {
+    const loadPage = (latest: { text_version?: string | null; review_version?: string | null } | undefined) => {
       // Coming back to a page whose last saves are still going: wait for
       // them, or the copy loaded below would predate them.
       const s = saverRef.current!;
       const hadUnsaved = s.hasUnsaved(pageId);
       (hadUnsaved ? waitForSaves(s, pageId) : Promise.resolve()).then(() => {
         // Already prefetched (see pageCacheRef above) -- apply it straight
-        // from memory, no network wait at all, as long as it's still the
-        // page's current text (the version acquire just returned): a copy
-        // prefetched before someone else edited the page would otherwise
-        // be shown, and the first save from it refused as stale. Dropped
+        // from memory, no network wait at all, as long as it's still what
+        // the page looks like now (the review_version acquire just
+        // returned covers its text, flags and dates): a copy prefetched
+        // before someone else edited the text, resolved a flag or
+        // confirmed a date would otherwise be shown -- and the first save
+        // from stale text refused. Dropped
         // from the cache the instant it's looked at: this page's own data
         // can change (a flag gets resolved, text gets edited) after
         // landing on it, so a *second* visit later must never silently
         // serve this now-stale snapshot.
         const cached = pageCacheRef.current.get(pageId);
         pageCacheRef.current.delete(pageId);
-        if (cached && !hadUnsaved && (cached.text_version ?? null) === (currentVersion ?? null)) {
+        const stillCurrent =
+          cached &&
+          (cached.review_version && latest?.review_version
+            ? cached.review_version === latest.review_version
+            : (cached.text_version ?? null) === (latest?.text_version ?? null));
+        if (cached && stillCurrent && !hadUnsaved) {
           apply(cached);
           return;
         }
@@ -1739,7 +1746,7 @@ export default function TranscriptionReview() {
         if (previous && previous.page_id !== pageId) {
           releaseAfterSaves(projectId, previous.page_id);
         }
-        loadPage(res?.text_version);
+        loadPage(res ?? undefined);
       })
       .catch((err: Error) => {
         const code = conflictCode(err);
