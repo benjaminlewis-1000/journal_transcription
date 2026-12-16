@@ -163,6 +163,11 @@ class FlagResolve(BaseModel):
     # can be set alongside either, or completely on its own ("accept as-is,
     # also it's Portuguese").
     lang: str | None = None
+    # Removes the span's language tag -- a model-detected one that's wrong
+    # (confirmed live: the English word "Portuguese" detected as
+    # Portuguese) or a human's mistaken one. A separate flag rather than
+    # `lang: null`, which clients already send to mean "leave it as is".
+    clear_lang: bool = False
 
 
 class EntrySegmentOut(BaseModel):

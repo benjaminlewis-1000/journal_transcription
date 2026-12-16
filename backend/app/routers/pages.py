@@ -589,7 +589,9 @@ def resolve_flag(project_id: str, page_id: str, span_id: str, body: FlagResolve,
         span.review_status = "edited"
     else:
         span.review_status = "accepted"
-    if body.lang is not None:
+    if body.clear_lang:
+        span.lang = None
+    elif body.lang is not None:
         span.lang = body.lang
     db.commit()
     return {"ok": True}

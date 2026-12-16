@@ -323,6 +323,30 @@ def test_resolve_flag_can_tag_a_language_alongside_accepting_as_is(client, db_se
     assert span.lang == "pt"
 
 
+
+def test_resolve_flag_can_remove_a_wrong_language_tag(client, db_session, tmp_path):
+    # Confirmed live (page f2181979): the English word "Portuguese" was
+    # detected as Portuguese, and nothing could take the tag off again --
+    # `lang: null` means "leave it", which is what every resolve sends.
+    raw_json = {"lines": [{"n": 1, "text": "we spoke Portuguese all day", "new_paragraph": True}]}
+    span = Span(line=1, text="Portuguese", alts=[], reason="detected as non-English (pt)", kind="non_english", lang="pt")
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    url = f"/projects/{project.id}/pages/{page.id}/flags/{span.id}/resolve"
+
+    # An ordinary resolve leaves the tag alone...
+    assert client.post(url, json={"lang": None}, headers=auth_headers(AUTH_SUBJECT)).status_code == 200
+    db_session.refresh(span)
+    assert span.lang == "pt"
+
+    # ...clear_lang removes it.
+    resp = client.post(url, json={"clear_lang": True}, headers=auth_headers(AUTH_SUBJECT))
+    assert resp.status_code == 200
+    db_session.refresh(span)
+    assert span.lang is None
+    assert span.text == "Portuguese"
+    assert span.review_status == "accepted"
+
 def test_create_non_english_flag_tags_a_word_the_model_never_flagged_at_all(client, db_session, tmp_path):
     raw_json = {"lines": [{"n": 1, "text": "he's kind of mole, but", "new_paragraph": True}]}
     project, page = _make_page_with_run(db_session, tmp_path, raw_json)
