@@ -28,3 +28,9 @@ data/
 # Ad-hoc local scratch dirs (real page images/transcriptions pulled out
 # for manual testing) -- never meant to be committed.
 .scratch*/
+
+# Local-only notes: session handoffs can quote real journal text, and
+# *_private.md holds host/infrastructure details (backup setup, which keys
+# live where) that shouldn't be in a public repo.
+SESSION_HANDOFF_*.md
+docs/*_private.md
