@@ -48,7 +48,8 @@ function ProjectCard({ project, notebooks }: { project: Project; notebooks: Note
               <Group justify="space-between">
                 <Text size="sm">Reviewed</Text>
                 <Text size="sm" fw={600}>
-                  {(project.pages_done ?? 0).toLocaleString()} / {project.pages_total.toLocaleString()}
+                  {(project.pages_done ?? 0).toLocaleString()} / {project.pages_total.toLocaleString()} (
+                  {(((project.pages_done ?? 0) / project.pages_total) * 100).toFixed(1)}%)
                 </Text>
               </Group>
               <Progress value={((project.pages_done ?? 0) / project.pages_total) * 100} size="sm" />

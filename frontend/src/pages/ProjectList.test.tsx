@@ -165,7 +165,7 @@ describe("ProjectList", () => {
 
     const progress = await screen.findByTestId("review-progress");
     expect(progress).toHaveTextContent("Reviewed");
-    expect(progress).toHaveTextContent("119 / 1,635");
+    expect(progress).toHaveTextContent("119 / 1,635 (7.3%)");
   });
 
   it("leaves the progress line out for a project with no pages yet", async () => {
