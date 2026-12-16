@@ -136,10 +136,22 @@ never a bare `api.updatePageText` call. Each save sends the page's whole
 line array, and the api runs several worker processes, so unordered saves
 can land out of order and an older array can overwrite a newer one
 (audit 2026-12-15 #17). The saver sends one at a time, newest version
-wins, and it reports a 409 (another reviewer holds the page's lease)
-instead of retrying it. Any other review-screen mutation's error path
+wins, sends the page text version each save is based on, and reports a
+409 instead of retrying it. Any other review-screen mutation's error path
 should go through `reportMutationError` so a 409 locks the page the same
 way. Release a page's lease with `releaseAfterSaves`, not directly.
+
+**A review lease belongs to one browser window, not one person** (audit
+#21). Every request carries `X-Review-Window` (`REVIEW_WINDOW_ID` in
+`api/client.ts`); `routers/pages.py` refuses any review-screen change from
+a window that doesn't hold the page, and every such 409 carries an
+`X-Conflict` code (`lease_held`, `lease_held_by_you`,
+`not_awaiting_review`, `stale`) that the screen maps to its lock banner.
+Windows in the same browser coordinate over `utils/reviewChannel.ts`
+(lock on "taken", hand a page over on request, drop reviewed pages). A new
+page-mutating endpoint on the review screen needs `_assert_lease_free(...,
+window)`; a new writer of page text needs nothing extra (the version bump
+is automatic), but a new *editor* of page text should send `base_version`.
 
 Whenever a field has a sensible way to enumerate its valid options (a
 fixed list, or one derivable at runtime like the IANA timezone database
@@ -203,6 +215,18 @@ npx tsc --noEmit # type-check only
 docker compose up -d --build
 docker compose exec api alembic upgrade head
 ```
+
+**A model change that adds a column breaks the live worker the moment
+the file is saved.** The worker runs under `watchfiles` with `app/`
+bind-mounted, so it reloads onto the new model at once and every query on
+that table fails until the migration runs (confirmed 2026-12-16: ~17
+minutes of failed worker ticks while the frontend was still being
+written). The migration itself isn't mounted (`alembic/` is baked into
+the image). So for a schema change: write the model and migration
+together, test the migration on a copy of the live DB, then migrate the
+live DB (back it up first; `docker cp` the new migration file into
+`journal_api` if the image hasn't been rebuilt yet) *before* the work
+moves on to anything else.
 
 ## Architecture
 
@@ -280,6 +304,10 @@ table list itself:
   (`notebooks.py`'s `reorder_pages`). Never derive page order from
   processing/batch-completion order — batches return in any order, and
   every result attaches back to its page by ID (`custom_id` = page ID).
+- `page_text.version` changes on every ORM write to the row (the
+  `before_update` hook in `models.py` -- raw SQL `UPDATE`s would bypass
+  it, so don't write page text that way). Editors send the version they
+  loaded as `base_version` and get a 409 `stale` if it moved.
 - A human edit to `page_text` (`edited_by_human=True`) is never overwritten
   by a later transcription re-run. Re-running creates a new `runs` row; the
   accepted run is whichever `page_text.run_id` points at, and that only
