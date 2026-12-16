@@ -817,3 +817,70 @@ def test_review_queue_says_which_pages_this_window_holds(client, db_session, tmp
     assert other["leased_here"] is False
     assert other["leased_by_name"] == AUTH_SUBJECT
 
+
+
+def test_review_version_changes_with_flags_and_dates_not_just_text(client, db_session, tmp_path):
+    # The review screen uses it to tell whether a prefetched copy of the
+    # next page is still current -- text_version alone missed a flag
+    # resolved or a date confirmed elsewhere in the meantime.
+    raw_json = {"lines": [{"n": 1, "text": "October 27, 2008"}, {"n": 2, "text": "Hello wrld"}]}
+    span = Span(line=2, text="wrld", alts=["world"], reason="unclear", kind="uncertain")
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    headers = _window(AUTH_SUBJECT, "win-a")
+    base = f"/projects/{project.id}/pages/{page.id}"
+
+    v0 = client.get(base, headers=headers).json()["review_version"]
+    assert client.post(f"{base}/lease", headers=headers).json()["review_version"] == v0  # same value both ways
+    assert client.get(base, headers=headers).json()["review_version"] == v0  # stable when nothing changed
+
+    client.post(f"{base}/flags/{span.id}/resolve", json={"accept_alt": 0}, headers=headers)
+    v1 = client.get(base, headers=headers).json()["review_version"]
+    assert v1 != v0
+
+    client.post(f"{base}/date-markers", json={"line_n": 1, "date": "2008-10-27", "raw_text": "October 27, 2008"}, headers=headers)
+    v2 = client.post(f"{base}/lease", headers=headers).json()["review_version"]
+    assert v2 not in (v0, v1)
+
+
+def test_a_request_without_a_window_id_is_not_a_wildcard(client, db_session, tmp_path):
+    project, page = _make_page_with_run(db_session, tmp_path, {"lines": [{"n": 1, "text": "Hello"}]})
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    windowless = auth_headers(AUTH_SUBJECT)
+    _lease(client, project, page, _window(AUTH_SUBJECT, "win-a"))
+
+    # Used to match any window of the same person, so an old tab could
+    # edit a page another of their windows held.
+    resp = _save(client, project, page, windowless, "from an old tab")
+    assert resp.status_code == 409
+    assert resp.headers["X-Conflict"] == "lease_held_by_you"
+    assert _lease(client, project, page, windowless).status_code == 409
+
+
+def test_the_reading_screen_cannot_edit_a_page_open_on_the_review_screen(client, db_session, tmp_path):
+    project, page = _make_page_with_run(db_session, tmp_path, {"lines": [{"n": 1, "text": "Hello"}]})
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    _add_member(db_session, "editor-b", project.id, "editor")
+    url = f"/projects/{project.id}/pages/{page.id}/line-range"
+    body = {"start_line": None, "end_line": None, "text": "Edited from the reading screen", "mark_reviewed": False}
+
+    # Someone else is reviewing it.
+    _lease(client, project, page, _window("editor-b", "win-x"))
+    resp = client.put(url, json=body, headers=_window(AUTH_SUBJECT, "reader"))
+    assert resp.status_code == 409
+    assert resp.headers["X-Conflict"] == "lease_held"
+    assert "editor-b is reviewing this page" in resp.json()["detail"]
+
+    # The same person has it open on the review screen in another window.
+    client.post(f"/projects/{project.id}/pages/{page.id}/lease/release", headers=_window("editor-b", "win-x"))
+    _lease(client, project, page, _window(AUTH_SUBJECT, "review-win"))
+    resp = client.put(url, json=body, headers=_window(AUTH_SUBJECT, "reader"))
+    assert resp.status_code == 409
+    assert resp.headers["X-Conflict"] == "lease_held_by_you"
+    assert "open on the review screen" in resp.json()["detail"]
+    db_session.refresh(page)
+    assert page.text.text == "whatever"
+
+    # Free again: the edit goes through.
+    client.post(f"/projects/{project.id}/pages/{page.id}/lease/release", headers=_window(AUTH_SUBJECT, "review-win"))
+    assert client.put(url, json=body, headers=_window(AUTH_SUBJECT, "reader")).status_code == 200

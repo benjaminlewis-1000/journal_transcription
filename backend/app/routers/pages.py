@@ -24,7 +24,7 @@ from app.services.notebook_pages import (
     project_membership_clause,
     resolve_display_notebook,
 )
-from app.services.pages_review import assemble_paragraph_text, build_review_detail, effective_lines, ensure_review_cache
+from app.services.pages_review import assemble_paragraph_text, build_review_detail, effective_lines, ensure_review_cache, review_version
 from app.services.stitch import stitch_notebook
 
 router = APIRouter(prefix="/projects/{project_id}/pages", tags=["pages"])
@@ -61,9 +61,9 @@ def review_window(
     """The review-screen window a request comes from: every request from
     the frontend carries a per-window random id in X-Review-Window. The
     `window` query parameter is for the tab-close release, which goes
-    through sendBeacon and can't set headers. None = a client predating
-    per-window leases (or the CLI/tests), which keeps the old per-person
-    behavior.
+    through sendBeacon and can't set headers. None (a client that sends
+    none -- tests, scripts) is treated as one more window of its own: it
+    matches only a lease taken without a window, never a real window's.
     """
     return x_review_window or window
 
@@ -81,12 +81,14 @@ def _conflict(code: str, message: str) -> HTTPException:
 
 
 def _same_window(page: Page, window: str | None) -> bool:
-    # Either side unknown (an older client, or a lease taken by one)
-    # falls back to the old per-person rule.
-    return window is None or page.lease_window is None or page.lease_window == window
+    # A missing window id is an identity of its own (see review_window),
+    # not a wildcard: before every open tab had reloaded onto per-window
+    # leases, it matched anything, which let an old tab edit a page held
+    # by a real window.
+    return page.lease_window == window
 
 
-def _assert_lease_free(db: Session, page: Page, current: CurrentUser, window: str | None) -> None:
+def _assert_lease_free(db: Session, page: Page, current: CurrentUser, window: str | None, reading_screen: bool = False) -> None:
     """Guards every edit the review screen can make (line text, flag
     resolution, date markers) against two reviewers -- or two windows of
     the same reviewer -- working the same page at once. The mutation
@@ -104,12 +106,17 @@ def _assert_lease_free(db: Session, page: Page, current: CurrentUser, window: st
     if page.leased_by == current.user.id:
         if _same_window(page, window):
             return
+        if reading_screen:
+            raise _conflict(
+                "lease_held_by_you",
+                "This page is open on the review screen in another of your windows -- finish or leave it there first. Your edit wasn't saved.",
+            )
         raise _conflict("lease_held_by_you", "You've opened this page in another window -- your change wasn't saved here.")
     holder = db.get(User, page.leased_by)
-    raise _conflict(
-        "lease_held",
-        f"This page is currently being reviewed by {holder.display_name if holder else 'another user'} -- your change wasn't saved.",
-    )
+    name = holder.display_name if holder else "another user"
+    if reading_screen:
+        raise _conflict("lease_held", f"{name} is reviewing this page right now -- your edit wasn't saved. Try again once they've moved on.")
+    raise _conflict("lease_held", f"This page is currently being reviewed by {name} -- your change wasn't saved.")
 
 
 def _assert_text_version(page: Page, base_version: str | None) -> None:
@@ -159,10 +166,12 @@ def acquire_lease(
     now = datetime.utcnow()
     stale_cutoff = now - LEASE_TTL
     mine = Page.leased_by == current.user.id
-    if window is None or take_over:
+    if take_over:
         mine_here = mine
+    elif window is None:
+        mine_here = mine & Page.lease_window.is_(None)
     else:
-        mine_here = mine & or_(Page.lease_window.is_(None), Page.lease_window == window)
+        mine_here = mine & (Page.lease_window == window)
     result = db.execute(
         update(Page)
         .where(Page.id == page_id)
@@ -179,7 +188,11 @@ def acquire_lease(
             "lease_held",
             f"This page is already being reviewed by {holder_user.display_name if holder_user else 'another user'}.",
         )
-    return {"ok": True, "text_version": page.text.version if page.text else None}
+    return {
+        "ok": True,
+        "text_version": page.text.version if page.text else None,
+        "review_version": review_version(page),
+    }
 
 
 @router.post("/{page_id}/lease/release")
@@ -506,6 +519,7 @@ def update_line_range(
     page_id: str,
     body: PageLineRangeUpdate,
     current: CurrentUser = Depends(require_project_role("editor")),
+    window: str | None = Depends(review_window),
     db: Session = Depends(get_db),
 ):
     """Replaces just one entry-segment's worth of a page's lines (see
@@ -528,12 +542,14 @@ def update_line_range(
     page_text.text itself depended on it beyond what's already
     reconstructed by paragraph breaks.
     """
-    # No lease check here, unlike the review-screen mutations below --
-    # this is the reading screen's own edit-in-place path (EntryReader.tsx),
-    # a different editor entirely with no lease UI. The text version check
-    # still applies, so neither this nor a review-screen window can
-    # overwrite a change the other made after it loaded the page.
+    # The reading screen's own edit-in-place path (EntryReader.tsx) takes
+    # no lease of its own, but it does respect one: while someone (or
+    # another of your windows) has this page open on the review screen,
+    # an edit here is refused up front instead of landing underneath
+    # them. The text version check covers the rest -- neither this nor a
+    # review window can overwrite a change made after it loaded the page.
     page = _get_page_in_project(db, project_id, page_id)
+    _assert_lease_free(db, page, current, window, reading_screen=True)
     if page.text is None:
         raise HTTPException(status_code=400, detail="page has no transcription run yet")
     _assert_text_version(page, body.base_version)

@@ -57,6 +57,9 @@ feature needed when it shipped.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+
 from sqlalchemy.orm import Session
 
 from app.models import OcrRun, Page, Run
@@ -202,6 +205,26 @@ def segment_lines(lines: list[dict], start_line: float | None, end_line: float |
 
 def _accepted_run(page: Page) -> Run | None:
     return next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
+
+
+def review_version(page: Page) -> str:
+    """A fingerprint of everything the review screen shows for this page
+    -- its text (via page_text.version), which run is accepted, every
+    flag's state, and its date markers -- so the screen can tell whether
+    a copy it loaded earlier (the next page, prefetched while reviewing
+    this one) is still current before showing it. page_text.version alone
+    missed flag and date changes, which don't touch the text row.
+
+    Computed from the data on each call rather than stored, so no writer
+    (route, worker, CLI, raw SQL) can forget to bump it.
+    """
+    accepted = _accepted_run(page)
+    spans = sorted(
+        (s.id, s.line, s.text, s.review_status, s.kind, s.lang) for s in (accepted.spans if accepted else [])
+    )
+    markers = sorted((m.id, m.line_n, m.date.isoformat(), m.raw_text) for m in page.date_markers)
+    payload = [page.text.version if page.text else None, accepted.id if accepted else None, spans, markers]
+    return hashlib.sha1(json.dumps(payload, default=str).encode()).hexdigest()[:20]
 
 
 def effective_lines(page: Page) -> list[dict]:
@@ -517,6 +540,8 @@ def build_review_detail(db: Session, page: Page) -> dict:
         "status": page.status,
         # Sent back with each save as base_version (see PageLinesUpdate).
         "text_version": page.text.version if page.text else None,
+        # Compared against acquire_lease's to tell a stale prefetched copy.
+        "review_version": review_version(page),
         "lines": lines,
         "flags": flags,
         "model": accepted_run.model if accepted_run else None,
