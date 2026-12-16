@@ -354,3 +354,40 @@ def test_stitch_carries_an_entry_across_a_blank_page_without_an_empty_segment(db
     assert entries[0].date == date(2010, 3, 25)
     assert "Before the blank page." in entries[0].text and "After it." in entries[0].text
     assert blank.id not in [ep.page_id for ep in entries[0].entry_pages]
+
+
+def test_stitch_carries_an_entry_and_its_date_across_a_deferred_page(db_session):
+    # A doodle page in the middle of an entry (deferred: not journal
+    # content) is left out without being a gap -- the entry carries on
+    # past it, date and all, instead of ending and leaving the rest
+    # undated the way an unreviewed page (a real gap) does.
+    notebook = _setup_notebook(db_session)
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Before the doodle."}]}, "Before the doodle.")
+    _add_marker(db_session, p0, 1, "2010-03-25")
+    doodle = _add_page(db_session, notebook, 1, {}, "", status="ready")
+    doodle.deferred = True
+    doodle2 = _add_page(db_session, notebook, 2, {}, "", status="ready")
+    doodle2.deferred = True
+    _add_page(db_session, notebook, 3, {"lines": [{"n": 1, "text": "After it."}]}, "After it.")
+
+    entries = stitch_notebook(db_session, notebook)
+
+    assert len(entries) == 1
+    assert entries[0].text == "Before the doodle.\nAfter it."
+    assert entries[0].date == date(2010, 3, 25)
+    assert {doodle.id, doodle2.id}.isdisjoint(ep.page_id for ep in entries[0].entry_pages)
+    assert entries[0].page_breaks == [{"offset": 19, "page_seq": 3}]
+
+
+def test_stitch_never_includes_a_deferred_page_even_if_it_was_reviewed(db_session):
+    # Deferred after being transcribed (or even reviewed) -- still not
+    # journal text.
+    notebook = _setup_notebook(db_session)
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Real text."}]}, "Real text.")
+    _add_marker(db_session, p0, 1, "2010-03-25")
+    deferred = _add_page(db_session, notebook, 1, {"lines": [{"n": 1, "text": "A caption on a drawing."}]}, "A caption on a drawing.")
+    deferred.deferred = True
+
+    entries = stitch_notebook(db_session, notebook)
+
+    assert [e.text for e in entries] == ["Real text."]

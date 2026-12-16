@@ -5,11 +5,18 @@ just updates the result. Never joins text across notebooks.
 
 Only ever includes pages a human has actually reviewed (status
 "reviewed") -- anything else (still "ready"/"submitted", merely machine-
-"transcribed" but not yet reviewed, deferred, or stuck on a failed/empty
-run) is skipped over, not blocking: the reading only ever shows verified
-text, in page order, and a page that's never going to finish (a stuck
-batch run, say) no longer silently holds back every later page in the
-notebook the way an old contiguous-prefix design used to.
+"transcribed" but not yet reviewed, or stuck on a failed/empty run) is
+skipped over, not blocking: the reading only ever shows verified text, in
+page order, and a page that's never going to finish (a stuck batch run,
+say) no longer silently holds back every later page in the notebook the
+way an old contiguous-prefix design used to. Such a skipped page is a
+*gap*, though: the entry before it ends there, and no date carries across
+it (nothing says the text on either side belongs together).
+
+Deferred pages (covers, doodles -- not journal content, see Page.deferred)
+and blank pages are different: they're left out without being a gap, so
+an entry carries on across them, date and all. A "full" export puts a
+deferred page's image back in at its page position (see export.py).
 
 Entry boundaries are line-level, not page-level: a page with no markers
 just extends whatever entry was open, same as before `date_header` was
@@ -48,8 +55,9 @@ class _OpenEntry:
     # page with no EntryPage at all and no page-break marker even
     # though it was genuinely consecutive with its neighbor.)
     segments: list[tuple[str, float | None, float | None, str, bool]] = field(default_factory=list)
-    # True if this entry opened right after a gap (an unreviewed/
-    # deferred/stuck page sat between it and whatever came before) --
+    # True if this entry opened right after a gap (an unreviewed or stuck
+    # page sat between it and whatever came before -- not a deferred one,
+    # which is skipped without being a gap) --
     # forward-fill (below) must not inherit a date across that gap, same
     # reasoning as not merging their *text* together: there's no way to
     # know this entry's date is really the same as the last confirmed
@@ -70,8 +78,12 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
     pages = [page for page, _ in pages_with_seq]
     seq_by_id = {page.id: seq for page, seq in pages_with_seq}
 
-    stitchable = [page for page in pages if page.status in READY_FOR_STITCH]
+    # A deferred page is never stitched, even one that was transcribed or
+    # reviewed before being deferred -- it isn't journal text.
+    stitchable = [page for page in pages if page.status in READY_FOR_STITCH and not page.deferred]
     pages_by_id = {page.id: page for page in pages}
+    # Left out without counting as a gap (see the module docstring).
+    deferred_seqs = {seq_by_id[page.id] for page in pages if page.deferred}
 
     # Always rebuilds from scratch: drop this notebook's existing entries
     # before regenerating, so a fixed page, marker, or date just updates
@@ -144,14 +156,15 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
     gap_pending = False
     for page in stitchable:
         seq = seq_by_id[page.id]
-        if prev_seq is not None and seq != prev_seq + 1:
+        if prev_seq is not None and any(s not in deferred_seqs for s in range(prev_seq + 1, seq)):
             # At least one page between the last one actually stitched
-            # and this one was skipped (not reviewed, deferred, or stuck
-            # -- see `stitchable` above) -- there's no way to know this
-            # page's text (or date) genuinely continues the previous
-            # one's, so don't silently merge them into one entry across
-            # whatever's missing, and don't forward-fill a date across
-            # it either (see `gap_pending`/`follows_gap` below).
+            # and this one was skipped (not reviewed, or stuck -- see
+            # `stitchable` above; deferred pages don't count) -- there's
+            # no way to know this page's text (or date) genuinely
+            # continues the previous one's, so don't silently merge them
+            # into one entry across whatever's missing, and don't
+            # forward-fill a date across it either (see
+            # `gap_pending`/`follows_gap` below).
             if open_entry is not None:
                 entries.append(flush(open_entry))
                 open_entry = None

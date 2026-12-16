@@ -160,8 +160,13 @@ def acquire_lease(
     can tell whether its copy of the page is still current.
     """
     page = _get_page_in_project(db, project_id, page_id)
-    if page.status != "transcribed":
-        message = "This page was already marked reviewed." if page.status == "reviewed" else "This page isn't waiting for review any more."
+    if page.status != "transcribed" or page.deferred:
+        if page.deferred:
+            message = "This page was set aside as not journal content."
+        elif page.status == "reviewed":
+            message = "This page was already marked reviewed."
+        else:
+            message = "This page isn't waiting for review any more."
         raise _conflict("not_awaiting_review", message)
     now = datetime.utcnow()
     stale_cutoff = now - LEASE_TTL
@@ -399,7 +404,9 @@ def review_queue(
     query = (
         db.query(Page)
         .join(Notebook, Page.notebook_id == Notebook.id)
-        .filter(project_membership_clause(db, project_id), Page.status == "transcribed")
+        # A deferred page isn't journal content -- there's nothing to
+        # review, even if it was transcribed before being deferred.
+        .filter(project_membership_clause(db, project_id), Page.status == "transcribed", Page.deferred.is_(False))
     )
     if notebook_id:
         query = query.filter(notebook_membership_clause(db, notebook_id))

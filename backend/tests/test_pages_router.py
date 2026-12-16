@@ -884,3 +884,20 @@ def test_the_reading_screen_cannot_edit_a_page_open_on_the_review_screen(client,
     # Free again: the edit goes through.
     client.post(f"/projects/{project.id}/pages/{page.id}/lease/release", headers=_window(AUTH_SUBJECT, "review-win"))
     assert client.put(url, json=body, headers=_window(AUTH_SUBJECT, "reader")).status_code == 200
+
+
+def test_a_deferred_page_is_left_out_of_the_review_queue_and_cannot_be_opened_for_review(client, db_session, tmp_path):
+    # Deferred after it was transcribed: not journal content, nothing to
+    # review (audit #19 -- one such page sat in the live queue).
+    project, page = _make_page_with_run(db_session, tmp_path, {"lines": [{"n": 1, "text": "A caption on a drawing."}]})
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    page.deferred = True
+    db_session.commit()
+
+    queue = client.get(f"/projects/{project.id}/pages/review-queue", headers=auth_headers(AUTH_SUBJECT)).json()
+    assert page.id not in [i["page_id"] for i in queue]
+
+    resp = _lease(client, project, page, _window(AUTH_SUBJECT, "win-a"))
+    assert resp.status_code == 409
+    assert resp.headers["X-Conflict"] == "not_awaiting_review"
+    assert "set aside" in resp.json()["detail"]
