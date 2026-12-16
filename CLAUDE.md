@@ -131,6 +131,16 @@ backstop, not a substitute for pushing as you go.
 
 ## Frontend conventions
 
+**Review-screen saves go through `PageTextSaver`** (`frontend/src/utils/pageTextSaver.ts`),
+never a bare `api.updatePageText` call. Each save sends the page's whole
+line array, and the api runs several worker processes, so unordered saves
+can land out of order and an older array can overwrite a newer one
+(audit 2026-12-15 #17). The saver sends one at a time, newest version
+wins, and it reports a 409 (another reviewer holds the page's lease)
+instead of retrying it. Any other review-screen mutation's error path
+should go through `reportMutationError` so a 409 locks the page the same
+way. Release a page's lease with `releaseAfterSaves`, not directly.
+
 Whenever a field has a sensible way to enumerate its valid options (a
 fixed list, or one derivable at runtime like the IANA timezone database
 via `Intl.supportedValuesOf`), use a searchable Mantine `Select`/

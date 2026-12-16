@@ -1,9 +1,21 @@
-import { Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Select, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
+import { Alert, Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Select, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { api, DateCandidate, DateMarker, ReviewFlag, ReviewLine, ReviewPage } from "../api/client";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
+import { isLeaseConflict, PageTextSaver, SaveStatus } from "../utils/pageTextSaver";
+
+// No mouse/key/scroll/touch activity for this long sends the reviewer
+// back to the projects page and releases their page -- the same five
+// minutes as the backend's LEASE_TTL (routers/pages.py), after which the
+// page would be up for grabs anyway. Checked on its own short timer so a
+// background tab (timers throttled to ~1/min) still gets there.
+export const IDLE_RELEASE_MS = 5 * 60_000;
+const IDLE_CHECK_MS = 15_000;
+// How long the idle exit waits for pending saves before giving up and
+// leaving the reviewer on the page with the "not saved" warning instead.
+const IDLE_FLUSH_WAIT_MS = 10_000;
 
 const FLAG_COLOR: Record<string, string> = {
   open: "yellow",
@@ -955,8 +967,55 @@ function DateChip({
   );
 }
 
+// A page lost to another reviewer: still visible (and its text
+// selectable through "Copy my version"), but nothing on it is clickable.
+const LOCKED_STYLE: React.CSSProperties = { pointerEvents: "none", opacity: 0.55 };
+
+function SaveStatusIndicator({
+  state,
+  onRetry,
+}: {
+  state: { status: SaveStatus; message?: string; pageId?: string };
+  onRetry: () => void;
+}) {
+  switch (state.status) {
+    case "saving":
+      return (
+        <Text size="sm" c="dimmed" data-testid="save-status">
+          Saving…
+        </Text>
+      );
+    case "saved":
+      return (
+        <Text size="sm" c="dimmed" data-testid="save-status">
+          All changes saved
+        </Text>
+      );
+    case "retrying":
+      return (
+        <Group gap={6} wrap="nowrap" data-testid="save-status">
+          <Text size="sm" c="orange" title={state.message}>
+            Not saved, retrying…
+          </Text>
+          <Button size="compact-xs" variant="light" color="orange" onClick={onRetry}>
+            Retry now
+          </Button>
+        </Group>
+      );
+    case "failed":
+      return (
+        <Text size="sm" c="red" maw={360} data-testid="save-status">
+          Couldn't save page {state.pageId?.slice(0, 8)}: {state.message}
+        </Text>
+      );
+    default:
+      return null;
+  }
+}
+
 export default function TranscriptionReview() {
   const { projectId } = useParams();
+  const navigate = useNavigate();
   const [queue, setQueue] = useState<
     { page_id: string; open_flags: number; model: string | null; leased_by?: string | null; leased_by_name?: string | null }[]
   >([]);
@@ -1039,6 +1098,29 @@ export default function TranscriptionReview() {
   const pendingCursorPosRef = useRef<number | null>(null);
   useActivityHeartbeat(projectId ?? null);
 
+  // Save status for the indicator next to "Save & mark reviewed" (see
+  // PageTextSaver), and the page this reviewer has lost to someone else
+  // (a 409 from a save, a flag/date change, or the lease refresh) -- that
+  // page goes read-only with a banner instead of silently dropping edits.
+  const [saveState, setSaveState] = useState<{ status: SaveStatus; message?: string; pageId?: string }>({ status: "idle" });
+  const [lostPage, setLostPage] = useState<{ pageId: string; message: string } | null>(null);
+  const lostPageRef = useRef(lostPage);
+  lostPageRef.current = lostPage;
+  // Replaced every render (see the assignment further down) so the
+  // saver's callbacks, created once, always reach the current closure.
+  const onLeaseLostRef = useRef<(pageId: string, message: string) => void>(() => undefined);
+  const saverRef = useRef<PageTextSaver | null>(null);
+  if (saverRef.current === null) {
+    saverRef.current = new PageTextSaver(
+      (pid, pageId, payload) => api.updatePageText(pid, pageId, payload.lines, payload.markReviewed),
+      {
+        onStatus: (status, detail) => setSaveState({ status, message: detail.message, pageId: detail.pageId }),
+        onConflict: (pageId, message) => onLeaseLostRef.current(pageId, message),
+      }
+    );
+  }
+  const saver = saverRef.current;
+
   useEffect(() => {
     if (editingLineN === null || pendingCursorPosRef.current === null) return;
     const pos = pendingCursorPosRef.current;
@@ -1078,9 +1160,12 @@ export default function TranscriptionReview() {
   // minutes directly, the backend's expiry check does, from the same
   // leased_at this refresh bumps.
   const leaseHasActivityRef = useRef(false);
+  // Same activity signal, as a timestamp -- the idle exit below reads it.
+  const lastActivityAtRef = useRef(Date.now());
   useEffect(() => {
     const mark = () => {
       leaseHasActivityRef.current = true;
+      lastActivityAtRef.current = Date.now();
     };
     const events = ["mousemove", "mousedown", "keydown", "scroll", "touchstart"];
     events.forEach((e) => window.addEventListener(e, mark, { passive: true }));
@@ -1088,12 +1173,14 @@ export default function TranscriptionReview() {
       const pid = projectIdRef.current;
       const page = currentRef.current;
       if (!pid || !page || !leaseHasActivityRef.current || document.visibilityState !== "visible") return;
+      if (lostPageRef.current?.pageId === page.page_id) return;
       leaseHasActivityRef.current = false;
       api.acquirePageLease(pid, page.page_id).catch((err: Error) => {
-        notifications.show({
-          message: `Lost the lease on this page -- ${err.message}`,
-          color: "orange",
-        });
+        // Someone else has it now -- same read-only state as a rejected
+        // save, rather than a toast that lets you keep typing into a
+        // page none of whose edits will save.
+        if (isLeaseConflict(err)) onLeaseLostRef.current(page.page_id, err.message);
+        else notifications.show({ message: `Couldn't refresh your reservation on this page: ${err.message}`, color: "orange" });
       });
     }, 60_000);
     return () => {
@@ -1210,13 +1297,39 @@ export default function TranscriptionReview() {
   // clicked, so navigating to another page first silently discarded
   // the edit. Flagged-word edits never had this problem -- resolveFlag
   // already persists the moment you pick a replacement.
-  const autosaveLines = (projectId: string, pageId: string, lns: typeof lines) => {
-    api.updatePageText(
-      projectId,
-      pageId,
-      lns.map((l) => ({ n: l.n, text: l.text, new_paragraph: l.new_paragraph })),
-      false
-    );
+  //
+  // Goes through PageTextSaver (one request at a time, newest version
+  // wins, failures surfaced and retried) rather than a bare PUT -- see
+  // its header comment for the out-of-order/silent-failure bug that
+  // replaced (audit 2026-12-15 #17). A page already lost to another
+  // reviewer isn't saved at all: every attempt would just bounce.
+  const autosaveLines = (projectId: string, pageId: string, lns: typeof lines, markReviewed = false) => {
+    if (lostPageRef.current?.pageId === pageId) return;
+    saverRef.current!.enqueue(projectId, pageId, {
+      lines: lns.map((l) => ({ n: l.n, text: l.text, new_paragraph: l.new_paragraph })),
+      markReviewed,
+    });
+  };
+
+  // Releases a page's lease only once its own pending saves have landed
+  // -- releasing first left a gap where another reviewer could take the
+  // page and the last save would bounce off their lease. Skipped if this
+  // reviewer has come back to the same page in the meantime (it's theirs
+  // again), unless the screen itself has gone.
+  const unmountedRef = useRef(false);
+  const releaseAfterSaves = (pid: string, pageId: string) => {
+    saverRef.current!.flush(pageId).then(() => {
+      if (!unmountedRef.current && currentRef.current?.page_id === pageId) return;
+      api.releasePageLease(pid, pageId).catch(() => undefined);
+    });
+  };
+
+  // Shared by every review-screen mutation's error path: a 409 means the
+  // page's lease is someone else's now, which locks the page (see
+  // lostPage) instead of a one-off toast.
+  const reportMutationError = (pageId: string, err: Error, prefix?: string) => {
+    if (isLeaseConflict(err)) onLeaseLostRef.current(pageId, err.message);
+    else notifications.show({ message: prefix ? `${prefix}: ${err.message}` : err.message, color: "red" });
   };
 
   // The line currently being edited is uncontrolled (see Line's TextInput)
@@ -1232,7 +1345,11 @@ export default function TranscriptionReview() {
   };
 
   useEffect(() => {
+    // Reset on (re)mount: StrictMode's simulated unmount/remount runs
+    // the cleanup below once before the real mount.
+    unmountedRef.current = false;
     return () => {
+      unmountedRef.current = true;
       if (editingLineNRef.current !== null && currentRef.current && projectIdRef.current) {
         autosaveLines(
           projectIdRef.current,
@@ -1244,12 +1361,25 @@ export default function TranscriptionReview() {
       // unmounts (navigating to a different part of the app entirely --
       // openPage itself handles releasing when switching pages while
       // staying on this screen). Immediately frees the page for someone
-      // else rather than leaving it greyed out for up to LEASE_TTL.
+      // else rather than leaving it greyed out for up to LEASE_TTL --
+      // once that page's last save has landed (see releaseAfterSaves).
       if (currentRef.current && projectIdRef.current) {
-        api.releasePageLease(projectIdRef.current, currentRef.current.page_id).catch(() => undefined);
+        releaseAfterSaves(projectIdRef.current, currentRef.current.page_id);
       }
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Closing or reloading the tab with a save still pending or retrying
+  // gets the browser's own "leave site?" prompt instead of losing it.
+  useEffect(() => {
+    const warnIfUnsaved = (e: BeforeUnloadEvent) => {
+      if (!saverRef.current?.hasUnsaved()) return;
+      e.preventDefault();
+      e.returnValue = "";
+    };
+    window.addEventListener("beforeunload", warnIfUnsaved);
+    return () => window.removeEventListener("beforeunload", warnIfUnsaved);
   }, []);
 
   // Backstop for an actual tab close/reload, where the unmount cleanup
@@ -1292,6 +1422,9 @@ export default function TranscriptionReview() {
         setImgRenderedSize(null);
       }
       setCurrent(p);
+      // A fresh lease was just acquired for p (see below), so whatever
+      // page was lost is no longer the one on screen.
+      setLostPage(null);
       setLines(p.lines);
       setFlags(p.flags);
       setLineLayout(computeLineLayouts(p.lines, p.flags));
@@ -1319,10 +1452,11 @@ export default function TranscriptionReview() {
       .acquirePageLease(projectId, pageId)
       .then(() => {
         // Only release the page we're actually leaving once the new
-        // page's lease is confirmed ours -- fire-and-forget, nothing
-        // here waits on it or blocks the switch on its result.
+        // page's lease is confirmed ours, and its own last save has
+        // landed (releaseAfterSaves) -- nothing here waits on it or
+        // blocks the switch on its result.
         if (previous && previous.page_id !== pageId) {
-          api.releasePageLease(projectId, previous.page_id).catch(() => undefined);
+          releaseAfterSaves(projectId, previous.page_id);
         }
         loadPage();
       })
@@ -1358,7 +1492,7 @@ export default function TranscriptionReview() {
       .then((marker) => {
         setDateMarkers((prev) => [...prev.filter((m) => m.line_n !== lineN), marker]);
       })
-      .catch((err: Error) => notifications.show({ message: err.message, color: "red" }));
+      .catch((err: Error) => reportMutationError(current.page_id, err));
   }, []);
 
   const removeDateMarker = useCallback((markerId: string) => {
@@ -1370,7 +1504,7 @@ export default function TranscriptionReview() {
       .then(() => {
         setDateMarkers((prev) => prev.filter((m) => m.id !== markerId));
       })
-      .catch((err: Error) => notifications.show({ message: err.message, color: "red" }));
+      .catch((err: Error) => reportMutationError(current.page_id, err));
   }, []);
 
   // Inserts a blank line between two existing ones (or before the first /
@@ -1422,7 +1556,7 @@ export default function TranscriptionReview() {
         .then(() => {
           setDateMarkers((prev) => prev.filter((m) => m.id !== marker.id));
         })
-        .catch((err: Error) => notifications.show({ message: err.message, color: "red" }));
+        .catch((err: Error) => reportMutationError(current.page_id, err));
     }
   }, []);
 
@@ -1439,23 +1573,23 @@ export default function TranscriptionReview() {
     (c) => !dismissedCandidateLines.has(c.line_n) && !dateMarkers.some((m) => m.line_n === c.line_n)
   );
   const canMarkReviewed = openFlags.length === 0 && unaddressedDateCandidates.length === 0;
+  const pageLost = !!current && lostPage?.pageId === current.page_id;
 
   const save = () => {
     if (!projectId || !current || !canMarkReviewed) return;
+    if (lostPage?.pageId === current.page_id) return;
     const savedPageId = current.page_id;
-    const savedLines = lines.map((l) => ({ n: l.n, text: l.text, new_paragraph: l.new_paragraph }));
 
     // Moves on immediately -- `canMarkReviewed` is the real gate (every
     // open flag/candidate resolved), and that's already fully decided
-    // client-side by this point. The actual PUT is fire-and-forget: a
+    // client-side by this point. The actual PUT isn't waited on: a
     // human waiting on its round-trip before being allowed to see the
     // next page was the single biggest perceived-latency hit on this
-    // screen, for a write whose success genuinely doesn't change
-    // anything about what happens next. A failure still surfaces (so a
-    // real problem -- not just slowness -- doesn't vanish silently).
-    api.updatePageText(projectId, savedPageId, savedLines).catch((err: Error) => {
-      notifications.show({ message: `Failed to save "${savedPageId}": ${err.message}`, color: "red" });
-    });
+    // screen. It goes through the same ordered save queue as autosave
+    // (so no earlier autosave can land after it and overwrite it), and
+    // the page's lease is only released once it has landed. A failure
+    // shows in the save-status indicator rather than vanishing.
+    autosaveLines(projectId, savedPageId, lines, true);
 
     // Finishing a page should drop straight into the next one in
     // the queue -- the one that actually follows it in sidebar
@@ -1471,6 +1605,102 @@ export default function TranscriptionReview() {
       setCurrent(null);
     }
   };
+
+  // Someone else holds this page's lease now (a 409 from a save, a
+  // flag/date change, or the lease refresh). The page on screen goes
+  // read-only with a banner; whatever was being typed is folded into the
+  // visible text so it can still be copied out. A page already left
+  // behind (e.g. a mark-reviewed save landing after moving on) just gets
+  // a notification that stays until dismissed.
+  onLeaseLostRef.current = (pageId: string, message: string) => {
+    if (currentRef.current?.page_id === pageId) {
+      if (editingLineNRef.current !== null) {
+        setLines(linesWithLiveEdit(linesRef.current, editingLineNRef.current));
+        setEditingLineN(null);
+      }
+      setActiveFlagId(null);
+      setLangTagPrompt(null);
+      setLostPage({ pageId, message });
+    } else {
+      notifications.show({ title: `Page ${pageId.slice(0, 8)} wasn't saved`, message, color: "red", autoClose: false });
+    }
+  };
+
+  const copyMyVersion = () => {
+    const text = linesRef.current.map((l) => l.text).join("\n");
+    navigator.clipboard
+      .writeText(text)
+      .then(() => notifications.show({ message: "Copied your version of this page.", color: "green" }))
+      .catch((err: Error) => notifications.show({ message: `Couldn't copy: ${err.message}`, color: "red" }));
+  };
+
+  const leaveLostPage = () => {
+    if (!current) return;
+    const lostId = current.page_id;
+    const nextId = nextPageIdAfter(lostId);
+    setQueue((prev) => prev.filter((item) => item.page_id !== lostId));
+    if (nextId) openPage(nextId);
+    else {
+      setCurrent(null);
+      setLostPage(null);
+    }
+  };
+
+  // The idle exit (see IDLE_RELEASE_MS): finish any edit in progress,
+  // wait briefly for saves to land, then go to the projects page -- the
+  // unmount cleanup above releases the page. If something still couldn't
+  // be saved, stay put instead: the save-status warning is the first
+  // thing the reviewer should see when they come back, not a projects
+  // list that hides it.
+  const idleExitStartedRef = useRef(false);
+  const exitForIdleRef = useRef<() => void>(() => undefined);
+  exitForIdleRef.current = () => {
+    const pid = projectIdRef.current;
+    const page = currentRef.current;
+    if (!pid || !page) return;
+    idleExitStartedRef.current = true;
+    if (editingLineNRef.current !== null) {
+      const lns = linesWithLiveEdit(linesRef.current, editingLineNRef.current);
+      setLines(lns);
+      setEditingLineN(null);
+      autosaveLines(pid, page.page_id, lns);
+    }
+    const s = saverRef.current!;
+    const waited = new Promise<void>((resolve) => setTimeout(resolve, IDLE_FLUSH_WAIT_MS));
+    Promise.race([s.flush(), waited]).then(() => {
+      if (s.hasUnsaved() || s.hasFailed()) {
+        idleExitStartedRef.current = false;
+        lastActivityAtRef.current = Date.now(); // don't re-check for another full idle period
+        notifications.show({
+          title: "Still on this page",
+          message:
+            "You were idle for 5 minutes, but some changes haven't saved yet, so this page wasn't released. Check the save status before leaving.",
+          color: "red",
+          autoClose: false,
+        });
+        return;
+      }
+      notifications.show({
+        title: "Page released",
+        message: `No activity for 5 minutes, so page ${page.page_id.slice(0, 8)} was released for other reviewers. Everything you changed was saved.`,
+        color: "blue",
+        autoClose: false,
+      });
+      navigate("/");
+    });
+  };
+
+  useEffect(() => {
+    const check = setInterval(() => {
+      if (idleExitStartedRef.current || !currentRef.current) return;
+      // A page lost to someone else stays up so its banner (and the
+      // "Copy my version" button) isn't whisked away.
+      if (lostPageRef.current?.pageId === currentRef.current.page_id) return;
+      if (Date.now() - lastActivityAtRef.current < IDLE_RELEASE_MS) return;
+      exitForIdleRef.current();
+    }, IDLE_CHECK_MS);
+    return () => clearInterval(check);
+  }, []);
 
   // A structural toggle, not a text edit -- saves immediately rather
   // than waiting for the input to blur, same as insertLineBefore/
@@ -1552,9 +1782,7 @@ export default function TranscriptionReview() {
           lang,
         });
       })
-    ).catch((err: Error) => {
-      notifications.show({ message: `Failed to save that resolution: ${err.message}`, color: "red" });
-    });
+    ).catch((err: Error) => reportMutationError(current.page_id, err, "Failed to save that resolution"));
   }, []);
 
   const startEditingLine = useCallback((n: number, lineText: string, e: React.MouseEvent<HTMLElement>) => {
@@ -1601,7 +1829,7 @@ export default function TranscriptionReview() {
         setLangTagPrompt(null);
         setEditingLineN(null);
       })
-      .catch((err: Error) => notifications.show({ message: err.message, color: "red" }));
+      .catch((err: Error) => reportMutationError(current.page_id, err));
   }, []);
 
   // Ordinary responsive sizing, same as the image always had: the <img>
@@ -1699,6 +1927,21 @@ export default function TranscriptionReview() {
 
       {current && (
         <Stack flex={1} gap="xs">
+          {pageLost && lostPage && (
+            <Alert color="red" title="Someone else has this page now" data-testid="lost-page-banner">
+              <Text size="sm">
+                {lostPage.message} It's read-only here. Your version is still shown below but hasn't been saved.
+              </Text>
+              <Group gap="xs" mt="xs">
+                <Button size="xs" variant="light" color="red" onClick={copyMyVersion}>
+                  Copy my version
+                </Button>
+                <Button size="xs" onClick={leaveLostPage}>
+                  Next page
+                </Button>
+              </Group>
+            </Alert>
+          )}
           {current.model && (
             <Badge size="sm" variant="light" color={modelColor(current.model)} style={{ alignSelf: "flex-start" }}>
               Transcribed with {current.model}
@@ -1714,7 +1957,7 @@ export default function TranscriptionReview() {
               own transcription at all). Surfaced here instead so it's
               always resolvable. */}
           {orphanFlags.length > 0 && (
-            <Group gap="xs" wrap="wrap">
+            <Group gap="xs" wrap="wrap" style={pageLost ? LOCKED_STYLE : undefined}>
               {orphanFlags.map((group) => (
                 <FlagPopover
                   key={groupKey(group)}
@@ -1815,7 +2058,11 @@ export default function TranscriptionReview() {
               settings), which made the fact that a line could be
               scrolled at all easy to miss entirely. */}
           <ScrollArea type="always" scrollbars="x" style={{ flex: 1 }}>
-          <Box pos="relative" style={{ minHeight: imgRenderedSize?.h ?? undefined }}>
+          <Box
+            pos="relative"
+            style={{ minHeight: imgRenderedSize?.h ?? undefined, ...(pageLost ? LOCKED_STYLE : {}) }}
+            data-testid="review-lines"
+          >
             {lines.map((line) => {
               // Exactly the scaled anchor, nothing else added -- the
               // backend already guarantees every gap between lines is
@@ -1879,19 +2126,26 @@ export default function TranscriptionReview() {
         </Stack>
       )}
 
-      {current && (
-        <Tooltip
-          label={
-            !canMarkReviewed
-              ? `Still open: ${openFlags.length} flagged word${openFlags.length === 1 ? "" : "s"}, ${unaddressedDateCandidates.length} date${unaddressedDateCandidates.length === 1 ? "" : "s"}`
-              : "Save & mark reviewed"
-          }
-          disabled={canMarkReviewed}
-        >
-          <Button onClick={save} disabled={!canMarkReviewed} pos="fixed" bottom={24} right={24}>
-            Save &amp; mark reviewed
-          </Button>
-        </Tooltip>
+      {(current || saveState.status === "retrying" || saveState.status === "failed") && (
+        <Group gap="sm" pos="fixed" bottom={24} right={24} wrap="nowrap">
+          <SaveStatusIndicator state={saveState} onRetry={() => saver.retryNow()} />
+          {current && (
+            <Tooltip
+              label={
+                pageLost
+                  ? "This page is someone else's now"
+                  : !canMarkReviewed
+                    ? `Still open: ${openFlags.length} flagged word${openFlags.length === 1 ? "" : "s"}, ${unaddressedDateCandidates.length} date${unaddressedDateCandidates.length === 1 ? "" : "s"}`
+                    : "Save & mark reviewed"
+              }
+              disabled={canMarkReviewed && !pageLost}
+            >
+              <Button onClick={save} disabled={!canMarkReviewed || pageLost}>
+                Save &amp; mark reviewed
+              </Button>
+            </Tooltip>
+          )}
+        </Group>
       )}
     </Group>
   );

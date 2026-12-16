@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import TranscriptionReview from "./TranscriptionReview";
+import TranscriptionReview, { IDLE_RELEASE_MS } from "./TranscriptionReview";
 import { api, ReviewFlag, ReviewPage } from "../api/client";
 import { theme } from "../theme";
 
@@ -29,6 +29,7 @@ function renderReview() {
     <MantineProvider theme={theme}>
       <MemoryRouter initialEntries={["/projects/p1/review"]}>
         <Routes>
+          <Route path="/" element={<div>Projects home</div>} />
           <Route path="/projects/:projectId/review" element={<TranscriptionReview />} />
         </Routes>
       </MemoryRouter>
@@ -204,7 +205,7 @@ describe("TranscriptionReview", () => {
       expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [
         { n: 1, text: "Hello wrld", new_paragraph: true },
         { n: 2, text: "edited second line", new_paragraph: false },
-      ])
+      ], true)
     );
   });
 
@@ -418,7 +419,7 @@ describe("TranscriptionReview", () => {
     await waitFor(() =>
       expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [
         { n: 1, text: "L.D! It was still difficult to get up.", new_paragraph: true },
-      ])
+      ], true)
     );
   });
 
@@ -469,7 +470,7 @@ describe("TranscriptionReview", () => {
     await waitFor(() =>
       expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [
         { n: 1, text: "met a guy at Fennel Singing who came back", new_paragraph: true },
-      ])
+      ], true)
     );
   });
 
@@ -507,7 +508,7 @@ describe("TranscriptionReview", () => {
     await waitFor(() =>
       expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [
         { n: 1, text: "After the baptism, we had a party. Elizabeth had", new_paragraph: true },
-      ])
+      ], true)
     );
   });
 
@@ -541,7 +542,7 @@ describe("TranscriptionReview", () => {
     expect(screen.queryByText("old")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /save/i }));
     await waitFor(() =>
-      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [{ n: 1, text: "went to the store yesterday", new_paragraph: true }])
+      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [{ n: 1, text: "went to the store yesterday", new_paragraph: true }], true)
     );
   });
 
@@ -582,7 +583,7 @@ describe("TranscriptionReview", () => {
     expect(screen.queryByText("[struck word]")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /save/i }));
     await waitFor(() =>
-      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [{ n: 1, text: "something me", new_paragraph: true }])
+      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [{ n: 1, text: "something me", new_paragraph: true }], true)
     );
   });
 
@@ -1039,4 +1040,123 @@ describe("TranscriptionReview", () => {
     // Not fetched twice just because something else re-rendered.
     expect(vi.mocked(api.getPage).mock.calls.filter(([, id]) => id === "pg2")).toHaveLength(1);
   });
+
+  // --- Autosave ordering/failures and the review lease (audit 2026-12-15 #17).
+
+  const conflict = (message: string) => Object.assign(new Error(message), { status: 409 });
+  const QUEUE_ONE = [{ page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" }];
+
+  it("locks the page with a banner when a save bounces off someone else's reservation, without retrying", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+    vi.mocked(api.updatePageText).mockRejectedValue(
+      conflict("This page is currently being reviewed by Mom -- your change wasn't saved.")
+    );
+
+    const user = userEvent.setup();
+    renderReview();
+    await user.click(await screen.findByText("second line"));
+    const input = await screen.findByDisplayValue("second line");
+    await user.clear(input);
+    await user.type(input, "edited second line");
+    await user.click(screen.getByText(/Hello/)); // blur: autosave
+
+    const banner = await screen.findByTestId("lost-page-banner");
+    expect(banner).toHaveTextContent("being reviewed by Mom");
+    // Their unsaved edit stays visible (for "Copy my version"), but the
+    // page is no longer clickable and can't be marked reviewed.
+    expect(screen.getByText("edited second line")).toBeInTheDocument();
+    expect(screen.getByTestId("review-lines")).toHaveStyle({ pointerEvents: "none" });
+    expect(screen.getByRole("button", { name: /save & mark reviewed/i })).toBeDisabled();
+
+    await new Promise((r) => setTimeout(r, 50));
+    expect(api.updatePageText).toHaveBeenCalledTimes(1); // a 409 is not retried
+  });
+
+  it("locks the page when the periodic reservation refresh finds someone else holding it", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+      renderReview();
+      await screen.findByText("second line");
+      vi.mocked(api.acquirePageLease).mockRejectedValue(conflict("This page is already being reviewed by Mom."));
+
+      fireEvent.mouseMove(window); // activity, so the refresh actually runs
+      await vi.advanceTimersByTimeAsync(60_000);
+
+      expect(await screen.findByTestId("lost-page-banner")).toHaveTextContent("already being reviewed by Mom");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("releases the page being left only after its last save has landed", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      ...QUEUE_ONE,
+      { page_id: "pg2", image_path: "/img2.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+    ]);
+    vi.mocked(api.getPage).mockImplementation(async (_p, id) => ({ ...PAGE, page_id: id, flags: [] }));
+    let finishSave: () => void = () => undefined;
+    vi.mocked(api.updatePageText).mockReturnValue(new Promise((resolve) => (finishSave = () => resolve(undefined))));
+
+    const user = userEvent.setup();
+    renderReview();
+    await user.click(await screen.findByText("second line"));
+    const input = await screen.findByDisplayValue("second line");
+    await user.type(input, "!");
+    fireEvent.click(screen.getByText("pg2")); // switch pages mid-edit: autosaves pg1 first
+
+    await waitFor(() => expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg2"));
+    await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg2"));
+    expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", expect.anything(), false);
+    expect(api.releasePageLease).not.toHaveBeenCalledWith("p1", "pg1");
+
+    finishSave();
+    await waitFor(() => expect(api.releasePageLease).toHaveBeenCalledWith("p1", "pg1"));
+  });
+
+  it("after 5 minutes with no activity, releases the page and goes back to the projects page", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+      renderReview();
+      await screen.findByText("second line");
+
+      await vi.advanceTimersByTimeAsync(IDLE_RELEASE_MS + 20_000);
+
+      expect(await screen.findByText("Projects home")).toBeInTheDocument();
+      await waitFor(() => expect(api.releasePageLease).toHaveBeenCalledWith("p1", "pg1"));
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays on the page instead if a save is still failing when the idle timeout hits", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+      vi.mocked(api.updatePageText).mockRejectedValue(new TypeError("Failed to fetch"));
+      renderReview();
+      fireEvent.click(await screen.findByText("second line"));
+      fireEvent.change(await screen.findByDisplayValue("second line"), { target: { value: "unsaved words" } });
+
+      await vi.advanceTimersByTimeAsync(IDLE_RELEASE_MS + 30_000);
+
+      expect(screen.queryByText("Projects home")).not.toBeInTheDocument();
+      expect(screen.getByTestId("save-status")).toHaveTextContent(/not saved, retrying/i);
+      expect(api.updatePageText).toHaveBeenCalledWith(
+        "p1",
+        "pg1",
+        expect.arrayContaining([expect.objectContaining({ text: "unsaved words" })]),
+        false
+      );
+      expect(api.releasePageLease).not.toHaveBeenCalledWith("p1", "pg1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
+

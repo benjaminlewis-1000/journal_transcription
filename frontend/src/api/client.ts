@@ -3,6 +3,21 @@ const BASE = "/api";
 // for a 401 that actually reaches the browser's JS at all (see below).
 const AUTHELIA_URL = import.meta.env.VITE_AUTHELIA_URL ?? "https://auth.example.com";
 
+// A failed request's Error, plus the HTTP status it failed with -- so a
+// caller can tell "someone else holds this page" (409) from a network
+// blip or a server error without parsing the message. Callers that only
+// show `err.message` don't need to care; check `status` structurally
+// (see utils/pageTextSaver.ts's isLeaseConflict) rather than with
+// `instanceof`, which a test's vi.mock of this module would break.
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+  }
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${BASE}${path}`, {
     headers: { "Content-Type": "application/json" },
@@ -42,7 +57,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
       )}`;
       throw new Error(detail ?? "Forbidden");
     }
-    throw new Error(detail ?? `${init?.method ?? "GET"} ${path} failed: ${res.status} ${text}`);
+    throw new ApiError(detail ?? `${init?.method ?? "GET"} ${path} failed: ${res.status} ${text}`, res.status);
   }
   if (res.headers.get("content-type")?.includes("application/json")) {
     return res.json() as Promise<T>;
