@@ -6,12 +6,17 @@ import { api, DateCandidate, DateMarker, ReviewFlag, ReviewLine, ReviewPage } fr
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
 import { isLeaseConflict, PageTextSaver, SaveStatus } from "../utils/pageTextSaver";
 
-// No mouse/key/scroll/touch activity for this long sends the reviewer
-// back to the projects page and releases their page -- the same five
-// minutes as the backend's LEASE_TTL (routers/pages.py), after which the
-// page would be up for grabs anyway. Checked on its own short timer so a
-// background tab (timers throttled to ~1/min) still gets there.
-export const IDLE_RELEASE_MS = 5 * 60_000;
+// No mouse/key/scroll/touch activity for this long saves the reviewer's
+// work, releases their page and sends them back to the projects page.
+// Deliberately shorter than the backend's LEASE_TTL (5 min,
+// routers/pages.py): the lease is refreshed at most once a minute, so it
+// can expire as little as LEASE_TTL after the last activity, and the idle
+// exit's final save has to land while this window still holds the page
+// -- otherwise someone else could take it first and that save would
+// bounce. Keep this at least ~1 min under LEASE_TTL. Checked on its own
+// short timer so a background tab (timers throttled) still gets there.
+export const IDLE_RELEASE_MS = 4 * 60_000;
+const IDLE_MINUTES = IDLE_RELEASE_MS / 60_000;
 const IDLE_CHECK_MS = 15_000;
 // How long the idle exit waits for pending saves before giving up and
 // leaving the reviewer on the page with the "not saved" warning instead.
@@ -1620,6 +1625,9 @@ export default function TranscriptionReview() {
       }
       setActiveFlagId(null);
       setLangTagPrompt(null);
+      // Set the ref now, not on the next render: the idle exit checks it
+      // straight after its final save settles.
+      lostPageRef.current = { pageId, message };
       setLostPage({ pageId, message });
     } else {
       notifications.show({ title: `Page ${pageId.slice(0, 8)} wasn't saved`, message, color: "red", autoClose: false });
@@ -1668,13 +1676,20 @@ export default function TranscriptionReview() {
     const s = saverRef.current!;
     const waited = new Promise<void>((resolve) => setTimeout(resolve, IDLE_FLUSH_WAIT_MS));
     Promise.race([s.flush(), waited]).then(() => {
+      // The final save bounced off someone else's reservation (e.g. the
+      // computer slept past LEASE_TTL and another reviewer took the page):
+      // that text exists only here, so stay on the lost-page banner and
+      // its "Copy my version" button rather than leaving and losing it.
+      if (lostPageRef.current?.pageId === page.page_id) {
+        idleExitStartedRef.current = false;
+        return;
+      }
       if (s.hasUnsaved() || s.hasFailed()) {
         idleExitStartedRef.current = false;
         lastActivityAtRef.current = Date.now(); // don't re-check for another full idle period
         notifications.show({
           title: "Still on this page",
-          message:
-            "You were idle for 5 minutes, but some changes haven't saved yet, so this page wasn't released. Check the save status before leaving.",
+          message: `You were idle for ${IDLE_MINUTES} minutes, but some changes haven't saved yet, so this page wasn't released. Check the save status before leaving.`,
           color: "red",
           autoClose: false,
         });
@@ -1682,7 +1697,7 @@ export default function TranscriptionReview() {
       }
       notifications.show({
         title: "Page released",
-        message: `No activity for 5 minutes, so page ${page.page_id.slice(0, 8)} was released for other reviewers. Everything you changed was saved.`,
+        message: `No activity for ${IDLE_MINUTES} minutes, so page ${page.page_id.slice(0, 8)} was released for other reviewers. Everything you changed was saved.`,
         color: "blue",
         autoClose: false,
       });

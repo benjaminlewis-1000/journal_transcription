@@ -1116,7 +1116,7 @@ describe("TranscriptionReview", () => {
     await waitFor(() => expect(api.releasePageLease).toHaveBeenCalledWith("p1", "pg1"));
   });
 
-  it("after 5 minutes with no activity, releases the page and goes back to the projects page", async () => {
+  it("after the idle timeout, releases the page and goes back to the projects page", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
@@ -1154,6 +1154,29 @@ describe("TranscriptionReview", () => {
         false
       );
       expect(api.releasePageLease).not.toHaveBeenCalledWith("p1", "pg1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays on the lost-page banner if the idle exit's final save bounces off someone else's reservation", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+      vi.mocked(api.updatePageText).mockRejectedValue(
+        conflict("This page is currently being reviewed by Mom -- your change wasn't saved.")
+      );
+      renderReview();
+      fireEvent.click(await screen.findByText("second line"));
+      fireEvent.change(await screen.findByDisplayValue("second line"), { target: { value: "half-typed words" } });
+
+      await vi.advanceTimersByTimeAsync(IDLE_RELEASE_MS + 30_000);
+
+      expect(screen.queryByText("Projects home")).not.toBeInTheDocument();
+      expect(screen.queryByText("Page released")).not.toBeInTheDocument();
+      expect(screen.getByTestId("lost-page-banner")).toHaveTextContent("being reviewed by Mom");
+      expect(screen.getByText("half-typed words")).toBeInTheDocument(); // still there to copy
     } finally {
       vi.useRealTimers();
     }

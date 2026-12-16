@@ -33,7 +33,10 @@ router = APIRouter(prefix="/projects/{project_id}/pages", tags=["pages"])
 # treated as abandoned and up for grabs again -- see the lease endpoints
 # and _assert_lease_free below. Chosen to match "truly no action going
 # on for five minutes" from the feature request this implements, not
-# derived from anything else.
+# derived from anything else. The review screen's own idle exit
+# (IDLE_RELEASE_MS in TranscriptionReview.tsx) must stay at least a
+# minute shorter than this, so its final save lands before the lease can
+# lapse -- don't shorten one without the other.
 LEASE_TTL = timedelta(minutes=5)
 
 
