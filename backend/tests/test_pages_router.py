@@ -624,3 +624,172 @@ def test_review_queue_surfaces_an_active_lease_but_not_an_expired_one(client, db
     resp2 = client.get(f"/projects/{project.id}/pages/review-queue", headers=auth_headers(AUTH_SUBJECT))
     item2 = next(i for i in resp2.json() if i["page_id"] == page.id)
     assert item2["leased_by"] is None
+
+
+# --- Per-window leases and the text version check (two windows of the
+# same reviewer used to share one lease and save over each other).
+
+
+def _window(user: str, window: str) -> dict:
+    return {**auth_headers(user), "X-Review-Window": window}
+
+
+def _lease(client, project, page, headers, **params):
+    return client.post(f"/projects/{project.id}/pages/{page.id}/lease", headers=headers, params=params)
+
+
+def _save(client, project, page, headers, text, base_version=None):
+    body = {"lines": [{"n": 1, "text": text, "new_paragraph": True}], "mark_reviewed": False}
+    if base_version is not None:
+        body["base_version"] = base_version
+    return client.put(f"/projects/{project.id}/pages/{page.id}/text", json=body, headers=headers)
+
+
+def test_a_second_window_of_the_same_reviewer_cannot_take_a_held_page_without_taking_over(client, db_session, tmp_path):
+    project, page = _make_page_with_run(db_session, tmp_path, {"lines": [{"n": 1, "text": "Hello"}]})
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    win_a, win_b = _window(AUTH_SUBJECT, "win-a"), _window(AUTH_SUBJECT, "win-b")
+
+    assert _lease(client, project, page, win_a).status_code == 200
+    assert _lease(client, project, page, win_a).status_code == 200  # refreshing its own lease is fine
+
+    resp = _lease(client, project, page, win_b)
+    assert resp.status_code == 409
+    assert resp.headers["X-Conflict"] == "lease_held_by_you"
+
+    # Window A's edits still go through; window B's are refused.
+    assert _save(client, project, page, win_a, "from A").status_code == 200
+    resp = _save(client, project, page, win_b, "from B")
+    assert resp.status_code == 409
+    assert resp.headers["X-Conflict"] == "lease_held_by_you"
+    db_session.refresh(page)
+    assert page.text.text == "from A"
+
+
+def test_taking_over_moves_the_lease_and_locks_out_the_old_window(client, db_session, tmp_path):
+    project, page = _make_page_with_run(db_session, tmp_path, {"lines": [{"n": 1, "text": "Hello"}]})
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    win_a, win_b = _window(AUTH_SUBJECT, "win-a"), _window(AUTH_SUBJECT, "win-b")
+    _lease(client, project, page, win_a)
+
+    assert _lease(client, project, page, win_b, take_over="true").status_code == 200
+
+    resp = _save(client, project, page, win_a, "stale window")
+    assert resp.status_code == 409
+    assert resp.headers["X-Conflict"] == "lease_held_by_you"
+    assert _lease(client, project, page, win_a).headers["X-Conflict"] == "lease_held_by_you"
+    # The old window letting go (closing, idling out) doesn't free the
+    # page the reviewer is now using in window B.
+    client.post(f"/projects/{project.id}/pages/{page.id}/lease/release", headers=win_a)
+    db_session.refresh(page)
+    assert page.lease_window == "win-b"
+    # The beacon release passes the window as a query parameter instead.
+    client.post(f"/projects/{project.id}/pages/{page.id}/lease/release", headers=auth_headers(AUTH_SUBJECT), params={"window": "win-b"})
+    db_session.refresh(page)
+    assert page.leased_by is None
+
+
+def test_take_over_never_takes_a_page_from_another_reviewer(client, db_session, tmp_path):
+    project, page = _make_page_with_run(db_session, tmp_path, {"lines": [{"n": 1, "text": "Hello"}]})
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    _add_member(db_session, "editor-b", project.id, "editor")
+    _lease(client, project, page, _window(AUTH_SUBJECT, "win-a"))
+
+    resp = _lease(client, project, page, _window("editor-b", "win-x"), take_over="true")
+    assert resp.status_code == 409
+    assert resp.headers["X-Conflict"] == "lease_held"
+    assert AUTH_SUBJECT in resp.json()["detail"]
+
+
+def test_a_page_already_marked_reviewed_cannot_be_reopened_for_review(client, db_session, tmp_path):
+    project, page = _make_page_with_run(db_session, tmp_path, {"lines": [{"n": 1, "text": "Hello"}]})
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    win_a = _window(AUTH_SUBJECT, "win-a")
+    _lease(client, project, page, win_a)
+    body = {"lines": [{"n": 1, "text": "done", "new_paragraph": True}], "mark_reviewed": True}
+    assert client.put(f"/projects/{project.id}/pages/{page.id}/text", json=body, headers=win_a).status_code == 200
+
+    # A second window whose queue hasn't caught up yet.
+    resp = _lease(client, project, page, _window(AUTH_SUBJECT, "win-b"))
+    assert resp.status_code == 409
+    assert resp.headers["X-Conflict"] == "not_awaiting_review"
+    assert "already marked reviewed" in resp.json()["detail"]
+
+
+def test_a_save_based_on_an_old_copy_of_the_text_is_refused(client, db_session, tmp_path):
+    project, page = _make_page_with_run(db_session, tmp_path, {"lines": [{"n": 1, "text": "Hello"}]})
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    headers = auth_headers(AUTH_SUBJECT)
+    v0 = client.get(f"/projects/{project.id}/pages/{page.id}", headers=headers).json()["text_version"]
+    assert v0
+
+    resp = _save(client, project, page, headers, "first", base_version=v0)
+    assert resp.status_code == 200
+    v1 = resp.json()["text_version"]
+    assert v1 and v1 != v0
+
+    # Another editor saved on top of v0 too late: refused, text kept.
+    resp = _save(client, project, page, headers, "based on the old copy", base_version=v0)
+    assert resp.status_code == 409
+    assert resp.headers["X-Conflict"] == "stale"
+    db_session.refresh(page)
+    assert page.text.text == "first"
+
+    assert _save(client, project, page, headers, "second", base_version=v1).status_code == 200
+    # An older client that sends no version isn't checked.
+    assert _save(client, project, page, headers, "legacy").status_code == 200
+
+
+def test_the_reading_screen_edit_checks_and_bumps_the_text_version(client, db_session, tmp_path):
+    project, page = _make_page_with_run(db_session, tmp_path, {"lines": [{"n": 1, "text": "Hello"}, {"n": 2, "text": "World"}]})
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    headers = auth_headers(AUTH_SUBJECT)
+    v0 = client.get(f"/projects/{project.id}/pages/{page.id}", headers=headers).json()["text_version"]
+    url = f"/projects/{project.id}/pages/{page.id}/line-range"
+
+    resp = client.put(url, json={"start_line": None, "end_line": None, "text": "Edited", "mark_reviewed": False, "base_version": v0}, headers=headers)
+    assert resp.status_code == 200
+    v1 = resp.json()["text_version"]
+    assert v1 != v0
+
+    # A review window still holding v0 can't overwrite it now.
+    resp = _save(client, project, page, headers, "review window's old copy", base_version=v0)
+    assert resp.status_code == 409
+    assert resp.headers["X-Conflict"] == "stale"
+
+    # Nor can a reading screen that loaded before a review save.
+    v2 = _save(client, project, page, headers, "review save", base_version=v1).json()["text_version"]
+    resp = client.put(url, json={"start_line": None, "end_line": None, "text": "stale", "mark_reviewed": False, "base_version": v1}, headers=headers)
+    assert resp.status_code == 409
+    db_session.refresh(page)
+    assert page.text.version == v2
+
+
+def test_a_new_transcription_result_bumps_the_text_version(db_session, tmp_path):
+    from app.services.transcription_results import attach_transcription
+
+    project, page = _make_page_with_run(db_session, tmp_path, {"lines": [{"n": 1, "text": "Hello"}]})
+    before = page.text.version
+    run = Run(page_id=page.id, engine="cli", model="claude-sonnet-5-5", raw_json={"lines": [{"n": 1, "text": "Re-run"}]})
+    db_session.add(run)
+    db_session.flush()
+    attach_transcription(db_session, page, run, run.raw_json)
+    db_session.commit()
+    db_session.refresh(page)
+    assert page.text.version != before
+
+
+def test_review_queue_says_which_pages_this_window_holds(client, db_session, tmp_path):
+    project, page = _make_page_with_run(db_session, tmp_path, {"lines": [{"n": 1, "text": "Hello"}]})
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    _lease(client, project, page, _window(AUTH_SUBJECT, "win-a"))
+
+    def item(window):
+        resp = client.get(f"/projects/{project.id}/pages/review-queue", headers=_window(AUTH_SUBJECT, window))
+        return next(i for i in resp.json() if i["page_id"] == page.id)
+
+    assert item("win-a")["leased_here"] is True
+    other = item("win-b")
+    assert other["leased_here"] is False
+    assert other["leased_by_name"] == AUTH_SUBJECT
+

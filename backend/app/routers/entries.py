@@ -69,6 +69,7 @@ def list_entries(project_id: str, notebook_id: str, current: CurrentUser = Depen
                     "start_line": ep.start_line,
                     "end_line": ep.end_line,
                     "text": assemble_paragraph_text(seg_lines),
+                    "text_version": page.text.version if page.text else None,
                 }
             )
         out.append(

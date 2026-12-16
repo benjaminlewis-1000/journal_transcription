@@ -142,6 +142,11 @@ class PageLinesUpdate(BaseModel):
 
     lines: list[ReviewLineUpdate]
     mark_reviewed: bool = True
+    # The page_text.version this edit was made against (from the page
+    # detail, or the previous save's response). If the text has changed
+    # since, the save is refused (409) instead of overwriting that change.
+    # None skips the check -- only clients predating it send that.
+    base_version: str | None = None
 
 
 class NonEnglishFlagCreate(BaseModel):
@@ -170,6 +175,9 @@ class EntrySegmentOut(BaseModel):
     start_line: float | None
     end_line: float | None
     text: str
+    # The page's page_text.version when this was read -- sent back as
+    # PageLineRangeUpdate.base_version when saving an edit to it.
+    text_version: str | None = None
 
 
 class EntryOut(BaseModel):
@@ -197,6 +205,8 @@ class PageLineRangeUpdate(BaseModel):
     end_line: float | None
     text: str
     mark_reviewed: bool = True
+    # Same as PageLinesUpdate.base_version (from EntrySegmentOut.text_version).
+    base_version: str | None = None
 
 
 class PersonIn(BaseModel):

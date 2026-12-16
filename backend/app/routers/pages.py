@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import FileResponse
 from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session
@@ -54,63 +54,132 @@ def _get_page_in_project(db: Session, project_id: str, page_id: str) -> Page:
     return page
 
 
-def _assert_lease_free(db: Session, page: Page, current: CurrentUser) -> None:
-    """Guards every edit the review screen can make (line text, flag
-    resolution, date markers) against two reviewers working the same
-    page at once -- the mutation itself races on nothing (SQLite's own
-    transaction serializes it fine either way), this is purely "is it
-    polite for *this* user to be making this change right now." A lease
-    older than LEASE_TTL is treated as abandoned, same as the acquire
-    endpoint below, so a crashed/closed-without-releasing tab doesn't
-    lock a page out forever.
+def review_window(
+    x_review_window: str | None = Header(default=None, alias="X-Review-Window"),
+    window: str | None = None,
+) -> str | None:
+    """The review-screen window a request comes from: every request from
+    the frontend carries a per-window random id in X-Review-Window. The
+    `window` query parameter is for the tab-close release, which goes
+    through sendBeacon and can't set headers. None = a client predating
+    per-window leases (or the CLI/tests), which keeps the old per-person
+    behavior.
     """
-    if page.leased_by is None or page.leased_by == current.user.id:
+    return x_review_window or window
+
+
+# Every 409 from the lease/text endpoints carries one of these in an
+# X-Conflict header, so the review screen can tell its causes apart
+# without parsing the message (detail stays a plain human-readable
+# string, as before):
+#   lease_held           -- another reviewer has the page
+#   lease_held_by_you    -- the same reviewer, in another window
+#   not_awaiting_review  -- the page isn't in the review queue any more
+#   stale                -- the page's text changed since the client read it
+def _conflict(code: str, message: str) -> HTTPException:
+    return HTTPException(status_code=409, detail=message, headers={"X-Conflict": code})
+
+
+def _same_window(page: Page, window: str | None) -> bool:
+    # Either side unknown (an older client, or a lease taken by one)
+    # falls back to the old per-person rule.
+    return window is None or page.lease_window is None or page.lease_window == window
+
+
+def _assert_lease_free(db: Session, page: Page, current: CurrentUser, window: str | None) -> None:
+    """Guards every edit the review screen can make (line text, flag
+    resolution, date markers) against two reviewers -- or two windows of
+    the same reviewer -- working the same page at once. The mutation
+    itself races on nothing (SQLite's own transaction serializes it fine
+    either way); this is "is this window the one working on this page
+    right now." A lease older than LEASE_TTL is treated as abandoned,
+    same as the acquire endpoint below, so a crashed/closed-without-
+    releasing tab doesn't lock a page out forever. An unheld page is
+    editable by anyone (the text version check catches a stale edit).
+    """
+    if page.leased_by is None:
         return
     if page.leased_at is None or datetime.utcnow() - page.leased_at >= LEASE_TTL:
         return
+    if page.leased_by == current.user.id:
+        if _same_window(page, window):
+            return
+        raise _conflict("lease_held_by_you", "You've opened this page in another window -- your change wasn't saved here.")
     holder = db.get(User, page.leased_by)
-    raise HTTPException(
-        status_code=409,
-        detail=f"This page is currently being reviewed by {holder.display_name if holder else 'another user'} -- your change wasn't saved.",
+    raise _conflict(
+        "lease_held",
+        f"This page is currently being reviewed by {holder.display_name if holder else 'another user'} -- your change wasn't saved.",
     )
+
+
+def _assert_text_version(page: Page, base_version: str | None) -> None:
+    """Refuses an edit made against an older copy of the page's text --
+    any writer bumps page_text.version (see models.py), so this catches a
+    change from anywhere: another window, the reading screen, a new
+    transcription result. None (an older client) skips the check."""
+    if base_version is not None and page.text is not None and page.text.version != base_version:
+        raise _conflict("stale", "This page was changed somewhere else since you opened it -- your change wasn't saved.")
 
 
 @router.post("/{page_id}/lease")
 def acquire_lease(
     project_id: str,
     page_id: str,
+    take_over: bool = False,
     current: CurrentUser = Depends(require_project_role("editor")),
+    window: str | None = Depends(review_window),
     db: Session = Depends(get_db),
 ):
-    """Acquires the review-screen lease on this page, or refreshes it if
-    the caller already holds it (the review screen calls this both on
-    first opening a page and periodically while the user is active on
-    it -- see useActivityHeartbeat's optional page-lease refresh). The
-    conditional UPDATE's WHERE clause is what actually prevents two
-    reviewers from both landing on the same page: whichever request's
-    UPDATE commits first changes leased_by, so the second one's WHERE
+    """Acquires the review-screen lease on this page for the calling
+    window, or refreshes it if that window already holds it (the review
+    screen calls this on opening a page, once a minute while the
+    reviewer is active, and when its window comes back to the front).
+    The conditional UPDATE's WHERE clause is what actually prevents two
+    windows from both landing on the same page: whichever request's
+    UPDATE commits first changes the holder, so the second one's WHERE
     clause no longer matches and it affects zero rows -- no separate
     locking needed, and no race window between "check if it's free" and
     "take it" the way a plain read-then-write would have.
+
+    `take_over=true` moves the caller's *own* lease from another of
+    their windows to this one (the review screen does that when you
+    click a page open elsewhere, after that window has saved and let go,
+    or hasn't answered). It never takes a page from another reviewer.
+
+    Refused for a page that isn't waiting for review any more (marked
+    reviewed in another window, bulk-approved, sent back for
+    re-transcription) -- a queue that hasn't caught up yet must not
+    reopen it. Returns the page's current text version, so the screen
+    can tell whether its copy of the page is still current.
     """
-    _get_page_in_project(db, project_id, page_id)
+    page = _get_page_in_project(db, project_id, page_id)
+    if page.status != "transcribed":
+        message = "This page was already marked reviewed." if page.status == "reviewed" else "This page isn't waiting for review any more."
+        raise _conflict("not_awaiting_review", message)
     now = datetime.utcnow()
     stale_cutoff = now - LEASE_TTL
+    mine = Page.leased_by == current.user.id
+    if window is None or take_over:
+        mine_here = mine
+    else:
+        mine_here = mine & or_(Page.lease_window.is_(None), Page.lease_window == window)
     result = db.execute(
         update(Page)
         .where(Page.id == page_id)
-        .where(or_(Page.leased_by.is_(None), Page.leased_by == current.user.id, Page.leased_at < stale_cutoff))
-        .values(leased_by=current.user.id, leased_at=now)
+        .where(or_(Page.leased_by.is_(None), Page.leased_at < stale_cutoff, mine_here))
+        .values(leased_by=current.user.id, lease_window=window, leased_at=now)
     )
     db.commit()
+    db.refresh(page)
     if result.rowcount == 0:
-        holder = db.get(Page, page_id)
-        holder_user = db.get(User, holder.leased_by) if holder else None
-        raise HTTPException(
-            status_code=409,
-            detail=f"This page is already being reviewed by {holder_user.display_name if holder_user else 'another user'}.",
+        if page.leased_by == current.user.id:
+            raise _conflict("lease_held_by_you", "You have this page open in another window.")
+        holder_user = db.get(User, page.leased_by) if page.leased_by else None
+        raise _conflict(
+            "lease_held",
+            f"This page is already being reviewed by {holder_user.display_name if holder_user else 'another user'}.",
         )
-    return {"ok": True}
+    return {"ok": True, "text_version": page.text.version if page.text else None}
 
 
 @router.post("/{page_id}/lease/release")
@@ -118,20 +187,24 @@ def release_lease(
     project_id: str,
     page_id: str,
     current: CurrentUser = Depends(require_project_role("editor")),
+    window: str | None = Depends(review_window),
     db: Session = Depends(get_db),
 ):
-    """Releases the caller's own lease early (navigating away from the
-    page within the review screen, or leaving the route entirely) so
-    the page is immediately available to someone else instead of sitting
-    greyed-out for up to LEASE_TTL for no reason. A no-op, not an error,
-    if the caller doesn't currently hold it (already released, already
-    expired and taken by someone else, or never acquired) -- the review
-    screen fires this unconditionally on unmount/navigation without
-    first checking which case it is.
+    """Releases the calling window's own lease early (navigating away from
+    the page within the review screen, leaving the route, closing the
+    tab) so the page is immediately available to someone else instead of
+    sitting greyed-out for up to LEASE_TTL for no reason. A no-op, not
+    an error, if this window doesn't currently hold it (already
+    released, expired and taken by someone else, moved to another of the
+    reviewer's windows, or never acquired) -- the review screen fires
+    this unconditionally on unmount/navigation without first checking
+    which case it is. Only this window's lease: closing an old window
+    must not free a page the same reviewer is using in another one.
     """
     page = _get_page_in_project(db, project_id, page_id)
-    if page.leased_by == current.user.id:
+    if page.leased_by == current.user.id and _same_window(page, window):
         page.leased_by = None
+        page.lease_window = None
         page.leased_at = None
         db.commit()
     return {"ok": True}
@@ -290,6 +363,7 @@ def review_queue(
     project_id: str,
     notebook_id: str | None = None,
     current: CurrentUser = Depends(require_project_role("editor")),
+    window: str | None = Depends(review_window),
     db: Session = Depends(get_db),
 ):
     """Every page not yet explicitly marked reviewed, for the transcription
@@ -346,9 +420,9 @@ def review_queue(
     # anyone take it at that point regardless).
     stale_cutoff = datetime.utcnow() - LEASE_TTL
     leases_by_page = {
-        row.page_id: (row.leased_by, row.display_name)
+        row.page_id: (row.leased_by, row.display_name, row.lease_window)
         for row in (
-            db.query(Page.id.label("page_id"), Page.leased_by, User.display_name)
+            db.query(Page.id.label("page_id"), Page.leased_by, User.display_name, Page.lease_window)
             .join(User, User.id == Page.leased_by)
             .filter(Page.id.in_(page_ids), Page.leased_by.isnot(None), Page.leased_at >= stale_cutoff)
             .all()
@@ -356,7 +430,7 @@ def review_queue(
     }
     out = []
     for page in pages:
-        leased_by, leased_by_name = leases_by_page.get(page.id, (None, None))
+        leased_by, leased_by_name, lease_window = leases_by_page.get(page.id, (None, None, None))
         out.append({
             "page_id": page.id,
             "image_path": page.image_path,
@@ -364,6 +438,9 @@ def review_queue(
             "model": models_by_page.get(page.id),
             "leased_by": leased_by,
             "leased_by_name": leased_by_name,
+            # Held by the calling window itself -- so the screen can tell
+            # "open in your other window" from its own page.
+            "leased_here": leased_by == current.user.id and window is not None and lease_window == window,
         })
     return out
 
@@ -381,7 +458,7 @@ def get_page(project_id: str, page_id: str, current: CurrentUser = Depends(requi
 
 
 @router.put("/{page_id}/text")
-def update_text(project_id: str, page_id: str, body: PageLinesUpdate, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+def update_text(project_id: str, page_id: str, body: PageLinesUpdate, current: CurrentUser = Depends(require_project_role("editor")), window: str | None = Depends(review_window), db: Session = Depends(get_db)):
     """A human edit, submitted as the per-line review state. Reassembled
     into paragraph-flowed text (assemble_paragraph_text) for
     page_text.text, which is what export/stitching actually consumes --
@@ -406,18 +483,21 @@ def update_text(project_id: str, page_id: str, body: PageLinesUpdate, current: C
     reviewed and pulled it out of the queue.
     """
     page = _get_page_in_project(db, project_id, page_id)
-    _assert_lease_free(db, page, current)
+    _assert_lease_free(db, page, current, window)
 
     if page.text is None:
         raise HTTPException(status_code=400, detail="page has no transcription run yet")
-    page.text.text = assemble_paragraph_text([line.model_dump() for line in body.lines])
-    page.text.lines_json = [line.model_dump() for line in body.lines]
+    _assert_text_version(page, body.base_version)
+    lines = [line.model_dump() for line in body.lines]
+    page.text.text = assemble_paragraph_text(lines)
+    page.text.lines_json = lines
     page.text.edited_by_human = True
     page.text.edited_by_user_id = current.user.id
     if body.mark_reviewed:
         page.status = "reviewed"
     db.commit()
-    return {"ok": True}
+    # The new version, for the next save from this window to be based on.
+    return {"ok": True, "text_version": page.text.version}
 
 
 @router.put("/{page_id}/line-range")
@@ -450,12 +530,13 @@ def update_line_range(
     """
     # No lease check here, unlike the review-screen mutations below --
     # this is the reading screen's own edit-in-place path (EntryReader.tsx),
-    # a different editor entirely with no lease UI, so enforcing one would
-    # just produce an inexplicable 409 with no way for that screen to
-    # explain or resolve it.
+    # a different editor entirely with no lease UI. The text version check
+    # still applies, so neither this nor a review-screen window can
+    # overwrite a change the other made after it loaded the page.
     page = _get_page_in_project(db, project_id, page_id)
     if page.text is None:
         raise HTTPException(status_code=400, detail="page has no transcription run yet")
+    _assert_text_version(page, body.base_version)
 
     lines = effective_lines(page)
     before = [l for l in lines if body.start_line is not None and l["n"] < body.start_line]
@@ -481,11 +562,11 @@ def update_line_range(
     # reload already reflects the edit, rather than showing stale text
     # until someone happens to hit "Re-stitch" themselves.
     stitch_notebook(db, page.notebook)
-    return {"ok": True}
+    return {"ok": True, "text_version": page.text.version}
 
 
 @router.post("/{page_id}/flags/{span_id}/resolve")
-def resolve_flag(project_id: str, page_id: str, span_id: str, body: FlagResolve, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+def resolve_flag(project_id: str, page_id: str, span_id: str, body: FlagResolve, current: CurrentUser = Depends(require_project_role("editor")), window: str | None = Depends(review_window), db: Session = Depends(get_db)):
     """Records the human's decision on this one flagged span -- it does
     *not* splice the resolution into the page's actual line text or
     page_text.text. The review UI is responsible for applying the
@@ -496,7 +577,7 @@ def resolve_flag(project_id: str, page_id: str, span_id: str, body: FlagResolve,
     the page's text is actually saved.
     """
     page = _get_page_in_project(db, project_id, page_id)
-    _assert_lease_free(db, page, current)
+    _assert_lease_free(db, page, current, window)
     span = db.get(Span, span_id)
     if span is None or span.run.page_id != page_id:
         raise HTTPException(status_code=404)
@@ -515,7 +596,7 @@ def resolve_flag(project_id: str, page_id: str, span_id: str, body: FlagResolve,
 
 
 @router.post("/{page_id}/flags/non-english")
-def create_non_english_flag(project_id: str, page_id: str, body: NonEnglishFlagCreate, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+def create_non_english_flag(project_id: str, page_id: str, body: NonEnglishFlagCreate, current: CurrentUser = Depends(require_project_role("editor")), window: str | None = Depends(review_window), db: Session = Depends(get_db)):
     """A human tagging a word/phrase the model's own `non_english`
     detection didn't catch at all (confirmed on a real page: a Portuguese
     word that also happens to be a valid English word, read as English
@@ -523,7 +604,7 @@ def create_non_english_flag(project_id: str, page_id: str, body: NonEnglishFlagC
     this works on a word that was never flagged for anything else.
     """
     page = _get_page_in_project(db, project_id, page_id)
-    _assert_lease_free(db, page, current)
+    _assert_lease_free(db, page, current, window)
     accepted_run = next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
     if accepted_run is None:
         raise HTTPException(status_code=400, detail="page has no accepted transcription yet")
@@ -563,7 +644,7 @@ def create_non_english_flag(project_id: str, page_id: str, body: NonEnglishFlagC
 
 
 @router.post("/{page_id}/date-markers", response_model=DateMarkerOut)
-def create_date_marker(project_id: str, page_id: str, body: DateMarkerIn, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+def create_date_marker(project_id: str, page_id: str, body: DateMarkerIn, current: CurrentUser = Depends(require_project_role("editor")), window: str | None = Depends(review_window), db: Session = Depends(get_db)):
     """A human-confirmed date, anchored to one line of this page --
     stitch.py reads these (not the model's own per-page date_header) as
     the only source of entry-boundary dates, so a page can carry any
@@ -573,7 +654,7 @@ def create_date_marker(project_id: str, page_id: str, body: DateMarkerIn, curren
     the same action from the human's side.
     """
     page = _get_page_in_project(db, project_id, page_id)
-    _assert_lease_free(db, page, current)
+    _assert_lease_free(db, page, current, window)
     existing = db.query(DateMarker).filter_by(page_id=page_id, line_n=body.line_n).one_or_none()
     if existing is not None:
         existing.date = body.date
@@ -594,9 +675,9 @@ def list_date_markers(project_id: str, page_id: str, current: CurrentUser = Depe
 
 
 @router.delete("/{page_id}/date-markers/{marker_id}")
-def delete_date_marker(project_id: str, page_id: str, marker_id: str, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+def delete_date_marker(project_id: str, page_id: str, marker_id: str, current: CurrentUser = Depends(require_project_role("editor")), window: str | None = Depends(review_window), db: Session = Depends(get_db)):
     page = _get_page_in_project(db, project_id, page_id)
-    _assert_lease_free(db, page, current)
+    _assert_lease_free(db, page, current, window)
     marker = db.get(DateMarker, marker_id)
     if marker is None or marker.page_id != page_id:
         raise HTTPException(status_code=404)

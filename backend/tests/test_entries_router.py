@@ -123,3 +123,25 @@ def test_list_entries_includes_per_page_segments_for_editing(client, db_session)
     assert entry["segments"][1]["text"] == "Second page."
     assert entry["segments"][1]["start_line"] is None
     assert entry["segments"][1]["end_line"] is None
+
+
+def test_entry_segments_carry_each_pages_text_version(client, db_session):
+    # Sent back as base_version when the reading screen saves a segment,
+    # so its edit can't overwrite a review-screen save made after it loaded.
+    project = Project(name="p", source_type="local", source_path_or_folder_id="/x")
+    db_session.add(project)
+    db_session.flush()
+    notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")
+    db_session.add(notebook)
+    db_session.flush()
+    _add_member(db_session, AUTH_SUBJECT, project.id, "viewer")
+
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "First."}]}, "First.")
+    _add_marker(db_session, p0, 1, "2010-03-25")
+    p1 = _add_page(db_session, notebook, 1, {"lines": [{"n": 1, "text": "Second."}]}, "Second.")
+    stitch_notebook(db_session, notebook)
+
+    resp = client.get(f"/projects/{project.id}/notebooks/{notebook.id}/entries", headers=auth_headers(AUTH_SUBJECT))
+    segments = resp.json()[0]["segments"]
+    assert [s["text_version"] for s in segments] == [p0.text.version, p1.text.version]
+    assert p0.text.version and p0.text.version != p1.text.version

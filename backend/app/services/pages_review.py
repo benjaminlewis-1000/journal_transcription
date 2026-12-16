@@ -515,6 +515,8 @@ def build_review_detail(db: Session, page: Page) -> dict:
         "page_id": page.id,
         "image_path": page.image_path,
         "status": page.status,
+        # Sent back with each save as base_version (see PageLinesUpdate).
+        "text_version": page.text.version if page.text else None,
         "lines": lines,
         "flags": flags,
         "model": accepted_run.model if accepted_run else None,

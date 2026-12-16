@@ -12,8 +12,9 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    event,
 )
-from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.orm import Mapped, mapped_column, object_session, relationship
 
 from app.db import Base
 
@@ -263,6 +264,13 @@ class Page(Base):
     # stale leased_by/leased_at pair sitting here is normal, not a bug.
     leased_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     leased_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Which of leased_by's browser windows holds the lease (a random id
+    # each review-screen window sends as X-Review-Window). The lease is
+    # per window, not per person: the same reviewer with the page open in
+    # two windows would otherwise have both saving whole-page line arrays
+    # over each other. None = taken by a client that predates this column
+    # (treated as matching any window of the same user).
+    lease_window: Mapped[str | None] = mapped_column(String, nullable=True)
 
     __table_args__ = (UniqueConstraint("notebook_id", "seq", name="uq_page_seq_per_notebook"),)
 
@@ -484,8 +492,25 @@ class PageText(Base):
     edited_by_human: Mapped[bool] = mapped_column(Boolean, default=False)
     edited_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # Changes on every write to this row (see _bump_page_text_version
+    # below), so an editor can say which version its edit started from and
+    # have it refused if the text has changed since -- whoever changed it
+    # (another window, the reading screen, a new transcription result).
+    # A random value rather than a counter: a row deleted and recreated
+    # must never repeat a version a client is still holding. Nullable in
+    # the DB only because the column was added later (backfilled then).
+    version: Mapped[str] = mapped_column(String, nullable=True, default=_uuid)
 
     page: Mapped["Page"] = relationship(back_populates="text")
+
+
+@event.listens_for(PageText, "before_update")
+def _bump_page_text_version(mapper, connection, target: PageText) -> None:
+    # before_update also fires for rows that are merely "dirty" with no
+    # net column change -- only a real change gets a new version.
+    session = object_session(target)
+    if session is not None and session.is_modified(target, include_collections=False):
+        target.version = _uuid()
 
 
 class Entry(Base):
