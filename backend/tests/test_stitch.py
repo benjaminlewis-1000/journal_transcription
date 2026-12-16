@@ -325,3 +325,32 @@ def test_manual_date_marker_survives_a_re_stitch(db_session):
     entry = db_session.query(Entry).one()
     assert entry.date == date(2010, 3, 25)
     assert entry.date_source == "manual"
+
+
+def test_stitch_skips_a_blank_page_instead_of_making_it_an_entry(db_session):
+    # Confirmed live: Journal 1's blank inside cover (reviewed, zero lines)
+    # became an empty, undated first entry.
+    notebook = _setup_notebook(db_session)
+    _add_page(db_session, notebook, 0, {"lines": []}, "")
+    p1 = _add_page(db_session, notebook, 1, {"lines": [{"n": 1, "text": "First real entry."}]}, "First real entry.")
+    _add_marker(db_session, p1, 1, "2010-03-25")
+
+    entries = stitch_notebook(db_session, notebook)
+
+    assert [e.text for e in entries] == ["First real entry."]
+    assert entries[0].date == date(2010, 3, 25)
+
+
+def test_stitch_carries_an_entry_across_a_blank_page_without_an_empty_segment(db_session):
+    notebook = _setup_notebook(db_session)
+    p0 = _add_page(db_session, notebook, 0, {"lines": [{"n": 1, "text": "Before the blank page."}]}, "Before the blank page.")
+    _add_marker(db_session, p0, 1, "2010-03-25")
+    blank = _add_page(db_session, notebook, 1, {"lines": []}, "")
+    _add_page(db_session, notebook, 2, {"lines": [{"n": 1, "text": "After it."}]}, "After it.")
+
+    entries = stitch_notebook(db_session, notebook)
+
+    assert len(entries) == 1
+    assert entries[0].date == date(2010, 3, 25)
+    assert "Before the blank page." in entries[0].text and "After it." in entries[0].text
+    assert blank.id not in [ep.page_id for ep in entries[0].entry_pages]

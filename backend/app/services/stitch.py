@@ -161,6 +161,14 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
         page_text: PageText | None = page.text
         if page_text is None:
             continue
+        # A blank page (an inside cover, a skipped page) contributes
+        # nothing: it doesn't open an entry of its own -- confirmed live,
+        # Journal 1's blank inside cover became an empty, undated first
+        # entry -- or add an empty segment to the open one. It isn't a gap
+        # either (prev_seq is already updated above), so the entry before
+        # it can carry on after it, date and all.
+        if not page_text.text.strip():
+            continue
         lines = effective_lines(page)
         markers = sorted(page.date_markers, key=lambda m: m.line_n)
         page_json = _latest_page_json(page)
