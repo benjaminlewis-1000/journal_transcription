@@ -105,6 +105,29 @@ _CREDENTIAL_TARGETS = {
 }
 
 
+def _own_secrets_target(path: str, user_id: str) -> Path:
+    """`path` resolved, provided it's inside this admin's own
+    per_admin_secrets_dir -- otherwise a 400 and nothing is written.
+    SettingsUpdate no longer accepts the path fields at all (audit
+    2026-12-15 #7), so this only bites a leftover per-admin override from
+    before that, or a hand-edited overrides file: an upload must never be
+    able to overwrite another admin's credential or an arbitrary file the
+    api can write. Looked up through the module (not imported by name) so
+    tests that redirect per_admin_secrets_dir into tmp_path apply here too.
+    """
+    from app import config
+
+    target = Path(path).resolve()
+    root = config.per_admin_secrets_dir(user_id).resolve()
+    if not target.is_relative_to(root):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Refusing to write a credential outside your own secrets directory ({root}); "
+            f"a settings override points this file at {target}.",
+        )
+    return target
+
+
 @router.post("/google-credential")
 async def upload_google_credential(
     kind: str,
@@ -141,7 +164,7 @@ async def upload_google_credential(
     except json.JSONDecodeError:
         raise HTTPException(status_code=400, detail="Uploaded file is not valid JSON")
 
-    target = Path(getattr(get_settings(current.user.id), field))
+    target = _own_secrets_target(getattr(get_settings(current.user.id), field), current.user.id)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(contents)
     return {"ok": True, "path": str(target)}
@@ -177,7 +200,7 @@ async def upload_claude_credential(file: UploadFile = File(...), current: Curren
     if "claudeAiOauth" not in parsed:
         raise HTTPException(status_code=400, detail="Doesn't look like a claude .credentials.json file (missing claudeAiOauth)")
 
-    target = Path(get_settings(current.user.id).claude_credentials_file)
+    target = _own_secrets_target(get_settings(current.user.id).claude_credentials_file, current.user.id)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(contents)
     # Optimistic: a fresh upload is the admin's own fix for exactly the

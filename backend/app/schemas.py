@@ -1,6 +1,6 @@
 from datetime import date, datetime
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 class ProjectCreate(BaseModel):
@@ -215,16 +215,24 @@ class SettingsUpdate(BaseModel):
     field the client never sent isn't mistaken for "clear this to empty".
     Send an explicit "" to actually clear a string field (e.g. the
     Anthropic key).
+
+    Deliberately absent (audit 2026-12-15 #7), and rejected with a 422
+    rather than silently ignored (`extra="forbid"`):
+    - the credential *path* fields (google_service_account_file,
+      google_oauth_client_secret_file, google_oauth_token_cache,
+      claude_credentials_file): they're derived per admin under
+      per_admin_secrets_dir(), and letting an admin set them meant
+      reading another admin's credential or pointing the upload
+      endpoints at any file the api can write (e.g. the database).
+    - the app-wide auth fields (authelia_*_header, journal_admin_group):
+      env-only, like authelia_verify_url already was. Any admin could
+      otherwise lock everyone out, or set the admin group to one every
+      user is in. The settings page shows them read-only.
     """
 
-    authelia_user_header: str | None = None
-    authelia_groups_header: str | None = None
-    authelia_email_header: str | None = None
-    journal_admin_group: str | None = None
+    model_config = ConfigDict(extra="forbid")
+
     google_auth_mode: str | None = None
-    google_service_account_file: str | None = None
-    google_oauth_client_secret_file: str | None = None
-    google_oauth_token_cache: str | None = None
     anthropic_api_key: str | None = None
     journal_default_engine: str | None = None
     journal_default_model: str | None = None

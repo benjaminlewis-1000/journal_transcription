@@ -348,7 +348,14 @@ note above). This keeps the same trust boundary the app already had
 (secrets on disk, not in SQLite) while still giving a real UI. The three
 bootstrap fields (`journal_secret_key`, `journal_data_dir`,
 `journal_database_url`) are excluded from both whitelists since they have
-to exist before any overrides file's own location is even known. Google
+to exist before any overrides file's own location is even known. Being in
+a whitelist only means an overrides file *may* set a field; what the web
+UI can change is `SettingsUpdate` (`app/schemas.py`, `extra="forbid"`).
+That deliberately leaves out the credential path fields (derived per
+admin) and the app-wide auth fields (Authelia header names, admin group:
+env-only, shown read-only in Settings), since any admin could otherwise
+read another admin's credential or lock everyone out (audit 2026-12-15
+#7). Don't add either back. Google
 credential *files* (JSON blobs, not key=value) go through a separate
 upload endpoint that writes to `per_admin_secrets_dir(user_id)` — same
 file a manual `scp` would produce, just namespaced per admin — and

@@ -3,6 +3,7 @@ import {
   Badge,
   Button,
   Checkbox,
+  Code,
   FileInput,
   Group,
   NumberInput,
@@ -553,27 +554,15 @@ export default function SettingsPage() {
       <Stack gap="sm">
         <Title order={4}>Authelia</Title>
         <Text size="sm" c="dimmed">
-          Header names Authelia's verify response returns, and which Authelia group grants admin access here. Only
-          change these if your Authelia setup differs from the default.
+          Header names Authelia's verify response returns, and which Authelia group grants admin access here. Shown for
+          reference only: they apply to every admin, so they're set in the server's <Code>.env</Code> (
+          <Code>AUTHELIA_USER_HEADER</Code>, <Code>AUTHELIA_GROUPS_HEADER</Code>, <Code>AUTHELIA_EMAIL_HEADER</Code>,{" "}
+          <Code>JOURNAL_ADMIN_GROUP</Code>) and take effect once the containers are recreated.
         </Text>
-        <TextInput
-          label="User header"
-          defaultValue={settings.authelia_user_header}
-          onBlur={(e) => e.target.value !== settings.authelia_user_header && save({ authelia_user_header: e.target.value })}
-          w={260}
-        />
-        <TextInput
-          label="Groups header"
-          defaultValue={settings.authelia_groups_header}
-          onBlur={(e) => e.target.value !== settings.authelia_groups_header && save({ authelia_groups_header: e.target.value })}
-          w={260}
-        />
-        <TextInput
-          label="Admin group"
-          defaultValue={settings.journal_admin_group}
-          onBlur={(e) => e.target.value !== settings.journal_admin_group && save({ journal_admin_group: e.target.value })}
-          w={260}
-        />
+        <TextInput label="User header" value={settings.authelia_user_header} readOnly variant="filled" w={260} />
+        <TextInput label="Groups header" value={settings.authelia_groups_header} readOnly variant="filled" w={260} />
+        <TextInput label="Email header" value={settings.authelia_email_header} readOnly variant="filled" w={260} />
+        <TextInput label="Admin group" value={settings.journal_admin_group} readOnly variant="filled" w={260} />
       </Stack>
     </Stack>
   );

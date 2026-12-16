@@ -359,3 +359,71 @@ def test_claude_cli_check_records_credential_error_on_failure(client, db_session
     assert resp.status_code == 200
     assert resp.json()["ok"] is False
     assert client.get("/admin/settings", headers=headers).json()["cli_credential_error"] == "Not logged in · Please run /login"
+
+
+# --- audit 2026-12-15 #7: credential paths and app-wide auth fields are
+# not editable through PUT /admin/settings, and uploads never write
+# outside the uploading admin's own secrets directory.
+
+
+def test_settings_update_rejects_credential_path_fields(client, db_session, monkeypatch, tmp_path):
+    from app.config import Settings
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    headers = auth_headers("root", "journal-admins")
+    before = client.get("/admin/settings", headers=headers).json()
+    for field in ("google_service_account_file", "google_oauth_client_secret_file", "google_oauth_token_cache", "claude_credentials_file"):
+        resp = client.put("/admin/settings", json={field: str(tmp_path / "journal.db")}, headers=headers)
+        assert resp.status_code == 422, field
+    after = client.get("/admin/settings", headers=headers).json()
+    for field in ("google_service_account_file", "google_oauth_client_secret_file", "google_oauth_token_cache"):
+        assert after[field] == before[field]
+
+
+def test_settings_update_rejects_app_wide_auth_fields(client, db_session, monkeypatch, tmp_path):
+    from app.config import Settings, get_settings
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    headers = auth_headers("root", "journal-admins")
+    for field in ("journal_admin_group", "authelia_user_header", "authelia_groups_header", "authelia_email_header"):
+        resp = client.put("/admin/settings", json={field: "everyone"}, headers=headers)
+        assert resp.status_code == 422, field
+    assert get_settings().journal_admin_group == "journal-admins"
+    assert not (tmp_path / "settings_overrides.json").exists()
+    # Still shown (read-only) on the settings page.
+    view = client.get("/admin/settings", headers=headers).json()
+    assert view["journal_admin_group"] == "journal-admins"
+    assert view["authelia_user_header"]
+
+
+def test_upload_refuses_a_leftover_path_override_outside_own_secrets_dir(client, db_session, monkeypatch, tmp_path):
+    """A per-admin overrides file can still carry a path field from before
+    SettingsUpdate stopped accepting them (or from a hand edit) -- the
+    upload must not follow it outside this admin's own directory."""
+    from app.config import Settings, write_overrides
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    monkeypatch.setattr("app.config.per_admin_secrets_dir", lambda user_id: tmp_path / "secrets" / user_id)
+    headers = auth_headers("root", "journal-admins")
+    owner_id = client.get("/me", headers=headers).json()["id"]
+    victim = tmp_path / "secrets" / "other-admin" / "google_service_account.json"
+    victim.parent.mkdir(parents=True)
+    victim.write_text('{"type": "service_account", "project_id": "theirs"}')
+    escaping = tmp_path / "secrets" / owner_id / ".." / "other-admin" / "claude_credentials.json"
+    write_overrides({"google_service_account_file": str(victim), "claude_credentials_file": str(escaping)}, owner_id)
+
+    resp = client.post(
+        "/admin/settings/google-credential?kind=service_account&acknowledged_shared_credential=true",
+        files={"file": ("sa.json", io.BytesIO(b'{"type": "service_account", "project_id": "mine"}'), "application/json")},
+        headers=headers,
+    )
+    assert resp.status_code == 400
+    assert "theirs" in victim.read_text()
+
+    resp = client.post(
+        "/admin/settings/claude-credential",
+        files={"file": ("creds.json", io.BytesIO(b'{"claudeAiOauth": {"accessToken": "x"}}'), "application/json")},
+        headers=headers,
+    )
+    assert resp.status_code == 400
+    assert not (tmp_path / "secrets" / "other-admin" / "claude_credentials.json").exists()

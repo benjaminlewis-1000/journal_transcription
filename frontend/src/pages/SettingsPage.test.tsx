@@ -73,6 +73,25 @@ describe("SettingsPage", () => {
     expect(await screen.findByText(/ending in ...6789/)).toBeInTheDocument();
   });
 
+  it("shows the app-wide Authelia fields read-only and never saves them", async () => {
+    // Env-only since audit 2026-12-15 #7: the backend rejects them on PUT.
+    vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+
+    const adminGroup = await screen.findByLabelText("Admin group");
+    expect(adminGroup).toHaveValue("admins");
+    expect(adminGroup).toHaveAttribute("readonly");
+    for (const label of ["User header", "Groups header", "Email header"]) {
+      expect(screen.getByLabelText(label)).toHaveAttribute("readonly");
+    }
+    await user.type(adminGroup, "everyone");
+    await user.tab();
+    expect(adminGroup).toHaveValue("admins");
+    expect(api.updateSettings).not.toHaveBeenCalled();
+  });
+
   it("saves the daily call cap only once, on blur -- not on every keystroke", async () => {
     vi.mocked(api.getSettings).mockResolvedValue(BASE_SETTINGS);
     vi.mocked(api.updateSettings).mockResolvedValue({ ...BASE_SETTINGS, cli_max_calls_per_day: 50 });
