@@ -16,6 +16,16 @@ file-naming scheme, bulk engine choice, split auto-approve threshold, etc.)
 live in the build outline doc this scaffold was generated from, not in this
 file — ask the user for it if you need that context.
 
+## Open audit findings
+
+`docs/AUDIT_2026-12-15.md` is the working checklist from a full audit
+(data-integrity, isolation, reliability and performance findings, each
+marked with how it was verified). Check it before touching the areas it
+covers. Its reproductions live in `backend/tests/test_audit_2026_12_15.py`
+as strict-xfail tests. A fix makes its test start passing, which fails
+the suite until that test's `@audit(...)` marker is removed and the box
+in the doc is ticked.
+
 ## Batch API spend is explicit-opt-in-only
 
 A Batch API call (real per-token Anthropic spend) must never be triggered
