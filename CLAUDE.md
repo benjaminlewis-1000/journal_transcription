@@ -148,10 +148,17 @@ a window that doesn't hold the page, and every such 409 carries an
 `X-Conflict` code (`lease_held`, `lease_held_by_you`,
 `not_awaiting_review`, `stale`) that the screen maps to its lock banner.
 Windows in the same browser coordinate over `utils/reviewChannel.ts`
-(lock on "taken", hand a page over on request, drop reviewed pages). A new
-page-mutating endpoint on the review screen needs `_assert_lease_free(...,
-window)`; a new writer of page text needs nothing extra (the version bump
-is automatic), but a new *editor* of page text should send `base_version`.
+(lock on "taken", hand a page over on request, drop reviewed pages, take a
+page back when it's "released"). A new page-mutating endpoint needs
+`_assert_lease_free(..., window)` -- the reading screen's line-range edit
+uses it too (`reading_screen=True`), so it's refused while the page is open
+on the review screen. A new writer of page text needs nothing extra (the
+version bump is automatic), but a new *editor* of page text should send
+`base_version`. To tell whether a copy of a page the screen already holds
+(e.g. the prefetched next page) is still current, compare
+`review_version` (`pages_review.review_version`: a fingerprint of text
+version, flags and date markers, computed per request), not
+`text_version`, which misses flag/date changes.
 
 Whenever a field has a sensible way to enumerate its valid options (a
 fixed list, or one derivable at runtime like the IANA timezone database
