@@ -416,7 +416,8 @@ export const api = {
     projectId: string,
     pageId: string,
     spanId: string,
-    resolution: { acceptAlt?: number; customText?: string; lang?: string } = {}
+    // `clearLang` removes the span's language tag (`lang` can only set one).
+    resolution: { acceptAlt?: number; customText?: string; lang?: string; clearLang?: boolean } = {}
   ) =>
     request(`/projects/${projectId}/pages/${pageId}/flags/${spanId}/resolve`, {
       method: "POST",
@@ -424,6 +425,7 @@ export const api = {
         accept_alt: resolution.acceptAlt ?? null,
         custom_text: resolution.customText ?? null,
         lang: resolution.lang ?? null,
+        clear_lang: resolution.clearLang ?? false,
       }),
     }),
   // Tags a word/phrase as intentionally non-English independent of any

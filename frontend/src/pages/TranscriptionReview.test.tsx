@@ -52,6 +52,7 @@ describe("TranscriptionReview", () => {
     vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true });
     vi.mocked(api.releasePageLease).mockResolvedValue({ ok: true });
     vi.mocked(api.releasePageLeaseBeacon).mockReturnValue(undefined);
+    vi.mocked(api.updatePageText).mockResolvedValue({ ok: true });
   });
 
   it("opens a queued page and shows its lines with the flagged word highlighted", async () => {
@@ -148,9 +149,18 @@ describe("TranscriptionReview", () => {
     await openQueuePage(/pg1/);
     await user.click(await screen.findByText("wrld"));
 
+    // The box starts as the line's own text, offered as-is.
+    expect(await screen.findByDisplayValue("wrld")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Accept as-is" })).toBeInTheDocument();
+
+    // Picking an alternative fills the box rather than applying it...
     const altButton = await screen.findByRole("button", { name: "world" });
     await user.click(altButton);
+    expect(screen.getByDisplayValue("world")).toBeInTheDocument();
+    expect(api.resolveFlag).not.toHaveBeenCalled();
 
+    // ...and the box's button applies it.
+    await user.click(screen.getByRole("button", { name: "Use this" }));
     await waitFor(() => expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: 0, customText: undefined }));
     expect(await screen.findByText("world")).toBeInTheDocument();
     expect(screen.queryByText("wrld")).not.toBeInTheDocument();
@@ -176,6 +186,7 @@ describe("TranscriptionReview", () => {
 
     await user.click(await screen.findByText("wrld"));
     await user.click(await screen.findByRole("button", { name: "world" }));
+    await user.click(screen.getByRole("button", { name: "Use this" }));
     await waitFor(() => expect(api.resolveFlag).toHaveBeenCalled());
     expect(saveButton).toBeDisabled(); // flag resolved, but the date candidate is still unaddressed
 
@@ -231,6 +242,7 @@ describe("TranscriptionReview", () => {
     expect(screen.getByText("wrld")).toBeInTheDocument();
     await user.click(screen.getByText("wrld"));
     await user.click(await screen.findByRole("button", { name: "world" }));
+    await user.click(screen.getByRole("button", { name: "Use this" }));
     expect(await screen.findByText("world")).toBeInTheDocument();
   });
 
@@ -407,6 +419,7 @@ describe("TranscriptionReview", () => {
 
     await user.click(flaggedSpan);
     await user.click(await screen.findByRole("button", { name: "L.D!" }));
+    await user.click(screen.getByRole("button", { name: "Use this" }));
 
     await waitFor(() => expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: 1, customText: undefined }));
 
@@ -461,6 +474,7 @@ describe("TranscriptionReview", () => {
     expect(screen.getByText(/odd phrase for this context/)).toBeInTheDocument();
 
     await user.click(await screen.findByRole("button", { name: "Fennel Singing" }));
+    await user.click(screen.getByRole("button", { name: "Use this" }));
 
     await waitFor(() => {
       expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: 1, customText: undefined });
@@ -503,6 +517,7 @@ describe("TranscriptionReview", () => {
 
     await user.click(flaggedSpan);
     await user.click(await screen.findByRole("button", { name: "Elizabeth" }));
+    await user.click(screen.getByRole("button", { name: "Use this" }));
 
     await waitFor(() => expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: 1, customText: undefined }));
     await user.click(screen.getByRole("button", { name: /save/i }));
@@ -990,6 +1005,7 @@ describe("TranscriptionReview", () => {
     await openQueuePage(/pg1/);
     await user.click(await screen.findByText("wrld"));
     await user.click(await screen.findByRole("button", { name: "world" }));
+    await user.click(screen.getByRole("button", { name: "Use this" }));
 
     // Applied locally already, with the backend call still in flight.
     expect(await screen.findByText("world")).toBeInTheDocument();
@@ -1547,5 +1563,148 @@ describe("TranscriptionReview", () => {
     fireEvent.click(screen.getByRole("button", { name: /save & mark reviewed/i }));
 
     await waitFor(() => expect(api.releasePageLease).toHaveBeenCalledWith("p1", "pg1"));
+  });
+
+  // --- The flag popover: edit box starts as the line's text, alternatives
+  // fill it, "A" accepts as-is, language tags can be removed, and a kept
+  // crossed-out word stops looking crossed out.
+
+  const flag = (over: Partial<ReviewFlag>): ReviewFlag => ({
+    id: "f1",
+    line: 1,
+    text: "wrld",
+    alts: [],
+    reason: "unclear",
+    status: "open",
+    kind: "uncertain",
+    lang: null,
+    bbox: null,
+    bbox_approx: false,
+    ...over,
+  });
+  const pageWith = (text: string, flags: ReviewFlag[]): ReviewPage => ({
+    ...PAGE,
+    lines: [{ n: 1, text, new_paragraph: true, y: null }],
+    flags,
+  });
+
+  it("starts the edit box as what's actually in the line, even when the flag's own reading differs", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValue(pageWith("Hello world", [flag({ text: "wrold", alts: ["world"] })]));
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderReview();
+
+    await user.click(await screen.findByText("world"));
+
+    expect(await screen.findByDisplayValue("world")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Accept as-is" }));
+    await waitFor(() => expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: undefined, customText: undefined }));
+  });
+
+  it("accepts as-is with the A key, but not while typing in the edit box", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValue(pageWith("Hello wrld", [flag({ alts: ["world"] })]));
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderReview();
+
+    await user.click(await screen.findByText("wrld"));
+    await user.click(await screen.findByRole("button", { name: "world" })); // fills and focuses the box
+    await user.keyboard("a");
+    expect(screen.getByDisplayValue("worlda")).toBeInTheDocument();
+    expect(api.resolveFlag).not.toHaveBeenCalled();
+
+    await user.click(screen.getByText(/Press/)); // out of the box
+    await user.keyboard("a");
+    await waitFor(() => expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: undefined, customText: undefined }));
+    expect(screen.getByText("wrld")).toBeInTheDocument(); // as-is: unchanged
+  });
+
+  it("removes a wrong language tag", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValue(
+      pageWith("we spoke Portuguese", [
+        flag({ text: "Portuguese", kind: "non_english", lang: "pt", status: "accepted", reason: "detected as non-English (pt)" }),
+      ])
+    );
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderReview();
+
+    await user.click(await screen.findByText("Portuguese"));
+    await user.click(await screen.findByRole("button", { name: "Remove tag" }));
+
+    await waitFor(() =>
+      expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", {
+        acceptAlt: undefined,
+        customText: undefined,
+        lang: undefined,
+        clearLang: true,
+      })
+    );
+    await user.click(within(screen.getByTestId("review-lines")).getByText("Portuguese"));
+    expect(await screen.findByText("Detected as non-English (tag removed)")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Remove tag" })).not.toBeInTheDocument();
+  });
+
+  it("draws a crossed-out word crossed out only until it's decided", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValue(
+      pageWith("one that missionaries two maybe", [
+        flag({ id: "kept", text: "that missionaries", kind: "struck", status: "edited" }),
+        flag({ id: "open", text: "maybe", kind: "struck", status: "open" }),
+      ])
+    );
+    renderReview();
+
+    expect((await screen.findByText("maybe")).getAttribute("style")).toContain("line-through");
+    expect(screen.getByText("that missionaries").getAttribute("style")).not.toContain("line-through");
+  });
+
+  it("shows a flag it can't find in the line only while it's still undecided", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValue(
+      pageWith("", [
+        flag({ id: "done", text: "bad. [a note typed into the flag]", status: "edited" }),
+        flag({ id: "open", text: "illegible", status: "open" }),
+      ])
+    );
+    renderReview();
+
+    expect(await screen.findByText(/illegible/)).toBeInTheDocument();
+    expect(screen.queryByText(/a note typed into the flag/)).not.toBeInTheDocument();
+  });
+
+  it("offers only Accept as-is for a flag it can't find in the line, since a replacement would have nowhere to go", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValue(pageWith("something else entirely", [flag({ text: "illegible", alts: ["eligible"] })]));
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderReview();
+
+    await user.click(await screen.findByText(/illegible/));
+
+    expect(await screen.findByText(/isn't in the line as written any more/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "eligible" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Use this" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Accept as-is" }));
+    await waitFor(() => expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: undefined, customText: undefined }));
+  });
+
+  it("saves the line as soon as a flag's replacement changes it", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValue(pageWith("Hello wrld", [flag({ alts: ["world"] })]));
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    const user = userEvent.setup();
+    renderReview();
+
+    await user.click(await screen.findByText("wrld"));
+    await user.click(await screen.findByRole("button", { name: "world" }));
+    await user.click(screen.getByRole("button", { name: "Use this" }));
+
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", [{ n: 1, text: "Hello world", new_paragraph: true }], false, "v1")
+    );
   });
 });

@@ -1,4 +1,4 @@
-import { Alert, Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Select, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
+import { Alert, Badge, Box, Button, Group, Kbd, NavLink, Popover, ScrollArea, Select, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -473,6 +473,7 @@ function flagKindLabel(kind: string): string {
 function FlagPopover({
   flags,
   label,
+  lineText,
   isOpen,
   onOpenChange,
   onResolve,
@@ -487,9 +488,16 @@ function FlagPopover({
   // one's resolution changes the line.
   flags: ReviewFlag[];
   label?: React.ReactNode;
+  // The text actually in the line where this group was located (which
+  // can differ from any member's own `text`, see the call site) -- what
+  // the edit box starts with. Absent for an unanchored group.
+  lineText?: string;
   isOpen: boolean;
   onOpenChange: (open: boolean) => void;
-  onResolve: (replacement: string | null, lang?: string) => void; // null replacement = accept as-is; lang is independent of it
+  // null replacement = accept as-is. lang is independent of it: a code
+  // tags the word as that language, null removes its tag, undefined
+  // leaves the tag alone.
+  onResolve: (replacement: string | null, lang?: string | null) => void;
   // Matches the ambient line text's own (dynamically-shrunk) size --
   // without this, this span renders at Mantine Text's default size
   // instead, which is taller than a shrunk line's text and inflates just
@@ -499,7 +507,34 @@ function FlagPopover({
   // flagged word.
   fontSizePx: number;
 }) {
-  const [customText, setCustomText] = useState(flags[0].text);
+  // The edit box starts as what's already in the line, so accepting it
+  // unchanged *is* "accept as-is" (no separate button for that) -- and
+  // goes back to that each time the popover opens, in case the line was
+  // edited since.
+  const initialText = lineText ?? flags[0].text;
+  const [customText, setCustomText] = useState(initialText);
+  useEffect(() => {
+    if (isOpen) setCustomText(initialText);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen]);
+  const unchanged = customText === initialText;
+  // A group that couldn't be found in its line (the ⚠ ones, or a line
+  // that doesn't exist at all): a replacement would have nowhere to go --
+  // it used to update only the flag's own record, silently leaving the
+  // line as it was (confirmed live on f2181979, where a typed note ended
+  // up stored on the flag and never in the text). So only accepting it
+  // is offered; changing the text means editing the line itself.
+  const anchored = lineText !== undefined;
+  const submitCustomText = () => onResolve(unchanged ? null : customText);
+  // Picking an alternative fills the edit box (and the box's button
+  // applies it), rather than applying it outright -- so the box always
+  // shows exactly what will go into the line, and a picked alternative
+  // can still be touched up before applying.
+  const customInputRef = useRef<HTMLInputElement>(null);
+  const pickAlternative = (alt: string) => {
+    setCustomText(alt);
+    customInputRef.current?.focus();
+  };
   // Prefills from whichever member already has a language tagged -- a
   // model-detected "non_english" flag, or any flag a human tagged earlier.
   const [langValue, setLangValue] = useState<string | null>(flags.find((f) => f.lang)?.lang ?? null);
@@ -514,6 +549,29 @@ function FlagPopover({
   // "[struck word]" got committed into the final text verbatim.
   const isStruck = flags.every((f) => f.kind === "struck");
   const hasStruck = flags.some((f) => f.kind === "struck");
+  // Only a still-undecided crossed-out word is drawn crossed out: once
+  // it's kept ("Keep anyway", or any other resolution), it's a real word
+  // in the text and looks like any other resolved flag (confirmed live on
+  // f2181979: a kept "that missionaries" still showed struck through).
+  const showStruck = flags.some((f) => f.kind === "struck" && f.status === "open");
+
+  // "A" accepts as-is (for a crossed-out word: keeps it) while this
+  // popover is open -- except while typing in a field (the edit box, the
+  // language search), where "a" is just a letter.
+  const onResolveRef = useRef(onResolve);
+  onResolveRef.current = onResolve;
+  useEffect(() => {
+    if (!isOpen) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== "a" || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target as HTMLElement | null;
+      if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) return;
+      e.preventDefault();
+      onResolveRef.current(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isOpen]);
   const allResolved = flags.every((f) => f.status !== "open");
   const isTaggedNonEnglish = flags.some((f) => f.lang);
   const color = allResolved
@@ -547,8 +605,8 @@ function FlagPopover({
             // strikethrough here too -- immediately readable as "this was
             // crossed out," rather than looking like just another
             // uncertain/awkward highlight the same yellow underline gives.
-            borderBottom: hasStruck ? undefined : `2px solid var(--mantine-color-${color}-6)`,
-            textDecoration: hasStruck ? `line-through 2px var(--mantine-color-${color}-7)` : undefined,
+            borderBottom: showStruck ? undefined : `2px solid var(--mantine-color-${color}-6)`,
+            textDecoration: showStruck ? `line-through 2px var(--mantine-color-${color}-7)` : undefined,
             cursor: "pointer",
             borderRadius: 2,
             fontSize: fontSizePx,
@@ -562,8 +620,14 @@ function FlagPopover({
         <Stack gap="xs" w={260}>
           {flags.map((f) => (
             <Text key={f.id} size="xs" c="dimmed">
-              {flagKindLabel(f.kind)}
-              {f.kind === "non_english" && f.lang ? languageName(f.lang) : f.reason}
+              {f.kind === "non_english" && !f.lang ? (
+                "Detected as non-English (tag removed)"
+              ) : (
+                <>
+                  {flagKindLabel(f.kind)}
+                  {f.kind === "non_english" && f.lang ? languageName(f.lang) : f.reason}
+                </>
+              )}
             </Text>
           ))}
           {hasStruck && (
@@ -578,27 +642,47 @@ function FlagPopover({
               )}
             </Group>
           )}
-          {!isStruck && (
+          {!isStruck && !anchored && (
             <>
+              <Text size="xs">
+                This isn't in the line as written any more. If the line still needs changing, edit the line itself.
+              </Text>
               <Group gap="xs">
-                {/* "Keep anyway" above already covers this when the group
-                    is also struck -- no need for a second "accept this
-                    exact text" button that does the same thing. */}
-                {!hasStruck && (
-                  <Button size="xs" variant="light" onClick={() => onResolve(null)}>
-                    Accept as-is
-                  </Button>
-                )}
-                {altOptions.map((alt) => (
-                  <Button key={alt} size="xs" variant="outline" onClick={() => onResolve(alt)}>
-                    {alt}
-                  </Button>
-                ))}
+                <Button size="xs" onClick={() => onResolve(null)}>
+                  Accept as-is
+                </Button>
               </Group>
+            </>
+          )}
+          {!isStruck && anchored && (
+            <>
+              {altOptions.length > 0 && (
+                <Group gap="xs">
+                  {altOptions.map((alt) => (
+                    <Button
+                      key={alt}
+                      size="xs"
+                      variant={customText === alt ? "filled" : "outline"}
+                      onClick={() => pickAlternative(alt)}
+                    >
+                      {alt}
+                    </Button>
+                  ))}
+                </Group>
+              )}
               <Group gap="xs">
-                <TextInput size="xs" value={customText} onChange={(e) => setCustomText(e.currentTarget.value)} flex={1} />
-                <Button size="xs" onClick={() => onResolve(customText)}>
-                  Use this
+                <TextInput
+                  ref={customInputRef}
+                  size="xs"
+                  value={customText}
+                  onChange={(e) => setCustomText(e.currentTarget.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") submitCustomText();
+                  }}
+                  flex={1}
+                />
+                <Button size="xs" onClick={submitCustomText}>
+                  {unchanged ? "Accept as-is" : "Use this"}
                 </Button>
               </Group>
               {/* Confirming the spelling is fine and noting it's actually a
@@ -617,9 +701,25 @@ function FlagPopover({
                     onResolve(null, code);
                   }}
                 />
+                {langValue && (
+                  <Button
+                    size="compact-xs"
+                    variant="subtle"
+                    color="gray"
+                    onClick={() => {
+                      setLangValue(null);
+                      onResolve(null, null);
+                    }}
+                  >
+                    Remove tag
+                  </Button>
+                )}
               </Group>
             </>
           )}
+          <Text size="xs" c="dimmed">
+            Press <Kbd size="xs">A</Kbd> to {isStruck ? "keep it" : "accept as-is"}
+          </Text>
         </Stack>
       </Popover.Dropdown>
     </Popover>
@@ -681,7 +781,7 @@ const Line = memo(function Line({
   editingInputRef: React.RefObject<HTMLInputElement>;
   liveEditTextRef: React.MutableRefObject<string | null>;
   onSetActiveGroup: (key: string | null) => void;
-  onResolveGroup: (group: ReviewFlag[], replacement: string | null, lang?: string) => void;
+  onResolveGroup: (group: ReviewFlag[], replacement: string | null, lang?: string | null) => void;
   onStartEdit: (n: number, lineText: string, e: React.MouseEvent<HTMLElement>) => void;
   onCommitEdit: (n: number) => void;
   onStartLangTag: (n: number, text: string) => void;
@@ -710,6 +810,7 @@ const Line = memo(function Line({
               // the line, not necessarily what the model originally
               // flagged.
               label={seg.text}
+              lineText={seg.text}
               isOpen={activeGroupKey === groupKey(seg.group)}
               onOpenChange={(open) => onSetActiveGroup(open ? groupKey(seg.group!) : null)}
               onResolve={(replacement, lang) => onResolveGroup(seg.group!, replacement, lang)}
@@ -719,7 +820,13 @@ const Line = memo(function Line({
             <span key={idx}>{seg.text}</span>
           )
         )}
-        {layout.unlocated.map((group) => (
+        {/* Only flags still waiting for a decision: one already resolved
+            needs nothing more, and once the line has been edited its
+            original wording often isn't there to find any more -- that's
+            expected, not a problem to flag (confirmed live on f2181979). */}
+        {layout.unlocated
+          .filter((group) => group.some((f) => f.status === "open"))
+          .map((group) => (
           <FlagPopover
             key={groupKey(group)}
             flags={group}
@@ -1428,8 +1535,9 @@ export default function TranscriptionReview() {
   // -- confirmed a real gap: editing a non-flagged word only updated
   // local state until the explicit "Save & mark reviewed" button was
   // clicked, so navigating to another page first silently discarded
-  // the edit. Flagged-word edits never had this problem -- resolveFlag
-  // already persists the moment you pick a replacement.
+  // the edit. A replacement picked in a flag's popover is saved the same
+  // way (resolveFlagGroup) -- resolveFlag itself only records the
+  // decision on the flag, not the line's text.
   //
   // Goes through PageTextSaver (one request at a time, newest version
   // wins, failures surfaced and retried) rather than a bare PUT -- see
@@ -2102,7 +2210,7 @@ export default function TranscriptionReview() {
     autosaveLines(projectId, current.page_id, next);
   }, []);
 
-  const resolveFlagGroup = useCallback((group: ReviewFlag[], replacement: string | null, lang?: string) => {
+  const resolveFlagGroup = useCallback((group: ReviewFlag[], replacement: string | null, lang?: string | null) => {
     const projectId = projectIdRef.current;
     const current = currentRef.current;
     if (!projectId || !current) return;
@@ -2136,12 +2244,19 @@ export default function TranscriptionReview() {
       return { ...l, text };
     });
     const updatedFlags = flagsRef.current.map((f) =>
-      groupIds.has(f.id) ? { ...f, status: "edited" as const, text: replacement ?? f.text, lang: lang ?? f.lang } : f
+      groupIds.has(f.id) ? { ...f, status: "edited" as const, text: replacement ?? f.text, lang: lang === undefined ? f.lang : lang } : f
     );
 
     setLines(updatedLines);
     setFlags(updatedFlags);
     setActiveFlagId(null);
+    // The resolve calls below only record the decision on each flag --
+    // the line's text is only stored by a page-text save, so a
+    // replacement has to be saved like any other edit, or leaving the
+    // page before the next save loses it from the text.
+    if (updatedLines.some((l, i) => l !== linesRef.current[i])) {
+      autosaveLines(projectId, current.page_id, updatedLines);
+    }
     // Recomputes ONLY this one line's layout -- every other line's
     // already-computed entry is untouched, by reference, so Line
     // instances for every other line see the exact same `layout` prop
@@ -2162,7 +2277,8 @@ export default function TranscriptionReview() {
         return api.resolveFlag(projectId, current.page_id, f.id, {
           acceptAlt: replacement !== null && !isCustom ? f.alts.indexOf(replacement) : undefined,
           customText: isCustom ? replacement : undefined,
-          lang,
+          lang: lang ?? undefined,
+          ...(lang === null ? { clearLang: true } : {}),
         });
       })
     ).catch((err: Error) => reportMutationError(current.page_id, err, "Failed to save that resolution"));
