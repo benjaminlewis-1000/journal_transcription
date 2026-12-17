@@ -213,7 +213,7 @@ class Page(Base):
     __tablename__ = "pages"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
-    scan_id: Mapped[str] = mapped_column(ForeignKey("scans.id"), nullable=False)
+    scan_id: Mapped[str] = mapped_column(ForeignKey("scans.id"), nullable=False, index=True)
     notebook_id: Mapped[str] = mapped_column(ForeignKey("notebooks.id"), nullable=False)
     seq: Mapped[int] = mapped_column(Integer, nullable=False)  # set at ingest / manual reorder only
     side: Mapped[str] = mapped_column(String, default="single")  # L | R | single
@@ -314,7 +314,7 @@ class NotebookPage(Base):
     __tablename__ = "notebook_pages"
 
     notebook_id: Mapped[str] = mapped_column(ForeignKey("notebooks.id"), primary_key=True)
-    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), primary_key=True)
+    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), primary_key=True, index=True)
     seq: Mapped[int] = mapped_column(Integer, nullable=False)
 
     __table_args__ = (UniqueConstraint("notebook_id", "seq", name="uq_notebook_page_pointer_seq"),)
@@ -351,7 +351,7 @@ class Run(Base):
     __tablename__ = "runs"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
-    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), nullable=False)
+    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), nullable=False, index=True)
     batch_id: Mapped[str | None] = mapped_column(ForeignKey("batches.id"), nullable=True)
     engine: Mapped[str] = mapped_column(String, nullable=False)  # batch | cli | realtime
     model: Mapped[str] = mapped_column(String, nullable=False)
@@ -398,7 +398,7 @@ class Span(Base):
     __tablename__ = "spans"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
-    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), nullable=False)
+    run_id: Mapped[str] = mapped_column(ForeignKey("runs.id"), nullable=False, index=True)
     line: Mapped[int] = mapped_column(Integer, nullable=False)
     text: Mapped[str] = mapped_column(Text, nullable=False)
     alts: Mapped[list] = mapped_column(JSON, default=list)
@@ -453,7 +453,7 @@ class OcrRun(Base):
     __tablename__ = "ocr_runs"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
-    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), nullable=False)
+    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), nullable=False, index=True)
     engine: Mapped[str] = mapped_column(String, default="google_vision")
     raw_json: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
@@ -542,7 +542,7 @@ class EntryPage(Base):
     __tablename__ = "entry_pages"
 
     entry_id: Mapped[str] = mapped_column(ForeignKey("entries.id"), primary_key=True)
-    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), primary_key=True)
+    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), primary_key=True, index=True)
     order: Mapped[int] = mapped_column(Integer, nullable=False)
     # None/None = the entry spans the whole page, as always. Set only
     # when a DateMarker splits this page mid-way: start_line is the
