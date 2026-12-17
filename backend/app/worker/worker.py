@@ -69,6 +69,11 @@ def poll_batches(db) -> None:
             result = collect_batch_results(db, batch)
         except Exception:
             log.exception("failed to poll/collect batch %s", batch.id)
+            # Throw away whatever the collect got through before it
+            # raised: committing it (as this used to) left those pages
+            # transcribed under a batch still marked "submitted", for the
+            # next tick to apply all over again (audit 2026-12-15 #1).
+            db.rollback()
             batch.poll_failures += 1
             if batch.poll_failures >= MAX_BATCH_POLL_FAILURES:
                 _fail_batch(db, batch, "repeated poll/collect failures -- see worker logs")

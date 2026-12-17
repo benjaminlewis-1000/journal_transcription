@@ -38,7 +38,6 @@ def _spread_jpeg(path):
     Image.fromarray(arr, mode="L").convert("RGB").save(path, "JPEG")
 
 
-@audit("#1")
 def test_recollecting_a_batch_does_not_clobber_human_review(db_session, monkeypatch):
     project = Project(name="p", source_type="local", source_path_or_folder_id="/x")
     db_session.add(project)

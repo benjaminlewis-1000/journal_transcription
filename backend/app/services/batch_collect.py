@@ -15,9 +15,25 @@ from app.services.transcribe import BatchEngine
 from app.services.transcription_results import attach_transcription
 
 
+def _awaiting(page: Page | None, run: Run) -> bool:
+    """True only while `run` is still the page's open submission: the page
+    is `submitted` and no newer run has been started for it. Anything else
+    means this result was already applied (or the page has moved on to a
+    later submission), and applying it again would overwrite whatever
+    happened since -- a human's review included (audit 2026-12-15 #1)."""
+    if page is None or page.status != "submitted":
+        return False
+    newest = max(page.runs, key=lambda r: r.created_at)
+    return newest.id == run.id
+
+
 def collect_batch_results(db: Session, batch: Batch) -> dict:
-    """Safe to call repeatedly -- a batch not yet `ended` is a no-op, and
-    an already-`collected` batch has no `submitted` pages left to touch.
+    """Safe to call repeatedly -- a batch not yet `ended` is a no-op, an
+    already-`collected` (or failed) batch is left alone entirely, and even
+    within a batch a result is applied only to a page still waiting on
+    exactly that run (see `_awaiting`). Re-applying used to overwrite the
+    page's text, push a reviewed page back to `transcribed`, and add a
+    second set of flags (audit 2026-12-15 #1).
     An individual request that came back `errored`/`expired` (not
     `succeeded`), or one that parsed to nothing, counts against that
     page's own retry limit (see record_transcription_failure) rather
@@ -25,23 +41,29 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
     free, but a page that keeps failing the same way eventually needs a
     human to notice instead of cycling ready -> submitted -> ready.
     """
+    if batch.status != "submitted":
+        return {"status": batch.status, "collected": 0, "skipped": 0}
     project = db.get(Project, batch.project_id)
     engine = BatchEngine(project.credential_owner_id if project else None)
     status = engine.poll(batch.api_batch_id)
     if status != "ended":
-        return {"status": status, "collected": 0}
+        return {"status": status, "collected": 0, "skipped": 0}
 
     results = engine.collect(batch.api_batch_id)
     collected = 0
+    skipped = 0
     transcribed_pages = []
     for entry in results:
         page_id = entry["custom_id"]
         run = db.query(Run).filter_by(page_id=page_id, batch_id=batch.id).one_or_none()
         if run is None:
             continue
+        page = db.get(Page, page_id)
+        if not _awaiting(page, run):
+            skipped += 1
+            continue
         page_json = entry["transcription"]
         if entry["status"] != "succeeded" or page_json is None:
-            page = db.get(Page, page_id)
             reason = entry.get("error") or (
                 "model response wasn't valid JSON" if entry["status"] == "succeeded" else f"batch request {entry['status']}"
             )
@@ -62,7 +84,6 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
             batch=True,
         )
 
-        page = db.get(Page, page_id)
         attach_transcription(db, page, run, page_json)
         transcribed_pages.append(page)
         collected += 1
@@ -76,4 +97,4 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
     # freshly-ingested page; ensure_review_cache no-ops until it does.
     for page in transcribed_pages:
         ensure_review_cache(db, page)
-    return {"status": status, "collected": collected, "total_cost": sum(r.cost for r in batch.runs if r.cost)}
+    return {"status": status, "collected": collected, "skipped": skipped, "total_cost": sum(r.cost for r in batch.runs if r.cost)}

@@ -222,19 +222,24 @@ def backfill_review_cache(
 
 @app.command()
 def collect(project: str):
-    from app.services.transcribe import BatchEngine
+    """Collects every finished batch now, the same way the worker does on
+    its own. (This used to only mark a finished batch "ended" -- a status
+    nothing collects from, since the worker and the /collect route only
+    take "submitted" batches -- stranding its pages at "submitted".)"""
+    from app.services.batch_collect import collect_batch_results
 
     db = SessionLocal()
     try:
         project_row = _get_project(db, project)
-        engine = BatchEngine(project_row.credential_owner_id)
         pending = db.query(Batch).filter_by(project_id=project_row.id, status="submitted").all()
         for batch in pending:
-            if engine.poll(batch.api_batch_id) == "ended":
-                batch.status = "ended"
-        db.commit()
-        ended = [b for b in pending if b.status == "ended"]
-        typer.echo(f"{len(ended)} batch(es) ready to collect (use the API's /collect endpoint, or extend this command)")
+            result = collect_batch_results(db, batch)
+            if result["status"] == "ended":
+                typer.echo(f"batch {batch.id}: collected {result['collected']} page(s), skipped {result['skipped']}")
+            else:
+                typer.echo(f"batch {batch.id}: still {result['status']}")
+        if not pending:
+            typer.echo("No submitted batches to collect.")
     finally:
         db.close()
 

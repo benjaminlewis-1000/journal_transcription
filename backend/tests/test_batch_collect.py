@@ -148,7 +148,7 @@ def test_collect_batch_results_populates_page_text_from_real_shaped_result(db_se
 
     result = collect_batch_results(db_session, batch)
 
-    assert result == {"status": "ended", "collected": 1, "total_cost": 6.00}  # (2+10)/2 batch-discounted
+    assert result == {"status": "ended", "collected": 1, "skipped": 0, "total_cost": 6.00}  # (2+10)/2 batch-discounted
     db_session.refresh(page)
     assert page.status == "transcribed"
     page_text = db_session.query(PageText).filter_by(page_id=page.id).one()
@@ -176,6 +176,113 @@ def test_collect_batch_results_resets_page_to_ready_on_unparseable_result(db_ses
 
     result = collect_batch_results(db_session, batch)
 
-    assert result == {"status": "ended", "collected": 0, "total_cost": 0}
+    assert result == {"status": "ended", "collected": 0, "skipped": 0, "total_cost": 0}
     db_session.refresh(page)
     assert page.status == "ready"
+
+
+# --- Audit 2026-12-15 #1: re-collecting must never undo anything ---------
+
+def _succeeded(page_id, text="machine text"):
+    return {
+        "custom_id": page_id,
+        "status": "succeeded",
+        "transcription": {"lines": [{"n": 1, "text": text}], "uncertain": [{"line": 1, "text": "machine", "alts": ["marine"]}]},
+        "error": None,
+        "tokens_in": 1,
+        "tokens_out": 1,
+        "tokens_cache_write": 0,
+        "tokens_cache_read": 0,
+    }
+
+
+def test_a_result_is_skipped_once_its_page_has_moved_on_even_if_the_batch_is_still_submitted(db_session, tmp_path, monkeypatch):
+    """The worker used to commit a half-finished collect and leave the
+    batch "submitted", so the next tick applied those results again --
+    by then the page may already have been reviewed."""
+    from app.models import Span
+
+    _project, page, batch = _make_project_with_submitted_page(db_session, tmp_path)
+    monkeypatch.setattr("app.services.batch_collect.BatchEngine", lambda owner_id=None: _FakeBatchEngine([_succeeded(page.id)]))
+    collect_batch_results(db_session, batch)
+
+    page.text.text = "HUMAN EDIT"
+    page.text.edited_by_human = True
+    page.status = "reviewed"
+    batch.status = "submitted"  # as a committed half-collect left it
+    db_session.commit()
+
+    result = collect_batch_results(db_session, batch)
+
+    db_session.refresh(page)
+    assert (result["collected"], result["skipped"]) == (0, 1)
+    assert (page.text.text, page.status, db_session.query(Span).count()) == ("HUMAN EDIT", "reviewed", 1)
+
+
+def test_an_old_batchs_result_is_skipped_for_a_page_resubmitted_since(db_session, tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+
+    _project, page, old_batch = _make_project_with_submitted_page(db_session, tmp_path)
+    new_batch = Batch(project_id=old_batch.project_id, api_batch_id="api-batch-2", model="claude-sonnet-5-5", status="submitted")
+    db_session.add(new_batch)
+    db_session.flush()
+    db_session.add(Run(page_id=page.id, batch_id=new_batch.id, engine="batch", model="claude-sonnet-5-5", created_at=datetime.utcnow() + timedelta(seconds=1)))
+    db_session.commit()
+    errored = {"custom_id": page.id, "status": "errored", "transcription": None, "error": "overloaded",
+               "tokens_in": None, "tokens_out": None, "tokens_cache_write": None, "tokens_cache_read": None}
+    monkeypatch.setattr("app.services.batch_collect.BatchEngine", lambda owner_id=None: _FakeBatchEngine([errored]))
+
+    result = collect_batch_results(db_session, old_batch)
+
+    db_session.refresh(page)
+    assert result["skipped"] == 1
+    # Still waiting on the newer batch, not knocked back to "ready".
+    assert (page.status, page.transcription_attempts) == ("submitted", 0)
+
+
+def test_a_batch_that_is_no_longer_submitted_is_left_alone(db_session, tmp_path, monkeypatch):
+    _project, page, batch = _make_project_with_submitted_page(db_session, tmp_path)
+    batch.status = "collected"
+    db_session.commit()
+    monkeypatch.setattr("app.services.batch_collect.BatchEngine", lambda owner_id=None: _FakeBatchEngine([_succeeded(page.id)]))
+
+    assert collect_batch_results(db_session, batch) == {"status": "collected", "collected": 0, "skipped": 0}
+    db_session.refresh(page)
+    assert page.status == "submitted" and page.text is None
+
+
+def test_attach_transcription_never_overwrites_human_edited_text(db_session, tmp_path):
+    from app.models import Span
+    from app.services.transcription_results import attach_transcription
+
+    _project, page, _batch = _make_project_with_submitted_page(db_session, tmp_path)
+    first_run = page.runs[0]
+    db_session.add(PageText(page_id=page.id, run_id=first_run.id, text="HUMAN EDIT", edited_by_human=True))
+    second_run = Run(page_id=page.id, engine="cli", model="m", raw_json={})
+    db_session.add(second_run)
+    db_session.commit()
+
+    attach_transcription(db_session, page, second_run, _succeeded(page.id)["transcription"])
+    db_session.commit()
+
+    db_session.refresh(page)
+    assert (page.text.text, page.text.run_id) == ("HUMAN EDIT", first_run.id)
+    assert db_session.query(Span).count() == 0
+    assert page.status == "transcribed"  # not stranded at "submitted"
+
+
+def test_the_collect_route_refuses_a_batch_already_collected(client, db_session, tmp_path, monkeypatch):
+    from tests.conftest import auth_headers
+
+    project, page, batch = _make_project_with_submitted_page(db_session, tmp_path)
+    project.credential_owner_id = None  # legacy/unowned: any admin passes the owner check
+    batch.status = "collected"
+    db_session.commit()
+    calls = []
+    monkeypatch.setattr("app.routers.batches.collect_batch_results", lambda db, b: calls.append(b.id))
+
+    r = client.post(f"/projects/{project.id}/batches/{batch.id}/collect", headers=auth_headers("root", "journal-admins"))
+
+    assert r.status_code == 409
+    assert "already collected" in r.json()["detail"]
+    assert calls == []

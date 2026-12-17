@@ -98,3 +98,36 @@ def test_poll_batches_leaves_a_fresh_in_progress_batch_alone(db_session, tmp_pat
     db_session.refresh(page)
     assert batch.status == "submitted"
     assert page.status == "submitted"
+
+
+def test_a_collect_that_fails_partway_commits_none_of_it(db_session, tmp_path, monkeypatch):
+    """Audit 2026-12-15 #1: the error handler used to commit whatever the
+    collect had got through, leaving those pages transcribed under a batch
+    still "submitted" -- for the next tick to apply all over again."""
+    from app.services import batch_collect
+    from app.services.transcription_results import attach_transcription
+
+    page, batch = _make_batch_with_page(db_session, tmp_path)
+
+    class Engine:
+        def __init__(self, owner_id=None):
+            pass
+
+        def poll(self, _):
+            return "ended"
+
+        def collect(self, _):
+            return [{"custom_id": page.id, "status": "succeeded", "transcription": {"lines": [{"n": 1, "text": "x"}]},
+                     "error": None, "tokens_in": 1, "tokens_out": 1, "tokens_cache_write": 0, "tokens_cache_read": 0}]
+
+    def attach_then_fail(db, pg, run, page_json):
+        attach_transcription(db, pg, run, page_json)
+        raise RuntimeError("boom, halfway through")
+
+    monkeypatch.setattr(batch_collect, "BatchEngine", Engine)
+    monkeypatch.setattr(batch_collect, "attach_transcription", attach_then_fail)
+
+    worker.poll_batches(db_session)
+
+    db_session.expire_all()
+    assert (page.status, page.text, batch.status, batch.poll_failures) == ("submitted", None, "submitted", 1)

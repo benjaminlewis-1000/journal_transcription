@@ -93,14 +93,17 @@ def submit_batch(
 def collect_batch(project_id: str, batch_id: str, current: CurrentUser = Depends(require_project_role("owner")), db: Session = Depends(get_db)):
     """Manual trigger for the same collection the worker now also runs
     automatically once a batch ends (see worker.py's poll_batches) --
-    kept for CLI use and as a way to force an immediate check rather
-    than waiting for the next tick. Safe to repeat.
+    a way to force an immediate check rather than waiting for the next
+    tick. Only a still-`submitted` batch can be collected: re-collecting
+    one used to re-apply every result over whatever had happened since,
+    human review included (audit 2026-12-15 #1).
     """
     batch = db.get(Batch, batch_id)
     # Owner of *this* project isn't owner of the batch's project --
     # without the project check, any project owner could re-collect
-    # (and, per audit #1, clobber review edits in) another project's
-    # batch by ID (audit 2026-12-15 #6).
+    # another project's batch by ID (audit 2026-12-15 #6).
     if batch is None or batch.project_id != project_id:
         raise HTTPException(status_code=404)
+    if batch.status != "submitted":
+        raise HTTPException(status_code=409, detail=f"This batch is already {batch.status} -- there's nothing left to collect.")
     return collect_batch_results(db, batch)
