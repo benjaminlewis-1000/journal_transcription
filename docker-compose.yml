@@ -13,15 +13,18 @@ services:
     # asyncio event loop, so more worker *processes* (for real
     # parallelism across CPU cores, e.g. during image rotation/JPEG
     # encoding) is the right lever here, not threads-per-worker.
-    # --reload watches the bind-mounted app/ and cli/ below and restarts
-    # the worker processes on change -- without it, editing a .py file on
-    # the host does nothing until someone remembers to `docker compose up
-    # -d --build api` (this bit the split-review spine/rotation feature:
-    # built, committed, tests passing, but the running process was still
-    # 14 hours stale and silently ignored every new field/endpoint). Still
-    # doesn't apply a migration -- `docker compose exec api alembic
-    # upgrade head` is still a separate manual step after adding one.
-    command: gunicorn app.main:app -k uvicorn.workers.UvicornWorker --workers 4 -b 0.0.0.0:8000 --reload --access-logfile - --error-logfile -
+    # No --reload: with UvicornWorker it logged "Worker reloading" but never
+    # actually restarted anything (audit 2026-12-15 #20). app/ and cli/ are
+    # bind-mounted below, so an edit is on disk at once but NOT live until
+    # the workers restart. To deploy a backend change, gracefully restart
+    # them (the image has no `kill` binary):
+    #   docker exec journal_api python -c "import os,signal; os.kill(1, signal.SIGHUP)"
+    # then check the logs for four new "Booting worker" lines. Changes go
+    # live only when deliberately restarted -- never half-written mid-edit.
+    # A migration is still a separate step (`docker compose exec api
+    # alembic upgrade head`); alembic/ is baked into the image, so a new
+    # migration needs `--build` (or `docker cp`) first.
+    command: gunicorn app.main:app -k uvicorn.workers.UvicornWorker --workers 4 -b 0.0.0.0:8000 --access-logfile - --error-logfile -
     env_file: .env
     volumes:
       - ./backend/app:/app/app
@@ -41,9 +44,11 @@ services:
     container_name: journal_worker
     build: ./backend
     # watchfiles (already pulled in by uvicorn[standard]) restarts the
-    # worker loop on a code change under app/ or cli/, same reasoning as
-    # the api service's --reload above -- this process has no request
-    # cycle to naturally pick up new code otherwise.
+    # worker loop on a code change under app/ or cli/ -- this process has
+    # no request cycle to naturally pick up new code otherwise. Unlike the
+    # api, this reload is real and immediate: a model change that adds a
+    # column breaks this process until its migration runs (see CLAUDE.md),
+    # so pause it (`docker compose stop worker`) around schema changes.
     command: watchfiles "python -m app.worker.worker" app cli
     env_file: .env
     volumes:

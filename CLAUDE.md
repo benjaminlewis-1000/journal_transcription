@@ -229,11 +229,18 @@ bind-mounted, so it reloads onto the new model at once and every query on
 that table fails until the migration runs (confirmed 2026-12-16: ~17
 minutes of failed worker ticks while the frontend was still being
 written). The migration itself isn't mounted (`alembic/` is baked into
-the image). So for a schema change: write the model and migration
-together, test the migration on a copy of the live DB, then migrate the
-live DB (back it up first; `docker cp` the new migration file into
-`journal_api` if the image hasn't been rebuilt yet) *before* the work
-moves on to anything else.
+the image). So for a schema change: pause the worker first (`docker
+compose stop worker`), write the model and migration together, test the
+migration on a copy of the live DB, then migrate the live DB (back it up
+first; `docker cp` the new migration file into `journal_api` if the image
+hasn't been rebuilt yet), graceful-restart the api, and start the worker
+again *before* the work moves on to anything else.
+
+**The api does not auto-reload** (audit #20): an edit under `app/` is on
+disk in the container at once but not running until the api's workers
+restart -- `docker exec journal_api python -c "import os,signal;
+os.kill(1, signal.SIGHUP)"`, then check for four new "Booting worker" log
+lines. Don't call a backend change live before that.
 
 ## Architecture
 
