@@ -1,4 +1,8 @@
+import hashlib
+import threading
+import time
 from dataclasses import dataclass
+from http.cookiejar import CookieJar, DefaultCookiePolicy
 from typing import Mapping
 
 import httpx
@@ -8,6 +12,42 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.db import get_db
 from app.models import User
+
+# How long a successful Authelia check is trusted before asking again
+# (audit 2026-12-15 #14: asking on every request cost ~270 ms each, out
+# through the tunnel). Logging out anywhere still takes effect at once --
+# Authelia deletes its cookie from the browser, so the next request has
+# nothing to match -- this only delays noticing a session ended on
+# Authelia's side while the browser still holds the cookie (expiry, an
+# admin revoking it), and a change to the user's groups. Must stay well
+# under Authelia's session *inactivity* timeout: Authelia only sees the
+# user as active when we ask, so a longer gap could time them out mid-use.
+AUTH_RECHECK_SECONDS = 300
+
+# sha256(session cookie) -> (monotonic expiry, identity headers). Only
+# successful checks are stored, so a made-up cookie never gets in.
+_verified: dict[str, tuple[float, dict[str, str]]] = {}
+_verified_lock = threading.Lock()
+_client: httpx.Client | None = None
+_client_lock = threading.Lock()
+
+
+def _make_authelia_client(transport: httpx.BaseTransport | None = None) -> httpx.Client:
+    """One kept-alive connection to Authelia, shared by every request.
+    Its cookie jar refuses to store anything: each check sends exactly
+    the requesting browser's cookie, and a Set-Cookie on one user's check
+    must never ride along on the next user's."""
+    jar = CookieJar(policy=DefaultCookiePolicy(allowed_domains=[]))
+    return httpx.Client(timeout=5, follow_redirects=False, cookies=jar, transport=transport)
+
+
+def _authelia_client() -> httpx.Client:
+    # Created lazily, inside each api worker process, never before a fork.
+    global _client
+    with _client_lock:
+        if _client is None:
+            _client = _make_authelia_client()
+        return _client
 
 
 @dataclass
@@ -42,18 +82,34 @@ def _verify_with_authelia(request: Request) -> Mapping[str, str] | None:
     cookie = request.cookies.get(settings.authelia_session_cookie)
     if not cookie:
         return None
+
+    # A check this cookie already passed within AUTH_RECHECK_SECONDS.
+    key = hashlib.sha256(cookie.encode()).hexdigest()
+    now = time.monotonic()
+    with _verified_lock:
+        hit = _verified.get(key)
+    if hit is not None and hit[0] > now:
+        return hit[1]
+
     try:
-        resp = httpx.get(
+        resp = _authelia_client().get(
             settings.authelia_verify_url,
-            cookies={settings.authelia_session_cookie: cookie},
-            timeout=5,
-            follow_redirects=False,
+            headers={"Cookie": f"{settings.authelia_session_cookie}={cookie}"},
         )
     except httpx.HTTPError:
         return None
     if resp.status_code != 200:
+        with _verified_lock:
+            _verified.pop(key, None)
         return None
-    return resp.headers
+
+    identity_names = (settings.authelia_user_header, settings.authelia_groups_header, settings.authelia_email_header)
+    identity = {name: resp.headers[name] for name in identity_names if name in resp.headers}
+    with _verified_lock:
+        for stale in [k for k, (expires, _) in _verified.items() if expires <= now]:
+            del _verified[stale]
+        _verified[key] = (now + AUTH_RECHECK_SECONDS, identity)
+    return identity
 
 
 def get_current_user(request: Request, db: Session = Depends(get_db)) -> CurrentUser:
