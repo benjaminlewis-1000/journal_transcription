@@ -2,7 +2,11 @@ from fastapi import FastAPI
 
 from app.routers import activity, admin, batches, drive, entries, me, notebooks, pages, people, projects, scans, settings
 
-app = FastAPI(title="Journal Transcription")
+# No auto-generated docs pages (/docs, /redoc, /openapi.json): the API is
+# reachable without the front gate's login check (it checks every request
+# itself -- see nginx.conf.template), and those pages would list every
+# route to anyone. tests/test_every_route_requires_login.py keeps it that way.
+app = FastAPI(title="Journal Transcription", docs_url=None, redoc_url=None, openapi_url=None)
 
 app.include_router(me.router)
 app.include_router(settings.router)

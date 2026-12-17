@@ -14,14 +14,19 @@ server {
     root /usr/share/nginx/html;
     index index.html;
 
-    # Gate the *entire* container -- the SPA shell included, not just the
-    # API -- on a valid Authelia session, by calling Authelia's own
-    # /api/verify directly (same call app/auth.py's _verify_with_authelia
-    # makes server-side; this is defense in depth; the backend still
-    # checks for itself too). There's no shared nginx-proxy in front of
-    # this app doing that anymore, so it has to happen here instead of
-    # nowhere -- otherwise anyone who reaches the Cloudflare hostname sees
-    # the app, logged in or not.
+    # Gate the SPA shell (and its assets) on a valid Authelia session, by
+    # calling Authelia's own /api/verify directly. There's no shared
+    # nginx-proxy in front of this app doing that anymore, so it has to
+    # happen here instead of nowhere -- otherwise anyone who reaches the
+    # Cloudflare hostname sees the app, logged in or not.
+    #
+    # NOT the API (`auth_request off` in location /api/ below): the API
+    # checks every request itself (app/auth.py), remembering a passed
+    # check for a few minutes, while this gate asked Authelia again on
+    # every request -- ~250 ms each, on every thumbnail, save and page
+    # load (audit 2026-12-15 #14). tests/test_every_route_requires_login.py
+    # is what guards the API instead: it fails if any route but /health
+    # can be reached without logging in.
     # auth_request's subrequest can only ever come back 2xx (pass), 401
     # (no/invalid session -- redirecting to login fixes this), or 403
     # (there IS a valid session, but Authelia's own access-control
@@ -65,6 +70,11 @@ server {
     }
 
     location /api/ {
+        # The API does its own login check on every request (see the gate
+        # comment above) -- a refused one comes back 401, and the app's
+        # api/client.ts sends the browser to the Authelia login from there.
+        auth_request off;
+
         # proxy_pass to a variable (needed above for runtime DNS resolution
         # instead of resolving `api` once at nginx startup) disables
         # nginx's usual "replace the matched location prefix" rewriting --
