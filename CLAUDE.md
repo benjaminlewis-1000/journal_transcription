@@ -341,11 +341,15 @@ investigating an unrelated duplicate-pages bug): `vision_ocr.py` is
 actually wired into the worker's regular tick loop
 (`worker.py`'s `run_vision_ocr_pending`, called from the same tick list as
 `run_cli_credential_heartbeat`), and its output is real, actively-read
-data — `pages_review.py`'s `ensure_review_cache` fuses `OcrWord` rows into
-each accepted run's own line/bbox positions (cached via
+data — `pages_review.py`'s `ensure_review_cache` fuses each OCR run's
+words into the accepted run's own line/bbox positions (cached via
 `Run.cached_ocr_run_id`) to locate a flagged span on the page image. By
-this date there were 1,693 `ocr_runs` rows and 426,560 `ocr_words` rows in
-the live database — not a dormant stub. `benchmark.py`, on the other
+this date there were 1,693 `ocr_runs` rows and 426,560 OCR words in
+the live database — not a dormant stub. (Since 2026-12-17 a run's words
+are one list on `ocr_runs.words`, built with `ocr_align.pack_word`; the
+old row-per-word `ocr_words` table was 82% of the database and is gone,
+audit #15. Don't reintroduce per-word rows: a page's words are only ever
+read all at once.) `benchmark.py`, on the other
 hand, genuinely is still unused: nothing outside that file imports from
 it (`transcribe.py`'s own comment referencing it is just a forward
 pointer, not a real call site). When picking up whatever "phase 2" means

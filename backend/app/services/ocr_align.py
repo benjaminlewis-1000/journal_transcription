@@ -65,13 +65,33 @@ MAX_POSITION_DISAGREEMENT = 0.15  # fraction of the page's vertical span; beyond
 
 @dataclass
 class OcrWordLike:
-    """Structural stand-in for app.models.OcrWord -- avoids importing
-    the ORM model here so this stays a pure, independently-testable
-    function of plain data.
+    """One OCR word as the alignment code works with it -- built from an
+    entry of OcrRun.words (see pack_word/unpack_box), kept as plain data so
+    this module stays a pure, independently-testable function of it.
     """
 
     text: str
     bbox: dict  # {"vertices": [{"x": int, "y": int}, ...]}
+
+
+def pack_word(text: str, bbox: dict, conf: float | None = None, para: int = 0) -> dict:
+    """One entry of OcrRun.words: the box's corner points flattened to
+    [x0, y0, x1, y1, ...] (Vision's own {"vertices": [{"x", "y"}, ...]}
+    shape, repeated for every word on every page, is most of the size)."""
+    return {
+        "word": text,
+        "box": [n for v in bbox.get("vertices", []) for n in (v["x"], v["y"])],
+        "conf": None if conf is None else round(conf, 3),
+        "para": para,
+    }
+
+
+def unpack_box(box: list) -> dict:
+    """pack_word's box back in Vision's shape, the one everything
+    downstream reads (and that a flag's own bbox can be copied from)."""
+    if not box:
+        return {}
+    return {"vertices": [{"x": box[i], "y": box[i + 1]} for i in range(0, len(box), 2)]}
 
 
 @dataclass

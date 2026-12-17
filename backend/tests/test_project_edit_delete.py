@@ -1,3 +1,4 @@
+from app.services.ocr_align import pack_word
 from app.models import (
     ActivitySession,
     Batch,
@@ -6,7 +7,6 @@ from app.models import (
     Mention,
     Notebook,
     OcrRun,
-    OcrWord,
     Page,
     PageText,
     Person,
@@ -119,7 +119,7 @@ def test_delete_cascades_through_every_dependent_row(client, db_session):
     ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
     db_session.add(ocr_run)
     db_session.flush()
-    db_session.add(OcrWord(ocr_run_id=ocr_run.id, line=0, text="hello", confidence=0.9, bbox={}))
+    ocr_run.words = [pack_word("hello", {}, 0.9)]  # deleted along with its run
 
     entry = Entry(notebook_id=notebook.id, date=None, date_source="inferred", text="hello")
     db_session.add(entry)
@@ -156,7 +156,6 @@ def test_delete_cascades_through_every_dependent_row(client, db_session):
     assert db_session.query(Span).filter_by(run_id=run_id).count() == 0
     assert db_session.query(PageText).filter_by(page_id=page_id).count() == 0
     assert db_session.query(OcrRun).filter_by(id=ocr_run_id).count() == 0
-    assert db_session.query(OcrWord).filter_by(ocr_run_id=ocr_run_id).count() == 0
     assert db_session.query(Entry).filter_by(id=entry_id).count() == 0
     assert db_session.query(EntryPage).filter_by(entry_id=entry_id).count() == 0
     assert db_session.query(Person).filter_by(id=person_id).count() == 0

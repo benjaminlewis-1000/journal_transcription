@@ -446,7 +446,7 @@ class DateMarker(Base):
     __table_args__ = (UniqueConstraint("page_id", "line_n", name="uq_date_marker_page_line"),)
 
 
-# --- Phase 2: Vision OCR (stub tables, unused until phase 2 work starts) ---
+# --- Vision OCR: where each word sits on the page image (see pages_review.py) ---
 
 
 class OcrRun(Base):
@@ -457,22 +457,16 @@ class OcrRun(Base):
     engine: Mapped[str] = mapped_column(String, default="google_vision")
     raw_json: Mapped[dict] = mapped_column(JSON, default=dict)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    # Every word Vision found on the page, in Vision's own order, as one
+    # list: {"word", "box": [x0, y0, x1, y1, ...] (the word's corner
+    # points, flattened), "conf": Vision's confidence, "para": Vision's
+    # paragraph number}. Built with ocr_align.pack_word, read back with
+    # ocr_align.unpack_box. One list per page rather than a row per word
+    # (audit 2026-12-15 #15): a page's words are only ever read all at
+    # once, and the old ocr_words table was 82% of the database.
+    words: Mapped[list | None] = mapped_column(JSON, nullable=True, default=list)
 
     page: Mapped["Page"] = relationship(back_populates="ocr_runs")
-    words: Mapped[list["OcrWord"]] = relationship(back_populates="ocr_run")
-
-
-class OcrWord(Base):
-    __tablename__ = "ocr_words"
-
-    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
-    ocr_run_id: Mapped[str] = mapped_column(ForeignKey("ocr_runs.id"), nullable=False)
-    line: Mapped[int] = mapped_column(Integer, nullable=False)
-    text: Mapped[str] = mapped_column(String, nullable=False)
-    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
-    bbox: Mapped[dict] = mapped_column(JSON, default=dict)
-
-    ocr_run: Mapped["OcrRun"] = relationship(back_populates="words")
 
 
 class PageText(Base):

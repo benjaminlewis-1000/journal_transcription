@@ -4,7 +4,8 @@ caching existed, and the `--force` path for recomputing pages whose
 cache is already populated but stale (the fusion algorithm changed).
 """
 import cli
-from app.models import Notebook, OcrRun, OcrWord, Page, PageText, Project, Run, Scan
+from app.services.ocr_align import pack_word
+from app.models import Notebook, OcrRun, Page, PageText, Project, Run, Scan
 
 OWNER = "admin-a"
 
@@ -49,14 +50,7 @@ def _make_transcribed_page(db, tmp_path, notebook=None, project=None):
     db.flush()
     for i, text in enumerate(["Our", "large", "group", "meeting"]):
         x0 = i * 100
-        db.add(
-            OcrWord(
-                ocr_run_id=ocr_run.id,
-                line=0,
-                text=text,
-                bbox={"vertices": [{"x": x0, "y": 10}, {"x": x0 + 90, "y": 10}, {"x": x0 + 90, "y": 30}, {"x": x0, "y": 30}]},
-            )
-        )
+        ocr_run.words = [*(ocr_run.words or []), pack_word(text, {"vertices": [{"x": x0, "y": 10}, {"x": x0 + 90, "y": 10}, {"x": x0 + 90, "y": 30}, {"x": x0, "y": 30}]}, para=0)]
     db.commit()
     return project, notebook, page, run
 

@@ -24,7 +24,6 @@ from app.models import (
     Notebook,
     NotebookPage,
     OcrRun,
-    OcrWord,
     Page,
     PageText,
     Person,
@@ -85,7 +84,6 @@ def delete_project(db: Session, project: Project) -> None:
     db.query(Mention).filter(Mention.person_id.in_(person_ids)).delete(synchronize_session=False)
     db.query(Span).filter(Span.run_id.in_(run_ids)).delete(synchronize_session=False)
     db.query(PageText).filter(PageText.page_id.in_(doomed_page_ids)).delete(synchronize_session=False)
-    db.query(OcrWord).filter(OcrWord.ocr_run_id.in_(ocr_run_ids)).delete(synchronize_session=False)
     db.query(OcrRun).filter(OcrRun.id.in_(ocr_run_ids)).delete(synchronize_session=False)
     db.query(Run).filter(Run.id.in_(run_ids)).delete(synchronize_session=False)
     db.query(EntryPage).filter(EntryPage.entry_id.in_(entry_ids)).delete(synchronize_session=False)

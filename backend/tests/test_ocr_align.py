@@ -238,3 +238,14 @@ def test_map_line_to_row_handles_a_single_line_or_row():
 
 def test_map_line_to_row_none_without_any_rows():
     assert map_line_to_row(0, num_lines=5, num_rows=0) is None
+
+
+def test_a_packed_word_unpacks_to_exactly_the_box_vision_gave():
+    from app.services.ocr_align import pack_word, unpack_box
+
+    bbox = {"vertices": [{"x": 483, "y": 491}, {"x": 1348, "y": 556}, {"x": 1337, "y": 702}, {"x": 472, "y": 638}]}
+    entry = pack_word("Missionary", bbox, 0.9251945614814758, para=3)
+
+    assert entry == {"word": "Missionary", "box": [483, 491, 1348, 556, 1337, 702, 472, 638], "conf": 0.925, "para": 3}
+    assert unpack_box(entry["box"]) == bbox
+    assert unpack_box(pack_word("x", {})["box"]) == {}

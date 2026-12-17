@@ -1,7 +1,7 @@
 import pytest
 
-from app.models import Notebook, OcrRun, OcrWord, Page, PageText, Project, Run, Scan, Span
-from app.services.ocr_align import OcrWordLike
+from app.models import Notebook, OcrRun, Page, PageText, Project, Run, Scan, Span
+from app.services.ocr_align import OcrWordLike, pack_word
 from app.services.pages_review import (
     _apply_even_spacing_cadence,
     assemble_paragraph_text,
@@ -79,14 +79,7 @@ def test_build_review_detail_resolves_bbox_from_ocr_words(db_session, tmp_path):
     db_session.flush()
     for i, text in enumerate(["Our", "large", "group", "meeting"]):
         x0 = i * 100
-        db_session.add(
-            OcrWord(
-                ocr_run_id=ocr_run.id,
-                line=0,
-                text=text,
-                bbox={"vertices": [{"x": x0, "y": 10}, {"x": x0 + 90, "y": 10}, {"x": x0 + 90, "y": 30}, {"x": x0, "y": 30}]},
-            )
-        )
+        ocr_run.words = [*(ocr_run.words or []), pack_word(text, {"vertices": [{"x": x0, "y": 10}, {"x": x0 + 90, "y": 10}, {"x": x0 + 90, "y": 30}, {"x": x0, "y": 30}]}, para=0)]
     db_session.commit()
 
     detail = build_review_detail(db_session, page)
@@ -134,14 +127,7 @@ def test_build_review_detail_locates_a_flag_even_when_row_and_line_counts_drift(
         y0 = row_i * 100 + 10
         for word_i, text in enumerate(words):
             x0 = word_i * 100
-            db_session.add(
-                OcrWord(
-                    ocr_run_id=ocr_run.id,
-                    line=0,
-                    text=text,
-                    bbox={"vertices": [{"x": x0, "y": y0}, {"x": x0 + 90, "y": y0}, {"x": x0 + 90, "y": y0 + 20}, {"x": x0, "y": y0 + 20}]},
-                )
-            )
+            ocr_run.words = [*(ocr_run.words or []), pack_word(text, {"vertices": [{"x": x0, "y": y0}, {"x": x0 + 90, "y": y0}, {"x": x0 + 90, "y": y0 + 20}, {"x": x0, "y": y0 + 20}]}, para=0)]
     db_session.commit()
 
     detail = build_review_detail(db_session, page)
@@ -177,14 +163,7 @@ def test_build_review_detail_word_count_fallback_uses_reading_order_not_storage_
     db_session.flush()
 
     def add_word(text, x0, y0):
-        db_session.add(
-            OcrWord(
-                ocr_run_id=ocr_run.id,
-                line=0,
-                text=text,
-                bbox={"vertices": [{"x": x0, "y": y0}, {"x": x0 + 90, "y": y0}, {"x": x0 + 90, "y": y0 + 20}, {"x": x0, "y": y0 + 20}]},
-            )
-        )
+        ocr_run.words = [*(ocr_run.words or []), pack_word(text, {"vertices": [{"x": x0, "y": y0}, {"x": x0 + 90, "y": y0}, {"x": x0 + 90, "y": y0 + 20}, {"x": x0, "y": y0 + 20}]}, para=0)]
 
     # Row 0 (y=10): aaa, bbb, ccc, ddd. Row 1 (y=110): eee, fff, ggg, hhh.
     # Stored (insertion) order deliberately interleaves the two rows --
@@ -260,14 +239,7 @@ def test_build_review_detail_extrapolates_an_inserted_line_before_the_first_real
     y_offset = 200
     words = "First real line here".split() + "Second real line here".split() + "Third real line here".split()
     for i, text in enumerate(words):
-        db_session.add(
-            OcrWord(
-                ocr_run_id=ocr_run.id,
-                line=0,
-                text=text,
-                bbox={"vertices": [{"x": 0, "y": y_offset + i * 20}, {"x": 90, "y": y_offset + i * 20}, {"x": 90, "y": y_offset + i * 20 + 15}, {"x": 0, "y": y_offset + i * 20 + 15}]},
-            )
-        )
+        ocr_run.words = [*(ocr_run.words or []), pack_word(text, {"vertices": [{"x": 0, "y": y_offset + i * 20}, {"x": 90, "y": y_offset + i * 20}, {"x": 90, "y": y_offset + i * 20 + 15}, {"x": 0, "y": y_offset + i * 20 + 15}]}, para=0)]
     db_session.commit()
 
     detail = build_review_detail(db_session, page)
@@ -424,14 +396,7 @@ def test_build_review_detail_pins_the_grid_to_the_real_first_and_last_row(db_ses
         ("Fourth", 650), ("real", 650), ("line", 650), ("here", 650),
     ]
     for i, (text, y) in enumerate(words):
-        db_session.add(
-            OcrWord(
-                ocr_run_id=ocr_run.id,
-                line=0,
-                text=text,
-                bbox={"vertices": [{"x": i * 100, "y": y}, {"x": i * 100 + 90, "y": y}, {"x": i * 100 + 90, "y": y + 20}, {"x": i * 100, "y": y + 20}]},
-            )
-        )
+        ocr_run.words = [*(ocr_run.words or []), pack_word(text, {"vertices": [{"x": i * 100, "y": y}, {"x": i * 100 + 90, "y": y}, {"x": i * 100 + 90, "y": y + 20}, {"x": i * 100, "y": y + 20}]}, para=0)]
     db_session.commit()
 
     detail = build_review_detail(db_session, page)
@@ -471,14 +436,7 @@ def test_build_review_detail_counts_an_inserted_line_as_a_real_row_for_detection
         y = 10 + row_i * 100
         for word_i, text in enumerate(words):
             x0 = word_i * 100
-            db_session.add(
-                OcrWord(
-                    ocr_run_id=ocr_run.id,
-                    line=0,
-                    text=text,
-                    bbox={"vertices": [{"x": x0, "y": y}, {"x": x0 + 90, "y": y}, {"x": x0 + 90, "y": y + 20}, {"x": x0, "y": y + 20}]},
-                )
-            )
+            ocr_run.words = [*(ocr_run.words or []), pack_word(text, {"vertices": [{"x": x0, "y": y}, {"x": x0 + 90, "y": y}, {"x": x0 + 90, "y": y + 20}, {"x": x0, "y": y + 20}]}, para=0)]
     db_session.commit()
 
     detail = build_review_detail(db_session, page)
@@ -527,14 +485,7 @@ def test_build_review_detail_interpolates_a_line_with_no_confident_match_between
         + "Last line of the page".split()
     )
     for i, text in enumerate(words):
-        db_session.add(
-            OcrWord(
-                ocr_run_id=ocr_run.id,
-                line=0,
-                text=text,
-                bbox={"vertices": [{"x": 0, "y": i * 20}, {"x": 90, "y": i * 20}, {"x": 90, "y": i * 20 + 15}, {"x": 0, "y": i * 20 + 15}]},
-            )
-        )
+        ocr_run.words = [*(ocr_run.words or []), pack_word(text, {"vertices": [{"x": 0, "y": i * 20}, {"x": 90, "y": i * 20}, {"x": 90, "y": i * 20 + 15}, {"x": 0, "y": i * 20 + 15}]}, para=0)]
     db_session.commit()
 
     detail = build_review_detail(db_session, page)
@@ -557,14 +508,7 @@ def _add_ocr_words(db, page, texts):
     db.flush()
     for i, text in enumerate(texts):
         x0 = i * 100
-        db.add(
-            OcrWord(
-                ocr_run_id=ocr_run.id,
-                line=0,
-                text=text,
-                bbox={"vertices": [{"x": x0, "y": 10}, {"x": x0 + 90, "y": 10}, {"x": x0 + 90, "y": 30}, {"x": x0, "y": 30}]},
-            )
-        )
+        ocr_run.words = [*(ocr_run.words or []), pack_word(text, {"vertices": [{"x": x0, "y": 10}, {"x": x0 + 90, "y": 10}, {"x": x0 + 90, "y": 30}, {"x": x0, "y": 30}]}, para=0)]
     db.commit()
     return ocr_run
 
@@ -728,14 +672,7 @@ def test_build_review_detail_fixes_reversed_lines_from_a_bad_ocr_stretch(db_sess
         ("held", 400), ("on", 400), ("Tuesday", 400), ("afternoon", 400), ("here", 400),
     ]
     for i, (text, y) in enumerate(words):
-        db_session.add(
-            OcrWord(
-                ocr_run_id=ocr_run.id,
-                line=0,
-                text=text,
-                bbox={"vertices": [{"x": i * 100, "y": y}, {"x": i * 100 + 90, "y": y}, {"x": i * 100 + 90, "y": y + 20}, {"x": i * 100, "y": y + 20}]},
-            )
-        )
+        ocr_run.words = [*(ocr_run.words or []), pack_word(text, {"vertices": [{"x": i * 100, "y": y}, {"x": i * 100 + 90, "y": y}, {"x": i * 100 + 90, "y": y + 20}, {"x": i * 100, "y": y + 20}]}, para=0)]
     db_session.commit()
 
     detail = build_review_detail(db_session, page)

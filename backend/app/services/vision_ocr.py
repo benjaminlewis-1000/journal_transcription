@@ -1,7 +1,7 @@
 """Google Vision OCR for word-level boxes and a second confidence signal,
 run right after a split is approved (see the worker's `run_vision_ocr_pending`).
-Its words are stored as-is (`OcrWord` per word, grouped by paragraph as a
-line proxy); fuzzy-aligning them to Claude's transcription per line to
+Its words are stored as-is, as one list on the run (`OcrRun.words`, each
+word tagged with Vision's paragraph number); fuzzy-aligning them to Claude's transcription per line to
 feed `app/services/flagging.py`'s disagreement check is a later step, not
 done here.
 
@@ -17,8 +17,9 @@ from __future__ import annotations
 from google.cloud import vision
 
 from app.config import get_settings
-from app.models import OcrRun, OcrWord, Page
+from app.models import OcrRun, Page
 from app.services.drive_client import get_shared_credentials
+from app.services.ocr_align import pack_word
 from app.services.pages_review import ensure_review_cache
 
 
@@ -51,30 +52,21 @@ def run_vision_ocr(db, page: Page, owner_id: str | None) -> OcrRun | None:
     if response.error.message:
         raise RuntimeError(f"Vision API error: {response.error.message}")
 
-    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
-    db.add(ocr_run)
-    db.flush()
-
-    line = 0
+    # The whole page's words as one list on the run (see OcrRun.words), in
+    # Vision's own order -- pages_review re-sorts into reading order itself.
+    words = []
+    para = 0
     for doc_page in response.full_text_annotation.pages:
         for block in doc_page.blocks:
             for paragraph in block.paragraphs:
-                words_text = []
                 for word in paragraph.words:
                     text = "".join(symbol.text for symbol in word.symbols)
-                    words_text.append(text)
                     confidence = word.confidence if word.confidence else None
-                    db.add(
-                        OcrWord(
-                            ocr_run_id=ocr_run.id,
-                            line=line,
-                            text=text,
-                            confidence=confidence,
-                            bbox=_bbox(word.bounding_box),
-                        )
-                    )
-                line += 1
+                    words.append(pack_word(text, _bbox(word.bounding_box), confidence, para))
+                para += 1
 
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={}, words=words)
+    db.add(ocr_run)
     db.commit()
     # Only safe once the OCR run is actually committed -- see
     # app/services/pages_review.py's module docstring. No-ops if this

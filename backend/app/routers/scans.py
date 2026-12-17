@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, require_project_role
 from app.config import get_settings
 from app.db import get_db
-from app.models import Notebook, NotebookPage, OcrRun, OcrWord, Page, PageText, Project, Scan
+from app.models import Notebook, NotebookPage, OcrRun, Page, PageText, Project, Scan
 from app.schemas import ApproveSplitBody, LayoutFix, RotationFix, SplitFix
 from app.services.notebook_pages import insert_seq_for_scan
 from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_split, split_image
@@ -382,7 +382,6 @@ def _delete_pages_if_untouched(db: Session, scan: Scan) -> None:
         # alone, so it doesn't trip the check above) without this first
         # raised an IntegrityError instead of actually undoing anything.
         for run in db.query(OcrRun).filter_by(page_id=page.id).all():
-            db.query(OcrWord).filter_by(ocr_run_id=run.id).delete()
             db.delete(run)
         Path(page.image_path).unlink(missing_ok=True)
         db.delete(page)

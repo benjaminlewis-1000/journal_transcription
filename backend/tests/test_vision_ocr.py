@@ -1,5 +1,6 @@
 from app.config import Settings
-from app.models import Notebook, OcrRun, OcrWord, Page, Project, Scan
+from app.models import Notebook, OcrRun, Page, Project, Scan
+from app.services.ocr_align import unpack_box
 from app.services import vision_ocr
 
 
@@ -122,13 +123,15 @@ def test_parses_words_into_ocr_run_and_words(db_session, tmp_path, monkeypatch):
     stored_run = db_session.get(OcrRun, run.id)
     assert stored_run.engine == "google_vision"
 
-    words = db_session.query(OcrWord).filter_by(ocr_run_id=run.id).order_by(OcrWord.line, OcrWord.text).all()
-    assert [(w.line, w.text, w.confidence) for w in words] == [
+    # One list on the run, in Vision's order, boxes flattened (see pack_word).
+    words = stored_run.words
+    assert [(w["para"], w["word"], w["conf"]) for w in words] == [
         (0, "Dear", 0.9),
         (0, "Diary", 0.8),
         (1, "Today", 0.95),
     ]
-    assert words[0].bbox == {"vertices": [{"x": 0, "y": 0}, {"x": 10, "y": 10}]}
+    assert words[0]["box"] == [0, 0, 10, 10]
+    assert unpack_box(words[0]["box"]) == {"vertices": [{"x": 0, "y": 0}, {"x": 10, "y": 10}]}
 
 
 def test_raises_on_a_vision_api_error_instead_of_silently_storing_nothing(db_session, tmp_path, monkeypatch):

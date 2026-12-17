@@ -73,6 +73,7 @@ from app.services.ocr_align import (
     locate_phrase,
     map_line_to_row,
     row_bbox,
+    unpack_box,
 )
 
 
@@ -107,7 +108,7 @@ def _context_for_flag(lines: list[dict], flag_line: int, phrase: str) -> tuple[s
 def _ocr_words(ocr_run: OcrRun | None) -> list[OcrWordLike]:
     if ocr_run is None:
         return []
-    return [OcrWordLike(text=w.text, bbox=w.bbox) for w in ocr_run.words]
+    return [OcrWordLike(text=w["word"], bbox=unpack_box(w["box"])) for w in ocr_run.words or []]
 
 
 def _line_word_counts(raw_lines: list[dict]) -> tuple[dict[int, int], dict[int, int], int]:
