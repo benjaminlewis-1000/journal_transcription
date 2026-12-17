@@ -148,7 +148,7 @@ def test_collect_batch_results_populates_page_text_from_real_shaped_result(db_se
 
     result = collect_batch_results(db_session, batch)
 
-    assert result == {"status": "ended", "collected": 1, "skipped": 0, "total_cost": 6.00}  # (2+10)/2 batch-discounted
+    assert result == {"status": "ended", "collected": 1, "skipped": 0, "missing": 0, "total_cost": 6.00}  # (2+10)/2 batch-discounted
     db_session.refresh(page)
     assert page.status == "transcribed"
     page_text = db_session.query(PageText).filter_by(page_id=page.id).one()
@@ -176,7 +176,7 @@ def test_collect_batch_results_resets_page_to_ready_on_unparseable_result(db_ses
 
     result = collect_batch_results(db_session, batch)
 
-    assert result == {"status": "ended", "collected": 0, "skipped": 0, "total_cost": 0}
+    assert result == {"status": "ended", "collected": 0, "skipped": 0, "missing": 0, "total_cost": 0}
     db_session.refresh(page)
     assert page.status == "ready"
 
@@ -286,3 +286,54 @@ def test_the_collect_route_refuses_a_batch_already_collected(client, db_session,
     assert r.status_code == 409
     assert "already collected" in r.json()["detail"]
     assert calls == []
+
+
+def _add_second_page(db, batch, tmp_path):
+    first = db.query(Page).one()
+    img_path = tmp_path / "p1.jpg"
+    img_path.write_bytes(b"fake-jpeg-bytes")
+    scan = Scan(notebook_id=first.notebook_id, filename="p1.jpg", source_ref=str(img_path), file_hash="h1")
+    db.add(scan)
+    db.flush()
+    page = Page(scan_id=scan.id, notebook_id=first.notebook_id, seq=1, side="single", image_path=str(img_path), status="submitted")
+    db.add(page)
+    db.flush()
+    db.add(Run(page_id=page.id, batch_id=batch.id, engine="batch", model="claude-sonnet-5-5"))
+    db.commit()
+    return page
+
+
+def test_a_short_download_keeps_what_arrived_and_fills_in_the_rest_next_time(db_session, tmp_path, monkeypatch):
+    """An ended batch has a result for every page, so a page missing from
+    the download means the download came back short. The batch stays
+    "submitted"; the next collect downloads it again and fills in only
+    the missing page, leaving the one already applied alone."""
+    from app.models import Span
+
+    _project, first, batch = _make_project_with_submitted_page(db_session, tmp_path)
+    second = _add_second_page(db_session, batch, tmp_path)
+    engine = _FakeBatchEngine([_succeeded(first.id, "first page")])
+    monkeypatch.setattr("app.services.batch_collect.BatchEngine", lambda owner_id=None: engine)
+
+    result = collect_batch_results(db_session, batch)
+
+    db_session.refresh(first)
+    db_session.refresh(second)
+    assert (result["status"], result["collected"], result["missing"]) == ("incomplete", 1, 1)
+    assert (first.status, second.status, batch.status) == ("transcribed", "submitted", "submitted")
+
+    # Reviewed in the meantime -- the re-download must not touch it.
+    first.text.text = "HUMAN EDIT"
+    first.text.edited_by_human = True
+    first.status = "reviewed"
+    db_session.commit()
+    engine._collect_results = [_succeeded(first.id, "first page"), _succeeded(second.id, "second page")]
+
+    result = collect_batch_results(db_session, batch)
+
+    db_session.refresh(first)
+    db_session.refresh(second)
+    assert (result["status"], result["collected"], result["skipped"], result["missing"]) == ("ended", 1, 1, 0)
+    assert (first.text.text, first.status) == ("HUMAN EDIT", "reviewed")
+    assert (second.text.text, second.status, batch.status) == ("second page", "transcribed", "collected")
+    assert db_session.query(Span).count() == 2  # one per page, none doubled

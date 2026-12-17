@@ -131,3 +131,33 @@ def test_a_collect_that_fails_partway_commits_none_of_it(db_session, tmp_path, m
 
     db_session.expire_all()
     assert (page.status, page.text, batch.status, batch.poll_failures) == ("submitted", None, "submitted", 1)
+
+
+def test_pages_still_missing_after_repeated_downloads_are_sent_back_to_be_resubmitted(db_session, tmp_path, monkeypatch):
+    from app.services import batch_collect
+
+    page, batch = _make_batch_with_page(db_session, tmp_path)
+
+    class Engine:
+        def __init__(self, owner_id=None):
+            pass
+
+        def poll(self, _):
+            return "ended"
+
+        def collect(self, _):
+            return []  # the page never shows up in the download
+
+    monkeypatch.setattr(batch_collect, "BatchEngine", Engine)
+
+    for _ in range(worker.MAX_BATCH_POLL_FAILURES - 1):
+        worker.poll_batches(db_session)
+    db_session.expire_all()
+    assert (batch.status, page.status) == ("submitted", "submitted")  # still re-downloading
+
+    worker.poll_batches(db_session)
+
+    db_session.expire_all()
+    assert batch.status == "failed"
+    assert "missing 1 page(s)" in batch.error
+    assert page.status == "ready"  # back in line to be resubmitted

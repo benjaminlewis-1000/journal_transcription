@@ -236,6 +236,11 @@ def collect(project: str):
             result = collect_batch_results(db, batch)
             if result["status"] == "ended":
                 typer.echo(f"batch {batch.id}: collected {result['collected']} page(s), skipped {result['skipped']}")
+            elif result["status"] == "incomplete":
+                typer.echo(
+                    f"batch {batch.id}: collected {result['collected']} page(s), but {result['missing']} "
+                    "were missing from the download -- run again to download it again"
+                )
             else:
                 typer.echo(f"batch {batch.id}: still {result['status']}")
         if not pending:

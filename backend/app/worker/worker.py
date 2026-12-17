@@ -81,6 +81,16 @@ def poll_batches(db) -> None:
             continue
         if result["status"] == "ended":
             log.info("batch %s collected: %d page(s)", batch.id, result["collected"])
+        elif result["status"] == "incomplete":
+            # The batch finished but the download was missing some pages
+            # (see collect_batch_results). Download it again next tick; if
+            # pages are still missing after a few tries, give up and send
+            # just those pages back to be resubmitted.
+            batch.poll_failures += 1
+            log.warning("batch %s: %d page(s) missing from the results (try %d)", batch.id, result["missing"], batch.poll_failures)
+            if batch.poll_failures >= MAX_BATCH_POLL_FAILURES:
+                _fail_batch(db, batch, f"results were still missing {result['missing']} page(s) after {batch.poll_failures} downloads")
+            db.commit()
         elif batch.submitted_at and datetime.utcnow() - batch.submitted_at > timedelta(hours=BATCH_STALE_HOURS):
             _fail_batch(db, batch, f"still '{result['status']}' after {BATCH_STALE_HOURS}h")
             db.commit()

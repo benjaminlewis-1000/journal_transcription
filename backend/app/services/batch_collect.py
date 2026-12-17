@@ -88,7 +88,16 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
         transcribed_pages.append(page)
         collected += 1
 
-    batch.status = "collected"
+    # An ended batch has one result per request, so a page still waiting
+    # here means the download came back short without an error. Keep what
+    # did arrive, but leave the batch "submitted" so the next check
+    # downloads it again -- the results already applied are skipped then
+    # (see _awaiting), so only the missing pages get filled in. The worker
+    # gives up after a few tries and sends whatever is still missing back
+    # to be resubmitted (see worker.poll_batches).
+    missing = sum(1 for run in batch.runs if _awaiting(db.get(Page, run.page_id), run))
+    if not missing:
+        batch.status = "collected"
     db.commit()
     # Only safe to resolve review positions once the transcription (and
     # its Spans/PageText) is actually committed -- see
@@ -97,4 +106,10 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
     # freshly-ingested page; ensure_review_cache no-ops until it does.
     for page in transcribed_pages:
         ensure_review_cache(db, page)
-    return {"status": status, "collected": collected, "skipped": skipped, "total_cost": sum(r.cost for r in batch.runs if r.cost)}
+    return {
+        "status": "incomplete" if missing else status,
+        "collected": collected,
+        "skipped": skipped,
+        "missing": missing,
+        "total_cost": sum(r.cost for r in batch.runs if r.cost),
+    }
