@@ -539,11 +539,12 @@ def update_line_range(
 
     The replacement text is split into paragraphs on blank lines, same
     convention assemble_paragraph_text already reads back out -- each
-    becomes one new line, fit at a fresh fractional `n` strictly inside
-    (start_line, end_line) (same "insert a line between two real ones"
-    convention used elsewhere, see PageLinesUpdate), so this can't ever
-    land outside the segment it's meant to replace, and can't collide
-    with any line n outside it either. This necessarily discards the
+    becomes one new line, the first at start_line itself (so a date
+    marker there stays on a real line) and the rest at fresh fractional
+    `n`s inside [start_line, end_line) (same "insert a line between two
+    real ones" convention used elsewhere, see PageLinesUpdate), so this
+    can't ever land outside the segment it's meant to replace, and can't
+    collide with any line n outside it either. This necessarily discards the
     original sub-segment line-by-line granularity (not recoverable once
     paragraph-flowed -- see assemble_paragraph_text), but nothing in
     page_text.text itself depended on it beyond what's already
@@ -568,8 +569,17 @@ def update_line_range(
     paragraphs = [p.strip() for p in body.text.split("\n\n") if p.strip()]
     lower = body.start_line if body.start_line is not None else (before[-1]["n"] if before else 0.0)
     upper = body.end_line if body.end_line is not None else (after[0]["n"] if after else lower + len(paragraphs) + 1)
-    step = (upper - lower) / (len(paragraphs) + 1)
-    replacement = [{"n": lower + step * (i + 1), "text": p, "new_paragraph": True} for i, p in enumerate(paragraphs)]
+    if body.start_line is not None:
+        # The first new line takes the segment's own start_line: that's
+        # the line a DateMarker sits on (segments start at markers), and
+        # numbering past it left the marker pointing at a line the page
+        # no longer has (confirmed live on Journal 1 page 35).
+        step = (upper - lower) / max(len(paragraphs), 1)
+        numbers = [lower + step * i for i in range(len(paragraphs))]
+    else:
+        step = (upper - lower) / (len(paragraphs) + 1)
+        numbers = [lower + step * (i + 1) for i in range(len(paragraphs))]
+    replacement = [{"n": n, "text": p, "new_paragraph": True} for n, p in zip(numbers, paragraphs)]
 
     new_lines = sorted(before + replacement + after, key=lambda l: l["n"])
     page.text.text = assemble_paragraph_text(new_lines)

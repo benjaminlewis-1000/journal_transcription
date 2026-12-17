@@ -133,7 +133,9 @@ def test_line_range_update_replaces_only_the_bounded_segment(client, db_session,
     assert page.status == "reviewed"
     ns = sorted(l["n"] for l in page.text.lines_json)
     assert ns[0] == 1 and ns[-1] == 4
-    assert 2 < ns[1] < 4  # the replacement line lands strictly inside the bound
+    # The replacement starts at the segment's own start_line (where a
+    # date marker would sit) and stays inside the bound.
+    assert ns[1] == 2 and len(ns) == 3
 
 
 def test_line_range_update_handles_an_open_ended_segment(client, db_session, tmp_path):
@@ -176,6 +178,53 @@ def test_line_range_update_re_stitches_so_the_entry_reflects_it_immediately(clie
     )
 
     assert db_session.query(Entry).one().text == "Corrected text."
+
+
+def test_line_range_edit_of_a_dated_segment_leaves_no_trace_of_the_old_lines(client, db_session, tmp_path):
+    """Confirmed live (2026-12-17, Journal 1 page 35): a reading-screen
+    edit of the segment starting at a date marker saved its paragraphs at
+    new line numbers, and the original lines those numbers no longer
+    covered came back from the machine transcription -- the entry showed
+    the date header twice, then the old wording again after the corrected
+    text. The marker was also left on a line the page no longer had."""
+    from datetime import date
+
+    from app.models import DateMarker, Entry
+    from app.services.stitch import stitch_notebook
+
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "End of the day before.", "new_paragraph": True},
+            {"n": 2, "text": "26 June 2009 Friday", "new_paragraph": True},
+            {"n": 3, "text": "the ham & cheese", "new_paragraph": True},
+            {"n": 4, "text": "pineapple pizza.", "new_paragraph": False},
+        ]
+    }
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    db_session.add(DateMarker(page_id=page.id, line_n=2, date=date(2009, 6, 26)))
+    page.status = "reviewed"
+    db_session.commit()
+    stitch_notebook(db_session, page.notebook)
+
+    resp = client.put(
+        f"/projects/{project.id}/pages/{page.id}/line-range",
+        json={"start_line": 2, "end_line": None, "text": "26 June 2009 Friday\n\nthe ham & pineapple pizza."},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+    assert resp.status_code == 200
+
+    dated = db_session.query(Entry).filter(Entry.date == date(2009, 6, 26)).one()
+    assert dated.text == "26 June 2009 Friday\n\nthe ham & pineapple pizza."
+
+    detail = client.get(f"/projects/{project.id}/pages/{page.id}", headers=auth_headers(AUTH_SUBJECT)).json()
+    assert [l["text"] for l in detail["lines"]] == [
+        "End of the day before.",
+        "26 June 2009 Friday",
+        "the ham & pineapple pizza.",
+    ]
+    # Still on the date line itself, not orphaned.
+    assert next(l for l in detail["lines"] if l["n"] == 2)["text"] == "26 June 2009 Friday"
 
 
 def test_get_page_after_update_text_shows_the_edit_not_the_original_transcription(client, db_session, tmp_path):

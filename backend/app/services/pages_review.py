@@ -228,21 +228,26 @@ def review_version(page: Page) -> str:
 
 
 def effective_lines(page: Page) -> list[dict]:
-    """The page's current lines, in order by `n` -- raw_lines (the
-    accepted run's immutable transcription output) overlaid by
-    page.text.lines_json, same as build_review_detail's own overlay
-    except this also picks up lines lines_json has that raw_lines never
-    did at all: an inserted line (see PageLinesUpdate), added at a
-    fractional `n` between two real lines to hold text/a date the model
-    missed. assemble_paragraph_text and stitch_notebook both need that
-    inserted line to actually show up, not just raw_lines' own shape.
+    """The page's current lines, in order by `n`: page.text.lines_json
+    once a human has saved the page, else the accepted run's own
+    (immutable, original-transcription) raw_json["lines"].
+
+    lines_json is always the page's *complete* line list -- both writers
+    (update_text, from the review screen's whole line array, and
+    update_line_range) save every line, inserted ones at fractional `n`
+    included. It must never be overlaid on raw_lines by `n`: confirmed
+    live (2026-12-17, Journal 1 pages 35 and 61), a reading-screen edit
+    replaced a page's lines with fresh paragraphs at new numbers, and an
+    overlay brought every original line those numbers no longer covered
+    back to life -- the stitched entry and the review screen both showed
+    the date header twice and the machine's old wording after the
+    human's corrected text.
     """
+    if page.text and page.text.lines_json:
+        return sorted(page.text.lines_json, key=lambda line: line["n"])
     accepted_run = _accepted_run(page)
     raw_lines = accepted_run.raw_json.get("lines", []) if accepted_run else []
-    by_n: dict[float, dict] = {line["n"]: line for line in raw_lines}
-    if page.text and page.text.lines_json:
-        by_n.update({line["n"]: line for line in page.text.lines_json})
-    return [by_n[n] for n in sorted(by_n.keys())]
+    return sorted(raw_lines, key=lambda line: line["n"])
 
 
 def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike], merged_lines: list[dict]) -> tuple[dict[float, float | None], list[tuple[dict | None, bool]]]:

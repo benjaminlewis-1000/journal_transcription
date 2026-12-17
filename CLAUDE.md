@@ -315,6 +315,11 @@ table list itself:
   `before_update` hook in `models.py` -- raw SQL `UPDATE`s would bypass
   it, so don't write page text that way). Editors send the version they
   loaded as `base_version` and get a 409 `stale` if it moved.
+- `page_text.lines_json`, once set, is the page's *complete* line list,
+  and `effective_lines` reads it alone -- never laid over the accepted
+  run's original lines by `n` (that resurrected every original line an
+  edit had renumbered, audit #23). Anything that writes `lines_json` must
+  write every line, not just the changed ones.
 - A human edit to `page_text` (`edited_by_human=True`) is never overwritten
   by a later transcription re-run. Re-running creates a new `runs` row; the
   accepted run is whichever `page_text.run_id` points at, and that only

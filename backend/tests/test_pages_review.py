@@ -247,7 +247,7 @@ def test_build_review_detail_extrapolates_an_inserted_line_before_the_first_real
         ]
     }
     page = _make_page_with_run(db_session, tmp_path, raw_json)
-    page.text.lines_json = [{"n": 0.5, "text": "10/27/2008", "new_paragraph": True}]
+    page.text.lines_json = [{"n": 0.5, "text": "10/27/2008", "new_paragraph": True}, *raw_json["lines"]]
     db_session.commit()
 
     ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
@@ -296,7 +296,7 @@ def test_build_review_detail_ignores_a_flags_bbox_for_an_inserted_lines_position
     }
     span = Span(line=0, text="10/27/2008", alts=None, reason="year uncertain", kind="uncertain", bbox={"x0": 100, "y0": 999, "x1": 300, "y1": 1020})
     page = _make_page_with_run(db_session, tmp_path, raw_json, spans=[span])
-    page.text.lines_json = [{"n": 0, "text": "10/27/2008", "new_paragraph": True}]
+    page.text.lines_json = [{"n": 0, "text": "10/27/2008", "new_paragraph": True}, *raw_json["lines"]]
 
     ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
     db_session.add(ocr_run)
@@ -332,6 +332,7 @@ def test_build_review_detail_spaces_out_two_inserted_lines_in_the_same_gap(db_se
     page.text.lines_json = [
         {"n": 0, "text": "10/27/2008", "new_paragraph": True},
         {"n": 0.5, "text": "", "new_paragraph": True},
+        *raw_json["lines"],
     ]
 
     ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
@@ -367,7 +368,7 @@ def test_build_review_detail_shifts_the_whole_page_down_when_extrapolation_goes_
         ]
     }
     page = _make_page_with_run(db_session, tmp_path, raw_json)
-    page.text.lines_json = [{"n": 0, "text": "10/27/2008", "new_paragraph": True}]
+    page.text.lines_json = [{"n": 0, "text": "10/27/2008", "new_paragraph": True}, *raw_json["lines"]]
 
     ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
     db_session.add(ocr_run)
@@ -459,7 +460,7 @@ def test_build_review_detail_counts_an_inserted_line_as_a_real_row_for_detection
         ]
     }
     page = _make_page_with_run(db_session, tmp_path, raw_json)
-    page.text.lines_json = [{"n": 0, "text": "10/27/2008", "new_paragraph": True}]
+    page.text.lines_json = [{"n": 0, "text": "10/27/2008", "new_paragraph": True}, *raw_json["lines"]]
     db_session.commit()
 
     ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
