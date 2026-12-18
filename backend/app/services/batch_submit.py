@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
@@ -30,6 +31,8 @@ from app.config import get_settings
 from app.models import Batch, Notebook, Page, Project, Run, Scan
 from app.services.cli_usage import check_cli_usage_caps, record_cli_call
 from app.services.notebook_pages import notebook_membership_clause, project_membership_clause
+from app.services.originals_check import mark_missing
+from app.services.page_image import OriginalMissingError
 from app.services.transcribe import (
     BatchEngine,
     CliEngine,
@@ -184,6 +187,9 @@ def _gather_submittable_pages(
             Page.status == "ready",
             Page.deferred.is_(False),
             Scan.human_reviewed.is_(True),
+            # A missing or changed original (app/services/originals_check.py)
+            # holds its pages back until it's restored.
+            Scan.original_problem.is_(None),
         )
     )
     if notebook_id:
@@ -203,6 +209,22 @@ def _gather_submittable_pages(
         return [], {"pages": len(pages), "held": True, "min_pages": settings.batch_min_pages}, missing_scan_ids
 
     return pages, None, missing_scan_ids
+
+
+def _without_missing_originals(db: Session, pages: list[Page]) -> list[Page]:
+    """Drops (and marks) any page whose original has gone since the
+    originals check last looked -- so a missing file can't fail a
+    submission halfway through."""
+    kept = []
+    for page in pages:
+        if os.path.isfile(page.scan.source_ref):
+            kept.append(page)
+        else:
+            log.error("page %s held back: its original %s is missing", page.id, page.scan.source_ref)
+            mark_missing(page.scan)
+    if len(kept) != len(pages):
+        db.commit()
+    return kept
 
 
 def submit_ready_pages(
@@ -234,6 +256,10 @@ def submit_ready_pages(
     aged_past_hold = oldest_age >= timedelta(hours=MAX_HOLD_HOURS)
     below_threshold = len(pages) < settings.batch_min_pages
 
+    pages = _without_missing_originals(db, pages)
+    if not pages:
+        return {"batches": [], "pages": 0}
+
     # Lazy: each picture is rendered as split_into_batches reaches it, so
     # only one batch's pictures are in memory at a time.
     page_inputs = (PageInput.for_page(p, project.languages) for p in pages)
@@ -252,8 +278,12 @@ def submit_ready_pages(
             page.status = "submitted"
             db.add(Run(page_id=page.id, batch_id=batch.id, engine="batch", model=model, raw_json={}))
         created.append(batch.id)
+        # Committed per batch, not once at the end: pictures are made
+        # between batches, and one that fails after a batch is already
+        # with Anthropic must not lose the record of that batch (its
+        # results would never be collected and its pages sent again).
+        db.commit()
 
-    db.commit()
     return {
         "batches": created,
         "pages": len(pages),
@@ -326,10 +356,20 @@ def submit_ready_pages_via_cli(
         cap_hit = check_cli_usage_caps(db, project.credential_owner_id, settings)
         if cap_hit:
             break
+        # The picture is made first, outside the call below: a missing
+        # original isn't a claude -p call (so it isn't counted as one),
+        # and it's this page's problem alone -- skipped, so it can't
+        # stall every page behind it the way it once could.
         try:
-            result = cli_engine.transcribe_one(
-                PageInput.for_page(page, project.languages), model=model
-            )
+            page_input = PageInput.for_page(page, project.languages)
+        except OriginalMissingError as exc:
+            log.error("page %s held back: %s", page.id, exc)
+            mark_missing(page.scan)
+            db.commit()
+            skipped += 1
+            continue
+        try:
+            result = cli_engine.transcribe_one(page_input, model=model)
         except UsageLimitError:
             usage_limit_hit = True
             break

@@ -345,7 +345,15 @@ table list itself:
   disposable. Since 2026-12-18 `/data/originals` is a bind mount of the
   host folder `JOURNAL_ORIGINALS_DIR` (not part of the Docker volume), so
   host backups see it; the in-container path, and so every
-  `scans.source_ref`, didn't change. A page whose picture *is* its original (unrotated whole
+  `scans.source_ref`, didn't change. The worker's originals check
+  (`app/services/originals_check.py`, also `cli check-originals`) stats
+  every original each tick, re-hashes each against `scans.file_hash`
+  about daily, and re-downloads a missing or changed Drive original only
+  if Drive's copy has the ingested hash; problems land on
+  `scans.original_problem`. A page whose scan has one is left out of
+  transcription and Vision OCR -- a new consumer of page pictures should
+  filter on it too, and treat `OriginalMissingError` (from
+  `page_image`) as that page's problem, never a reason to stop the run. A page whose picture *is* its original (unrotated whole
   single, metadata-free JPEG -- `unchanged_original`) is sent as the file
   itself, and `claude -p` reads it in place; anything else is cut in
   memory, and `claude -p` gets a temporary file under `<data dir>/tmp`.

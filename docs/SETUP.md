@@ -40,6 +40,13 @@ mkdir -p /srv/backups/journal_transcription/originals   # or wherever
 Local-folder projects aren't copied here; their scans are read where they
 already are.
 
+The worker checks every original each minute (is it there?) and re-hashes
+each one about daily against the hash recorded at ingest. A Drive original
+that has gone missing or changed is downloaded again, but only if Drive
+still has the identical file; anything else shows up in the admin banner
+and its pages are held out of transcription until it's restored. To check
+by hand: `docker compose exec api python -m cli check-originals [--full]`.
+
 If something copies this folder off-site, don't let it mirror deletions: a
 file gone from here may be a mistake, and the off-site copy is how you get
 it back. With rclone, for example, leave the folder out of a `sync` of its

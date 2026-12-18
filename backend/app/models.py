@@ -207,6 +207,18 @@ class Scan(Base):
     drive_modified_time: Mapped[str | None] = mapped_column(String, nullable=True)
     content_changed_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
+    # The original's health, kept by the worker's originals check
+    # (app/services/originals_check.py). original_problem is None when
+    # fine, "missing" (no file at source_ref) or "changed" (its sha256 no
+    # longer matches file_hash). A page whose scan has a problem is left
+    # out of transcription and Vision OCR until it clears, and the admin
+    # banner lists it. original_problem_note says what the last repair
+    # attempt found; original_checked_at is when the file was last hashed.
+    original_problem: Mapped[str | None] = mapped_column(String, nullable=True, index=True)
+    original_problem_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    original_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    original_repair_tried_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+
     __table_args__ = (UniqueConstraint("notebook_id", "file_hash", name="uq_scan_hash_per_notebook"),)
 
     notebook: Mapped["Notebook"] = relationship(back_populates="scans")

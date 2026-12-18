@@ -20,7 +20,10 @@ def db_session():
     os.close(fd)
     engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
     Base.metadata.create_all(engine)
-    session = sessionmaker(bind=engine)()
+    # autoflush=False like app/db.py's SessionLocal: with the default (True)
+    # a query sees changes not yet flushed, so code that only works with
+    # autoflush passed here and misbehaved live (2026-12-18).
+    session = sessionmaker(bind=engine, autoflush=False)()
     try:
         yield session
     finally:

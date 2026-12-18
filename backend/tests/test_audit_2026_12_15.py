@@ -191,7 +191,6 @@ def test_same_filename_in_two_drive_subfolders_gets_two_distinct_images(db_sessi
     assert contents == [b"a1", b"b1"], contents
 
 
-@audit("#5")
 def test_partial_multi_chunk_submit_still_records_submitted_batches(db_session, monkeypatch, tmp_path):
     from app.services import batch_submit
 

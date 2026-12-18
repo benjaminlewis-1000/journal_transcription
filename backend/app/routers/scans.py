@@ -1,9 +1,10 @@
 import io
+import logging
+import os
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
-from PIL import Image
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_project_role
@@ -11,8 +12,17 @@ from app.db import get_db
 from app.models import Notebook, NotebookPage, OcrRun, Page, PageText, Project, Scan
 from app.schemas import ApproveSplitBody, LayoutFix, RotationFix, SplitFix
 from app.services.notebook_pages import close_seq_gaps, insert_seq_for_scan
-from app.services.page_image import original_size, single_page_crop, spread_page_crops
+from app.services.originals_check import mark_missing
+from app.services.page_image import (
+    OriginalMissingError,
+    open_original,
+    original_size,
+    single_page_crop,
+    spread_page_crops,
+)
 from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_split
+
+log = logging.getLogger("journal.scans")
 
 router = APIRouter(prefix="/projects/{project_id}/scans", tags=["scans"])
 
@@ -182,9 +192,11 @@ def get_scan_image(
     """
     scan = _get_scan_in_project(db, project_id, scan_id)
     if scan.rotation == 0 and max_height is None:
+        if not os.path.isfile(scan.source_ref):
+            raise OriginalMissingError(scan.source_ref)
         return FileResponse(scan.source_ref)
 
-    image = apply_rotation(Image.open(scan.source_ref), scan.rotation)
+    image = apply_rotation(open_original(scan.source_ref), scan.rotation)
     if max_height is not None and image.height > max_height:
         scale = max_height / image.height
         image = image.resize((round(image.width * scale), max_height))
@@ -333,7 +345,7 @@ def fix_rotation(project_id: str, body: RotationFix, current: CurrentUser = Depe
     pages = _ensure_pages_untouched(db, scan, action="re-rotate it")
     scan.rotation = body.rotation % 360
 
-    result = score_split(Image.open(scan.source_ref), rotation=scan.rotation)
+    result = score_split(open_original(scan.source_ref), rotation=scan.rotation)
     scan.split_x = result.split_x
     scan.split_x_bottom = None
     scan.split_score = result.score
@@ -429,7 +441,7 @@ def fix_layout(project_id: str, body: LayoutFix, current: CurrentUser = Depends(
         # Re-score now so there's a real split_x/score to review in the
         # split queue, rather than whatever value a non-spread scoring
         # pass last left behind.
-        result = score_split(Image.open(scan.source_ref), rotation=scan.rotation)
+        result = score_split(open_original(scan.source_ref), rotation=scan.rotation)
         scan.split_x = result.split_x
         scan.split_x_bottom = None
         scan.split_score = result.score
@@ -481,7 +493,14 @@ def score_pending_scans(db: Session, notebook_id: str, on_progress=None) -> int:
     )
     total = len(scans)
     for i, scan in enumerate(scans, start=1):
-        image = Image.open(scan.source_ref)
+        try:
+            image = open_original(scan.source_ref)
+        except OriginalMissingError:
+            # Skipped, not fatal: one missing original mustn't stop every
+            # scan after it from being scored. Scored once it's back.
+            log.error("can't score scan %s: its original %s is missing", scan.id, scan.source_ref)
+            mark_missing(scan)
+            continue
         result = score_split(image, rotation=scan.rotation)
         scan.split_x = result.split_x
         scan.split_x_bottom = None

@@ -59,9 +59,28 @@ class PageCrop:
         )
 
 
+class OriginalMissingError(FileNotFoundError):
+    """A scan's original isn't on disk. Raised by every reader here (and
+    open_original), so the api can answer with a clear message instead of
+    a 500 -- see main.py -- and the worker can hold the page back. The
+    originals check (app/services/originals_check.py) finds these on its
+    own too, within a minute, and tries to repair them."""
+
+    def __init__(self, path: str):
+        super().__init__(f"the original scan file {Path(path).name} is missing ({path})")
+        self.path = path
+
+
+def open_original(source_path: str) -> Image.Image:
+    try:
+        return Image.open(source_path)
+    except FileNotFoundError:
+        raise OriginalMissingError(source_path) from None
+
+
 def original_size(source_path: str) -> tuple[int, int]:
     """The original's (width, height), from its header only."""
-    with Image.open(source_path) as image:
+    with open_original(source_path) as image:
         return image.size
 
 
@@ -111,7 +130,7 @@ def render(source_path: str, crop: PageCrop) -> Image.Image:
     the smallest rectangle holding both edges. Along a slanted edge,
     whatever in that rectangle lies outside the page is SPINE_FILL_COLOR.
     """
-    turned = apply_rotation(Image.open(source_path), crop.rotation)
+    turned = apply_rotation(open_original(source_path), crop.rotation)
     width, height = turned.size
     x0 = _clamp(min(crop.left), 0, width)
     x1 = _clamp(max(crop.right), x0, width)
@@ -145,7 +164,7 @@ def unchanged_original(page) -> str | None:
     if crop.rotation != 0 or crop.left != (0, 0) or crop.right[0] != crop.right[1]:
         return None
     source = page.scan.source_ref
-    with Image.open(source) as original:
+    with open_original(source) as original:
         if original.format != "JPEG" or original.mode not in ("RGB", "L"):
             return None
         if crop.right[0] < original.width:  # render clamps a wider edge to the whole width
@@ -160,7 +179,10 @@ def page_jpeg(page) -> bytes:
     disk) -- or the original file's own bytes, when it is the picture."""
     original = unchanged_original(page)
     if original is not None:
-        return Path(original).read_bytes()
+        try:
+            return Path(original).read_bytes()
+        except FileNotFoundError:
+            raise OriginalMissingError(original) from None
     buf = io.BytesIO()
     page_picture(page).convert("RGB").save(buf, "JPEG", quality=JPEG_QUALITY)
     return buf.getvalue()
@@ -170,6 +192,9 @@ def page_picture_etag(page) -> str:
     """Changes whenever the picture could: a different original file, a
     different cut, or a change to this code. Cheap -- no rendering."""
     source = page.scan.source_ref
-    stat = os.stat(source)
+    try:
+        stat = os.stat(source)
+    except FileNotFoundError:
+        raise OriginalMissingError(source) from None
     key = repr((source, stat.st_mtime_ns, stat.st_size, sorted(page.crop.items()), _RENDER_CODE_VERSION))
     return hashlib.sha256(key.encode()).hexdigest()[:32]

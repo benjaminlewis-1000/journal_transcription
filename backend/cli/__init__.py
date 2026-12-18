@@ -11,7 +11,7 @@ from __future__ import annotations
 import typer
 
 from app.db import SessionLocal
-from app.models import Batch, Notebook, Project
+from app.models import Batch, Notebook, Project, Scan
 
 app = typer.Typer(help="Journal transcription app CLI")
 
@@ -241,6 +241,34 @@ def prune_originals(dry_run: bool = typer.Option(False, "--dry-run", help="List 
         typer.echo(f"{verb} {len(files)} file(s) from the folder of deleted project {project_id}{extra}")
     if not result:
         typer.echo("No folders from deleted projects.")
+
+
+@app.command("check-originals")
+def check_originals_command(
+    full: bool = typer.Option(False, "--full", help="Re-hash every original now, not just the ones due."),
+    repair: bool = typer.Option(True, "--repair/--no-repair", help="Re-download a missing or changed Drive original."),
+):
+    """Checks every scan's original is there and unchanged (sha256 against
+    what was ingested) -- what the worker does a slice of each minute --
+    and lists any with a problem."""
+    from app.services.originals_check import check_originals
+
+    db = SessionLocal()
+    try:
+        result = check_originals(db, hash_budget_seconds=None, full=full, repair=repair)
+        typer.echo(f"{result.total} originals, {result.hashed} hashed now.")
+        for filename in result.repaired:
+            typer.echo(f"  re-downloaded from Drive: {filename}")
+        if result.repairs_held:
+            typer.echo("  Too many missing at once to re-download -- is JOURNAL_ORIGINALS_DIR the right folder?")
+        troubled = db.query(Scan).filter(Scan.original_problem.isnot(None)).order_by(Scan.source_ref).all()
+        for scan in troubled:
+            typer.echo(f"  {scan.original_problem}: {scan.source_ref}\n    {scan.original_problem_note}")
+        typer.echo(f"{result.missing} missing, {result.changed} changed." if troubled else "All present and unchanged.")
+    finally:
+        db.close()
+    if troubled:
+        raise typer.Exit(1)
 
 
 @app.command()

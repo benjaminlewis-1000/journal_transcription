@@ -51,7 +51,7 @@ def _pending_path(local_path: Path) -> Path:
     return local_path.with_name(local_path.name + ".pending")
 
 
-def _hash_file(path: Path) -> str:
+def sha256_file(path: Path) -> str:
     h = hashlib.sha256()
     with open(path, "rb") as f:
         for chunk in iter(lambda: f.read(1 << 20), b""):
@@ -93,7 +93,7 @@ def _ingest_one_file(
     drive_file_id: str | None = None,
     drive_modified_time: str | None = None,
 ) -> Scan | None:
-    file_hash = _hash_file(local_path)
+    file_hash = sha256_file(local_path)
     existing = db.query(Scan).filter_by(notebook_id=notebook.id, file_hash=file_hash).one_or_none()
     if existing is not None:
         return None  # already ingested (re-saved or duplicate scan)
@@ -150,7 +150,7 @@ def ingest_local_folder(db: Session, project: Project, on_progress: ProgressCall
         # new hash (so this doesn't re-flag every future run) and mark
         # it for a human to look at -- never touch the Page/transcription
         # that already exists for it.
-        new_hash = _hash_file(path)
+        new_hash = sha256_file(path)
         existing_by_name = db.query(Scan).filter_by(notebook_id=notebook.id, filename=path.name).one_or_none()
         if existing_by_name is not None and existing_by_name.file_hash != new_hash:
             existing_by_name.file_hash = new_hash

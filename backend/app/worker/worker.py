@@ -32,6 +32,8 @@ BATCH_STALE_HOURS = 72
 # hit, wait this long before trying again rather than retrying every
 # POLL_INTERVAL_SECONDS tick for hours. See run_batch_auto_submit.
 USAGE_LIMIT_PROBE_COOLDOWN_SECONDS = 5 * 60 * 60
+# What run_originals_check last logged, so it logs a change, not every tick.
+_last_original_problems: tuple[int, int] | None = None
 
 
 def _fail_batch(db, batch: Batch, reason: str) -> None:
@@ -384,7 +386,15 @@ def run_vision_ocr_pending(db) -> None:
     """
     from app.services.vision_ocr import run_vision_ocr
 
-    base_filter = (OcrRun.id.is_(None), Page.status != "split_pending", Page.deferred.is_(False))
+    # A page whose original is missing or changed waits until it's
+    # restored (see app/services/originals_check.py) instead of failing
+    # here every tick.
+    base_filter = (
+        OcrRun.id.is_(None),
+        Page.status != "split_pending",
+        Page.deferred.is_(False),
+        Scan.original_problem.is_(None),
+    )
     # A page pointed into another project (see
     # app/services/notebook_pages.py) needs OCR run exactly once, but
     # whichever project has Vision enabled should be able to pay for
@@ -393,6 +403,7 @@ def run_vision_ocr_pending(db) -> None:
     # rather than only joining through Page.notebook_id.
     primary_pages = (
         db.query(Page, Project)
+        .join(Scan, Scan.id == Page.scan_id)
         .join(Notebook, Notebook.id == Page.notebook_id)
         .join(Project, Project.id == Notebook.project_id)
         .outerjoin(OcrRun, OcrRun.page_id == Page.id)
@@ -400,6 +411,7 @@ def run_vision_ocr_pending(db) -> None:
     )
     pointer_pages = (
         db.query(Page, Project)
+        .join(Scan, Scan.id == Page.scan_id)
         .join(NotebookPage, NotebookPage.page_id == Page.id)
         .join(Notebook, Notebook.id == NotebookPage.notebook_id)
         .join(Project, Project.id == Notebook.project_id)
@@ -434,6 +446,27 @@ def run_vision_ocr_pending(db) -> None:
             log.exception("vision OCR failed for page %s", page.id)
 
 
+def run_originals_check(db) -> None:
+    """Every original still there and unchanged -- see
+    app/services/originals_check.py. First in the tick, so the phases
+    after it already leave out pages whose original has a problem."""
+    from app.services.originals_check import check_originals
+
+    global _last_original_problems
+    result = check_originals(db)
+    if result.repaired:
+        log.warning("re-downloaded %d original(s) from Drive: %s", len(result.repaired), ", ".join(result.repaired))
+    problems = (result.missing, result.changed)
+    if problems != _last_original_problems:  # each file is logged on its own when it goes wrong
+        log.log(
+            logging.ERROR if any(problems) else logging.INFO,
+            "originals with problems: %d missing, %d changed%s",
+            *problems,
+            " -- their pages are held back (see the admin banner)" if any(problems) else "",
+        )
+        _last_original_problems = problems
+
+
 def tick() -> None:
     """Each phase gets its own try/except -- a failure in one (even in
     its outer query, not just per-item work) must not take down the
@@ -448,6 +481,7 @@ def tick() -> None:
     db = SessionLocal()
     try:
         for phase in (
+            run_originals_check,
             run_auto_discovery,
             poll_batches,
             run_cli_credential_heartbeat,

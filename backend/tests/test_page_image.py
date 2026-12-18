@@ -1,6 +1,7 @@
 """Page pictures are cut from the scan's original on request, from the area
 saved on the page (Page.crop) -- see app/services/page_image.py."""
 import io
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -156,6 +157,28 @@ def test_an_unchanged_picture_is_answered_with_a_304(client, served_page):
     again = client.get(url, headers={**headers, "If-None-Match": etag})
     assert again.status_code == 304
     assert again.content == b""
+
+
+def test_a_missing_original_is_answered_plainly_not_with_a_500(client, served_page):
+    url, headers, page = served_page
+    Path(page.scan.source_ref).unlink()
+
+    resp = client.get(url, headers=headers)
+
+    assert resp.status_code == 404
+    assert resp.headers["x-original-missing"] == "single.jpg"
+    assert "single.jpg is missing" in resp.json()["detail"]
+
+
+def test_a_missing_original_is_answered_plainly_on_the_scan_thumbnail_too(client, served_page):
+    url, headers, page = served_page
+    Path(page.scan.source_ref).unlink()
+    project_url = url.split("/pages/")[0]
+
+    for params in ("", "?max_height=50"):
+        resp = client.get(f"{project_url}/scans/{page.scan_id}/thumbnail{params}", headers=headers)
+        assert resp.status_code == 404
+        assert resp.headers["x-original-missing"] == "single.jpg"
 
 
 def test_a_new_cut_gets_a_new_etag(client, db_session, served_page):
