@@ -269,3 +269,49 @@ def test_prune_clears_folders_of_projects_already_gone(client, db_session, tmp_p
     assert not stale.exists() and not empty.exists()
     assert (live_folder / "a.jpg").exists()
     assert (live_folder / "duplicate.jpg").exists()  # a live project's folder is never swept
+
+
+def test_a_shared_original_is_kept_however_its_path_is_written(client, db_session, tmp_path, monkeypatch):
+    """"In use" means the same file on disk, not the same text: a remaining
+    scan that reaches the original by another route (here, through a
+    symlinked folder) still keeps it."""
+    headers = auth_headers("root", "journal-admins")
+    project, notebook, folder, scans = _drive_project_with_originals(client, db_session, tmp_path, monkeypatch, headers, "First", ["shared.jpg"])
+    later = _create_project(client, headers, name="Later")
+    later_notebook = Notebook(project_id=later["id"], label="nb", sort_key="nb")
+    db_session.add(later_notebook)
+    db_session.flush()
+    (tmp_path / "alias").symlink_to(tmp_path)
+    db_session.add(Scan(
+        notebook_id=later_notebook.id, filename="shared.jpg", file_hash="other",
+        source_ref=str(tmp_path / "alias" / "originals" / project["id"] / "shared.jpg"),
+    ))
+    db_session.commit()
+
+    assert client.delete(f"/projects/{project['id']}?confirm_name=First", headers=headers).status_code == 200
+    assert (folder / "shared.jpg").exists()
+
+
+def test_a_spread_with_only_one_half_shared_keeps_its_original(client, db_session, tmp_path, monkeypatch):
+    from app.models import NotebookPage
+
+    headers = auth_headers("root", "journal-admins")
+    project, notebook, folder, scans = _drive_project_with_originals(client, db_session, tmp_path, monkeypatch, headers, "First", ["spread.jpg"])
+    left = Page(scan_id=scans[0].id, notebook_id=notebook.id, seq=0, side="L", crop=TEST_CROP, status="reviewed")
+    right = Page(scan_id=scans[0].id, notebook_id=notebook.id, seq=1, side="R", crop=TEST_CROP, status="reviewed")
+    db_session.add_all([left, right])
+    later = _create_project(client, headers, name="Later")
+    later_notebook = Notebook(project_id=later["id"], label="nb", sort_key="nb")
+    db_session.add(later_notebook)
+    db_session.flush()
+    db_session.add(NotebookPage(notebook_id=later_notebook.id, page_id=left.id, seq=0))
+    db_session.commit()
+    left_id, right_id = left.id, right.id
+
+    assert client.delete(f"/projects/{project['id']}?confirm_name=First", headers=headers).status_code == 200
+
+    db_session.expire_all()
+    assert db_session.get(Page, left_id).notebook_id == later_notebook.id
+    assert db_session.get(Page, right_id) is None
+    assert db_session.get(Scan, scans[0].id).notebook_id == later_notebook.id
+    assert (folder / "spread.jpg").exists()

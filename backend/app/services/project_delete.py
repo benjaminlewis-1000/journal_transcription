@@ -12,6 +12,7 @@ this running.
 """
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 from sqlalchemy.orm import Session
@@ -125,8 +126,9 @@ def remove_unused_originals(db: Session, project_id: str, dry_run: bool = False)
     folder = originals_folder(project_id)
     if not folder.is_dir():
         return []
-    prefix = f"{folder}/"
-    in_use = {ref for (ref,) in db.query(Scan.source_ref).filter(Scan.source_ref.startswith(prefix, autoescape=True))}
+    # Every remaining scan's original, as the real file on disk -- not the
+    # path's text, which can reach the same file more than one way.
+    in_use = {os.path.realpath(ref) for (ref,) in db.query(Scan.source_ref)}
 
     removed = []
     for path in sorted(folder.rglob("*")):
@@ -134,7 +136,7 @@ def remove_unused_originals(db: Session, project_id: str, dry_run: bool = False)
             continue
         # A staged Drive edit (ingest's "<original>.pending") goes with its original.
         original = str(path)[: -len(".pending")] if path.name.endswith(".pending") else str(path)
-        if original in in_use:
+        if os.path.realpath(original) in in_use:
             continue
         if not dry_run:
             path.unlink()
