@@ -1,6 +1,7 @@
-"""Ingest: pulls scans from a project's source (Drive folder or local
-folder) into the local cache, groups them into notebooks, hashes them for
-dedupe, and inserts `scans` rows. Never moves, renames or deletes originals.
+"""Ingest: finds scans in a project's source (a Drive folder, downloaded
+into <data dir>/originals/, or a local folder, read in place), groups them
+into notebooks, hashes them for dedupe, and inserts `scans` rows. Never
+moves, renames or deletes originals.
 
 Called from the CLI (`journal ingest`), the auto-discovery watcher in
 app/worker/worker.py on a timer, and -- via `app/services/ingest_run.py`'s
@@ -58,9 +59,13 @@ def _hash_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _cache_dir(project: Project) -> Path:
+def _originals_dir(project: Project) -> Path:
+    """Where a Drive project's downloaded originals live. Not a cache:
+    page pictures are cut from these files on request, so they're the
+    only copy of the pixels the app has (it was called cache/ until
+    2026-12-17)."""
     settings = get_settings()
-    path = Path(settings.journal_data_dir) / "cache" / project.id
+    path = Path(settings.journal_data_dir) / "originals" / project.id
     path.mkdir(parents=True, exist_ok=True)
     return path
 
@@ -194,7 +199,7 @@ def ingest_drive_folder(db: Session, project: Project, on_progress: ProgressCall
     from app.services.drive_client import DriveClient  # lazy import: no Drive deps needed for local-only setups
 
     client = DriveClient(project.credential_owner_id)
-    cache_dir = _cache_dir(project)
+    originals_dir = _originals_dir(project)
     new_scans: list[Scan] = []
     changed_files: list[str] = []
 
@@ -222,7 +227,7 @@ def ingest_drive_folder(db: Session, project: Project, on_progress: ProgressCall
     any_subfoldered = any(folder_name for folder_name, _ in candidates)
 
     for i, (folder_name, drive_file) in enumerate(candidates, start=1):
-        local_path = cache_dir / drive_file.name
+        local_path = originals_dir / drive_file.name
 
         if project.grouping_rule == "subfolder":
             if folder_name:
@@ -247,7 +252,7 @@ def ingest_drive_folder(db: Session, project: Project, on_progress: ProgressCall
         if existing is not None:
             if existing.notebook.project_id == project.id:
                 # Already ingested by THIS project. If Drive's
-                # modifiedTime hasn't moved, the cached copy is still
+                # modifiedTime hasn't moved, the downloaded copy is still
                 # good -- nothing to do. If it has, this is an edit
                 # since we last ingested it: stage the new bytes
                 # alongside the live (old) file rather than overwriting

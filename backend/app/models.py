@@ -133,7 +133,11 @@ class Scan(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
     notebook_id: Mapped[str] = mapped_column(ForeignKey("notebooks.id"), nullable=False)
     filename: Mapped[str] = mapped_column(String, nullable=False)
-    source_ref: Mapped[str] = mapped_column(String, nullable=False)  # local cache path (both source types -- see drive_file_id for Drive's own id)
+    # The original's path on disk: a Drive scan's downloaded copy under
+    # <data dir>/originals/<project id>/, a local-folder scan's file in
+    # place. Every page picture is cut from it (app/services/page_image.py),
+    # so it's the only copy of the pixels the app has -- never delete it.
+    source_ref: Mapped[str] = mapped_column(String, nullable=False)
     file_hash: Mapped[str] = mapped_column(String, nullable=False, index=True)
     discovered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     is_spread: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -183,8 +187,8 @@ class Scan(Base):
     width: Mapped[int | None] = mapped_column(Integer, nullable=True)
     # Degrees clockwise to apply before any split detection, cropping, or
     # display -- a phone/camera photo (unlike a flatbed scan) can come in
-    # at any orientation. Never mutates the cached file itself; every
-    # reader (scoring, splitting, thumbnail serving) applies this at
+    # at any orientation. Never mutates the original itself; every
+    # reader (scoring, page pictures, thumbnail serving) applies this at
     # read time. See fix_rotation in routers/scans.py for why changing
     # it always invalidates and re-runs the split score.
     rotation: Mapped[int] = mapped_column(Integer, default=0)  # 0 | 90 | 180 | 270
@@ -192,8 +196,8 @@ class Scan(Base):
     # Drive-sourced scans only: the file's own Drive id and the
     # modifiedTime Drive reported at last ingest, so a rescan can tell
     # "this is the same file, unedited" from "this file was replaced in
-    # Drive since we ingested it" -- source_ref alone (the local cache
-    # path) can't distinguish those. content_changed_at is set the
+    # Drive since we ingested it" -- source_ref alone (the downloaded
+    # copy's path) can't distinguish those. content_changed_at is set the
     # moment a change is detected (Drive modifiedTime mismatch, or a
     # local file's hash changing under an already-known filename) and
     # left alone after that -- ingest only ever flags a change, it never

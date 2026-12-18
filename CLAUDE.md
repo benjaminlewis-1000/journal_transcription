@@ -340,6 +340,9 @@ table list itself:
   OCR boxes and line positions are pixels on that picture, so don't make
   `render` depend on anything but the original and those numbers, and
   don't recompute an existing page's crop from current split rules.
+  Drive originals live in `<data dir>/originals/<project id>/` (called
+  `cache/` until 2026-12-17): they're the only copy of the pixels, never
+  disposable.
 - `page_text.version` changes on every ORM write to the row (the
   `before_update` hook in `models.py` -- raw SQL `UPDATE`s would bypass
   it, so don't write page text that way). Editors send the version they
