@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from app.models import Batch, Notebook, Page, PageText, Project, Run, Scan
 from app.services.batch_collect import collect_batch_results
 from app.services.transcribe import BatchEngine
+from tests.conftest import TEST_CROP, write_test_original
 
 OWNER = "admin-a"
 
@@ -115,11 +116,11 @@ def _make_project_with_submitted_page(db, tmp_path):
     db.add(notebook)
     db.flush()
     img_path = tmp_path / "p0.jpg"
-    img_path.write_bytes(b"fake-jpeg-bytes")
+    write_test_original(img_path)
     scan = Scan(notebook_id=notebook.id, filename="p0.jpg", source_ref=str(img_path), file_hash="h0")
     db.add(scan)
     db.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", image_path=str(img_path), status="submitted")
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", crop=TEST_CROP, status="submitted")
     db.add(page)
     db.flush()
     batch = Batch(project_id=project.id, api_batch_id="api-batch-1", model="claude-sonnet-5-5", status="submitted")
@@ -291,11 +292,11 @@ def test_the_collect_route_refuses_a_batch_already_collected(client, db_session,
 def _add_second_page(db, batch, tmp_path):
     first = db.query(Page).one()
     img_path = tmp_path / "p1.jpg"
-    img_path.write_bytes(b"fake-jpeg-bytes")
+    write_test_original(img_path)
     scan = Scan(notebook_id=first.notebook_id, filename="p1.jpg", source_ref=str(img_path), file_hash="h1")
     db.add(scan)
     db.flush()
-    page = Page(scan_id=scan.id, notebook_id=first.notebook_id, seq=1, side="single", image_path=str(img_path), status="submitted")
+    page = Page(scan_id=scan.id, notebook_id=first.notebook_id, seq=1, side="single", crop=TEST_CROP, status="submitted")
     db.add(page)
     db.flush()
     db.add(Run(page_id=page.id, batch_id=batch.id, engine="batch", model="claude-sonnet-5-5"))

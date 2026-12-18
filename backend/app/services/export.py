@@ -8,11 +8,11 @@ import io
 from pathlib import Path
 
 from ebooklib import epub
-from PIL import Image
 from sqlalchemy.orm import Session
 
 from app.models import Entry, EntryPage, Notebook, Page
 from app.services.notebook_pages import pages_with_seq_for_notebook
+from app.services.page_image import page_picture
 
 # Camera-resolution originals would bloat the epub hugely if embedded
 # as-is -- downscale to this max height before embedding (phase-1.5 TODO
@@ -123,8 +123,8 @@ def _image_file_name(seq: int) -> str:
     return f"images/page_{seq:04d}.jpg"
 
 
-def _downscaled_jpeg_bytes(image_path: str) -> bytes:
-    image = Image.open(image_path).convert("RGB")
+def _downscaled_jpeg_bytes(page: Page) -> bytes:
+    image = page_picture(page).convert("RGB")
     if image.height > MAX_EXPORT_IMAGE_HEIGHT:
         scale = MAX_EXPORT_IMAGE_HEIGHT / image.height
         image = image.resize((round(image.width * scale), MAX_EXPORT_IMAGE_HEIGHT))
@@ -135,7 +135,7 @@ def _downscaled_jpeg_bytes(image_path: str) -> bytes:
 
 def _epub_image_item(page: Page, seq: int) -> epub.EpubImage:
     item = epub.EpubImage(uid=f"img-page-{seq}", file_name=_image_file_name(seq), media_type="image/jpeg")
-    item.content = _downscaled_jpeg_bytes(page.image_path)
+    item.content = _downscaled_jpeg_bytes(page)
     return item
 
 

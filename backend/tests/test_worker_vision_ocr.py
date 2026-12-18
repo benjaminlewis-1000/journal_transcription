@@ -1,6 +1,7 @@
 from app.config import Settings
 from app.models import Notebook, OcrRun, Page, Project, Scan
 from app.worker import worker
+from tests.conftest import TEST_CROP
 
 ADMIN_A = "admin-a"
 ADMIN_B = "admin-b"
@@ -16,7 +17,7 @@ def _make_page(db, seq, owner_id=ADMIN_A, status="transcribed", deferred=False):
     scan = Scan(notebook_id=notebook.id, filename=f"s{seq}.jpg", source_ref=f"/x/s{seq}.jpg", file_hash=f"h{seq}")
     db.add(scan)
     db.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status=status, deferred=deferred)
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, crop=TEST_CROP, status=status, deferred=deferred)
     db.add(page)
     db.flush()
     return page

@@ -234,12 +234,13 @@ def submit_ready_pages(
     aged_past_hold = oldest_age >= timedelta(hours=MAX_HOLD_HOURS)
     below_threshold = len(pages) < settings.batch_min_pages
 
-    page_inputs = [PageInput(page_id=p.id, image_path=p.image_path, languages=project.languages) for p in pages]
-    chunks = split_into_batches(page_inputs, model)
+    # Lazy: each picture is rendered as split_into_batches reaches it, so
+    # only one batch's pictures are in memory at a time.
+    page_inputs = (PageInput.for_page(p, project.languages) for p in pages)
 
     engine = BatchEngine(project.credential_owner_id)
     created = []
-    for chunk in chunks:
+    for chunk in split_into_batches(page_inputs, model):
         api_batch_id = engine.submit(chunk, model)
         batch = Batch(
             project_id=project.id, api_batch_id=api_batch_id, model=model, status="submitted", submitted_at=datetime.utcnow()
@@ -327,7 +328,7 @@ def submit_ready_pages_via_cli(
             break
         try:
             result = cli_engine.transcribe_one(
-                PageInput(page_id=page.id, image_path=page.image_path, languages=project.languages), model=model
+                PageInput.for_page(page, project.languages), model=model
             )
         except UsageLimitError:
             usage_limit_hit = True

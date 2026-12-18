@@ -29,7 +29,7 @@ def _fake_resp(stdout="", stderr="", returncode=0):
 def _engine(monkeypatch, tmp_path):
     cred_file = tmp_path / "claude_credentials.json"
     cred_file.write_text('{"claudeAiOauth": {}}')
-    fake_settings = lambda user_id=None: Settings(claude_credentials_file=str(cred_file))  # noqa: E731
+    fake_settings = lambda user_id=None: Settings(claude_credentials_file=str(cred_file), journal_data_dir=str(tmp_path))  # noqa: E731
     monkeypatch.setattr("app.services.transcribe.get_settings", fake_settings)
     return CliEngine()
 
@@ -47,7 +47,7 @@ def test_transcribe_one_unwraps_cli_envelope_and_json_fence(monkeypatch, tmp_pat
     engine = _engine(monkeypatch, tmp_path)
     monkeypatch.setattr("app.services.transcribe.httpx.post", lambda *a, **k: _fake_resp(stdout=envelope))
 
-    result = engine.transcribe_one(PageInput(page_id="p1", image_path="/x.jpg", languages=[]))
+    result = engine.transcribe_one(PageInput(page_id="p1", jpeg=b"jpeg-bytes", languages=[]))
 
     assert result == {"lines": [{"n": 1, "text": "hello"}]}
 
@@ -60,7 +60,7 @@ def test_transcribe_one_raises_usage_limit_error_on_limit_message(monkeypatch, t
     )
 
     with pytest.raises(UsageLimitError):
-        engine.transcribe_one(PageInput(page_id="p1", image_path="/x.jpg", languages=[]))
+        engine.transcribe_one(PageInput(page_id="p1", jpeg=b"jpeg-bytes", languages=[]))
 
 
 def test_transcribe_one_falls_back_to_the_stdout_envelope_when_stderr_is_empty(monkeypatch, tmp_path):
@@ -78,7 +78,7 @@ def test_transcribe_one_falls_back_to_the_stdout_envelope_when_stderr_is_empty(m
     )
 
     with pytest.raises(RuntimeError, match="Not logged in"):
-        engine.transcribe_one(PageInput(page_id="p1", image_path="/x.jpg", languages=[]))
+        engine.transcribe_one(PageInput(page_id="p1", jpeg=b"jpeg-bytes", languages=[]))
 
 
 def test_transcribe_one_raises_usage_limit_error_when_the_message_is_in_stdout_not_stderr(monkeypatch, tmp_path):
@@ -94,7 +94,7 @@ def test_transcribe_one_raises_usage_limit_error_when_the_message_is_in_stdout_n
     )
 
     with pytest.raises(UsageLimitError):
-        engine.transcribe_one(PageInput(page_id="p1", image_path="/x.jpg", languages=[]))
+        engine.transcribe_one(PageInput(page_id="p1", jpeg=b"jpeg-bytes", languages=[]))
 
 
 def test_transcribe_one_saves_the_raw_response_when_it_fails_to_parse(monkeypatch, tmp_path):
@@ -116,8 +116,29 @@ def test_transcribe_one_saves_the_raw_response_when_it_fails_to_parse(monkeypatc
     monkeypatch.setattr("app.services.transcribe.httpx.post", lambda *a, **k: _fake_resp(stdout=envelope))
 
     with pytest.raises(json.JSONDecodeError):
-        engine.transcribe_one(PageInput(page_id="p-broken", image_path="/x.jpg", languages=[]))
+        engine.transcribe_one(PageInput(page_id="p-broken", jpeg=b"jpeg-bytes", languages=[]))
 
     saved = list((data_dir / "cli_parse_failures").glob("*p-broken.txt"))
     assert len(saved) == 1
     assert saved[0].read_text() == broken_text
+
+
+def test_transcribe_one_hands_claude_cli_a_picture_file_and_deletes_it_after(monkeypatch, tmp_path):
+    """claude -p reads the picture from a file on the shared data volume;
+    pictures aren't saved, so CliEngine writes one for the call only."""
+    engine = _engine(monkeypatch, tmp_path)
+    envelope = json.dumps({"result": '{"lines": []}'})
+    seen = {}
+
+    def fake_post(url, json=None, timeout=None):
+        seen["path"] = json["image_path"]
+        with open(json["image_path"], "rb") as f:
+            seen["bytes"] = f.read()
+        return _fake_resp(stdout=envelope)
+
+    monkeypatch.setattr("app.services.transcribe.httpx.post", fake_post)
+    engine.transcribe_one(PageInput(page_id="p1", jpeg=b"jpeg-bytes", languages=[]))
+
+    assert seen["bytes"] == b"jpeg-bytes"
+    assert seen["path"].startswith(str(tmp_path / "tmp") + "/")
+    assert list((tmp_path / "tmp").iterdir()) == []

@@ -1,6 +1,6 @@
 from app.config import Settings
 from app.models import Notebook, Page, Scan
-from tests.conftest import auth_headers
+from tests.conftest import TEST_CROP, auth_headers, write_test_original
 
 
 class _FakeBatchEngine:
@@ -36,11 +36,11 @@ def _make_project_with_ready_pages(client, headers, tmp_path, db_session, count,
     db_session.flush()
     for i in range(count):
         img_path = tmp_path / f"p{i}.jpg"
-        img_path.write_bytes(b"fake-jpeg-bytes")
+        write_test_original(img_path)
         scan = Scan(notebook_id=notebook.id, filename=f"p{i}.jpg", source_ref=str(img_path), file_hash=f"h{i}", human_reviewed=human_reviewed)
         db_session.add(scan)
         db_session.flush()
-        db_session.add(Page(scan_id=scan.id, notebook_id=notebook.id, seq=i, side="single", image_path=str(img_path), status="ready"))
+        db_session.add(Page(scan_id=scan.id, notebook_id=notebook.id, seq=i, side="single", crop=TEST_CROP, status="ready"))
     db_session.commit()
     return project_id, notebook.id
 

@@ -15,6 +15,9 @@ import base64
 import json
 import os
 import re
+import uuid
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -22,6 +25,7 @@ import anthropic
 import httpx
 
 from app.config import get_settings
+from app.services.page_image import page_jpeg
 
 TRANSCRIPTION_PROMPT = """\
 Transcribe this handwritten journal page image exactly as written, preserving
@@ -94,15 +98,21 @@ def _log_parse_failure(page_id: str, raw_text: str) -> None:
 
 @dataclass
 class PageInput:
+    """One page to transcribe: its id (its result comes back under it) and
+    its picture as JPEG bytes -- pictures aren't saved, see page_image.py."""
+
     page_id: str
-    image_path: str
+    jpeg: bytes
     languages: list[str]
 
+    @classmethod
+    def for_page(cls, page, languages: list[str]) -> "PageInput":
+        return cls(page_id=page.id, jpeg=page_jpeg(page), languages=languages)
 
-def _image_block(image_path: str) -> dict:
-    data = base64.standard_b64encode(Path(image_path).read_bytes()).decode()
-    media_type = "image/jpeg" if image_path.lower().endswith((".jpg", ".jpeg")) else "image/png"
-    return {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}}
+
+def _image_block(jpeg: bytes) -> dict:
+    data = base64.standard_b64encode(jpeg).decode()
+    return {"type": "image", "source": {"type": "base64", "media_type": "image/jpeg", "data": data}}
 
 
 def _build_request(page: PageInput, model: str) -> dict:
@@ -119,29 +129,29 @@ def _build_request(page: PageInput, model: str) -> dict:
                     "cache_control": {"type": "ephemeral"},
                 }
             ],
-            "messages": [{"role": "user", "content": [_image_block(page.image_path)]}],
+            "messages": [{"role": "user", "content": [_image_block(page.jpeg)]}],
         },
     }
 
 
-def split_into_batches(pages: list[PageInput], model: str) -> list[list[PageInput]]:
-    """Splits pages into multiple batches so none exceeds the 256MB cap,
-    accounting for base64 overhead on the images.
+def split_into_batches(pages: Iterable[PageInput], model: str) -> Iterator[list[PageInput]]:
+    """Groups pages into batches so none exceeds the 256MB cap, accounting
+    for base64 overhead on the images. Yields each batch as soon as it's
+    full, so a lazily-built `pages` (each one's picture rendered as it's
+    reached) only ever holds one batch's pictures in memory at a time.
     """
-    batches: list[list[PageInput]] = []
     current: list[PageInput] = []
     current_bytes = 0
 
     for page in pages:
-        size = Path(page.image_path).stat().st_size * IMAGE_SIZE_OVERHEAD
+        size = len(page.jpeg) * IMAGE_SIZE_OVERHEAD
         if current and current_bytes + size > MAX_BATCH_PAYLOAD_BYTES * 0.9:  # headroom for prompt/overhead
-            batches.append(current)
+            yield current
             current, current_bytes = [], 0
         current.append(page)
         current_bytes += size
     if current:
-        batches.append(current)
-    return batches
+        yield current
 
 
 class TranscriptionDisabledError(RuntimeError):
@@ -243,6 +253,22 @@ class BatchEngine:
         return results
 
 
+@contextmanager
+def _shared_picture_file(page: PageInput) -> Iterator[str]:
+    """claude -p reads the page's picture from a file, inside the
+    claude_cli container -- which mounts the same data volume (read-only),
+    so a file under the data dir's tmp/ is there at the same path. Deleted
+    once the call returns."""
+    tmp_dir = Path(get_settings().journal_data_dir) / "tmp"
+    tmp_dir.mkdir(parents=True, exist_ok=True)
+    path = tmp_dir / f"{page.page_id}-{uuid.uuid4().hex}.jpg"
+    path.write_bytes(page.jpeg)
+    try:
+        yield str(path)
+    finally:
+        path.unlink(missing_ok=True)
+
+
 class CliEngine:
     """Engine B: `claude -p` on a Pro plan, via the claude_cli service.
 
@@ -278,11 +304,12 @@ class CliEngine:
         lang_note = f" Expected languages: {', '.join(page.languages)}." if page.languages else ""
         prompt = TRANSCRIPTION_PROMPT + lang_note
 
-        resp = httpx.post(
-            f"{self._base_url}/transcribe",
-            json={"owner_id": self._owner_id, "prompt": prompt, "image_path": page.image_path, "model": model},
-            timeout=130,
-        )
+        with _shared_picture_file(page) as image_path:
+            resp = httpx.post(
+                f"{self._base_url}/transcribe",
+                json={"owner_id": self._owner_id, "prompt": prompt, "image_path": image_path, "model": model},
+                timeout=130,
+            )
         resp.raise_for_status()
         result = resp.json()
 

@@ -6,6 +6,7 @@ cache is already populated but stale (the fusion algorithm changed).
 import cli
 from app.services.ocr_align import pack_word
 from app.models import Notebook, OcrRun, Page, PageText, Project, Run, Scan
+from tests.conftest import TEST_CROP, write_test_original
 
 OWNER = "admin-a"
 
@@ -31,11 +32,11 @@ def _make_transcribed_page(db, tmp_path, notebook=None, project=None):
         db.add(notebook)
         db.flush()
     img_path = tmp_path / f"{notebook.id}-p.jpg"
-    img_path.write_bytes(b"fake-jpeg-bytes")
+    write_test_original(img_path)
     scan = Scan(notebook_id=notebook.id, filename=img_path.name, source_ref=str(img_path), file_hash=img_path.name)
     db.add(scan)
     db.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", image_path=str(img_path), status="transcribed")
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", crop=TEST_CROP, status="transcribed")
     db.add(page)
     db.flush()
     raw_json = {"lines": [{"n": 1, "text": "Our large group meeting", "new_paragraph": True}]}

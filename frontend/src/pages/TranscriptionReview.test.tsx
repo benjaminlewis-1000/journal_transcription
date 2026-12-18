@@ -13,7 +13,6 @@ vi.mock("../hooks/useActivityHeartbeat", () => ({ useActivityHeartbeat: () => un
 
 const PAGE: ReviewPage = {
   page_id: "pg1",
-  image_path: "/img.jpg",
   status: "transcribed",
   text_version: "v1",
   model: "claude-sonnet-5-5",
@@ -56,7 +55,7 @@ describe("TranscriptionReview", () => {
   });
 
   it("opens a queued page and shows its lines with the flagged word highlighted", async () => {
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
 
     const user = userEvent.setup();
@@ -71,8 +70,8 @@ describe("TranscriptionReview", () => {
 
   it("greys out a page another reviewer has leased, labels who holds it, and skips it on auto-open", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([
-      { page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5", leased_by: "other-user", leased_by_name: "Alex" },
-      { page_id: "pg2", image_path: "/img2.jpg", open_flags: 0, model: "claude-sonnet-5-5", leased_by: null, leased_by_name: null },
+      { page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5", leased_by: "other-user", leased_by_name: "Alex" },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5", leased_by: null, leased_by_name: null },
     ]);
     vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, page_id: "pg2" });
 
@@ -88,8 +87,8 @@ describe("TranscriptionReview", () => {
 
   it("rejects opening a page someone else already holds and falls through to the next one", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([
-      { page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5", leased_by: null, leased_by_name: null },
-      { page_id: "pg2", image_path: "/img2.jpg", open_flags: 0, model: "claude-sonnet-5-5", leased_by: null, leased_by_name: null },
+      { page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5", leased_by: null, leased_by_name: null },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5", leased_by: null, leased_by_name: null },
     ]);
     vi.mocked(api.getPage).mockImplementation((_projectId, pageId) =>
       Promise.resolve({ ...PAGE, page_id: pageId })
@@ -120,7 +119,7 @@ describe("TranscriptionReview", () => {
     // actually changed between the two applies, onLoad never refired to
     // recompute them -- the page was stuck looking unspaced until a real
     // navigation away and back forced a fresh image load.
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
 
     render(
@@ -140,7 +139,7 @@ describe("TranscriptionReview", () => {
   });
 
   it("clicking a flagged word offers alternatives and resolves it", async () => {
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
     vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
 
@@ -172,7 +171,7 @@ describe("TranscriptionReview", () => {
       date_markers: [],
       date_candidates: [{ line_n: 2, raw: "second line", iso: "2010-03-25", confidence: "high", ambiguous_isos: null, weekday_note: null }],
     };
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
     vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
     vi.mocked(api.createDateMarker).mockResolvedValue({ id: "m1", line_n: 2, date: "2010-03-25", raw_text: "second line" });
@@ -199,7 +198,7 @@ describe("TranscriptionReview", () => {
 
   it("clicking elsewhere on a line makes the whole line editable, and saves per-line", async () => {
     const page: ReviewPage = { ...PAGE, flags: [] }; // no open flags -- save gating is covered by its own test below
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
 
@@ -228,7 +227,7 @@ describe("TranscriptionReview", () => {
     // once editing starts/switches/ends, never mid-keystroke) -- this
     // doesn't prove the timing, but does prove line 1's flag survives
     // several keystrokes in line 2 untouched and still resolvable.
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
     vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
 
@@ -253,7 +252,7 @@ describe("TranscriptionReview", () => {
     // exactly that case is "treat it as the end of the line," which is
     // also the specific case called out as most important to get right
     // (a long line whose edit box used to end short of the real text).
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
 
     const user = userEvent.setup();
@@ -267,7 +266,7 @@ describe("TranscriptionReview", () => {
   });
 
   it("auto-saves an edited line when clicking a different line to edit it instead", async () => {
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
 
@@ -301,8 +300,8 @@ describe("TranscriptionReview", () => {
     // discarded the edit.
     const page2: ReviewPage = { ...PAGE, page_id: "pg2", lines: [{ n: 1, text: "a different page", new_paragraph: true, y: null }], flags: [] };
     vi.mocked(api.reviewQueue).mockResolvedValue([
-      { page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" },
-      { page_id: "pg2", image_path: "/img2.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5" },
     ]);
     vi.mocked(api.getPage).mockImplementation((_projectId, pageId) => Promise.resolve(pageId === "pg2" ? page2 : PAGE));
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
@@ -336,7 +335,7 @@ describe("TranscriptionReview", () => {
     // leaving the Review route for a different part of the app (and
     // back) unmounts this component instead, with no guarantee a blur
     // event fires in time to save first.
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
 
@@ -377,7 +376,7 @@ describe("TranscriptionReview", () => {
         { id: "f3", line: 1, text: "Elisabete", alts: ["Elizabete"], reason: "unclear", status: "open", kind: "uncertain", lang: null, bbox: null, bbox_approx: false },
       ],
     };
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 3, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 3, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
 
     const user = userEvent.setup();
@@ -404,7 +403,7 @@ describe("TranscriptionReview", () => {
         { id: "f1", line: 1, text: "L.D!", alts: ["LD!", "L.D!"], reason: "unclear", status: "open", kind: "uncertain", lang: null, bbox: null, bbox_approx: false },
       ],
     };
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
     vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
@@ -454,7 +453,7 @@ describe("TranscriptionReview", () => {
         { id: "f2", line: 1, text: "Funnel Singing", alts: ["Fennel Singing", "Funnel Sing-ing"], reason: "odd phrase for this context", status: "open", kind: "awkward", lang: null, bbox: sharedBbox, bbox_approx: false },
       ],
     };
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
     vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
@@ -503,7 +502,7 @@ describe("TranscriptionReview", () => {
         { id: "f1", line: 1, text: "Elisabete", alts: ["Elisabete", "Elizabeth"], reason: "unclear", status: "open", kind: "uncertain", lang: null, bbox: null, bbox_approx: false },
       ],
     };
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
     vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
@@ -540,7 +539,7 @@ describe("TranscriptionReview", () => {
         { id: "f1", line: 1, text: "old", alts: [], reason: "struck through in the handwriting", status: "open", kind: "struck", lang: null, bbox: null, bbox_approx: false },
       ],
     };
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
     vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
@@ -580,7 +579,7 @@ describe("TranscriptionReview", () => {
         { id: "f2", line: 1, text: "[struck word]", alts: ["to", "it"], reason: "illegible", status: "open", kind: "uncertain", lang: null, bbox, bbox_approx: false },
       ],
     };
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
     vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
@@ -607,7 +606,7 @@ describe("TranscriptionReview", () => {
     // The model sometimes guesses a paragraph break wrong in either
     // direction -- previously new_paragraph was only ever shown
     // read-only (the indent cue), with no way to correct it.
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
 
@@ -660,7 +659,7 @@ describe("TranscriptionReview", () => {
         { id: "f1", line: 1, text: "mole", alts: ["male", "mule"], reason: "unclear word", status: "open", kind: "uncertain", lang: null, bbox: null, bbox_approx: false },
       ],
     };
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
     vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
 
@@ -692,7 +691,7 @@ describe("TranscriptionReview", () => {
       lines: [{ n: 1, text: "we met Paulo Cesar yesterday", new_paragraph: true, y: null }],
       flags: [],
     };
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
     vi.mocked(api.createNonEnglishFlag).mockResolvedValue({
       id: "f1",
@@ -749,7 +748,7 @@ describe("TranscriptionReview", () => {
       lines: [{ n: 1, text: "Eu gosto machinas", new_paragraph: true, y: null }],
       flags: [shortFlag],
     };
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
     vi.mocked(api.createNonEnglishFlag).mockResolvedValue({
       ...shortFlag,
@@ -825,7 +824,7 @@ describe("TranscriptionReview", () => {
       lines: [{ n: 1, text: "Eu gosto machinas", new_paragraph: true, y: null }],
       flags: [oldWordFlag, phraseFlag],
     };
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
 
     renderReview();
@@ -843,7 +842,7 @@ describe("TranscriptionReview", () => {
       date_markers: [],
       date_candidates: [{ line_n: 1, raw: "October 27, 2008", iso: "2008-10-27", confidence: "high", ambiguous_isos: null, weekday_note: null }],
     };
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
     vi.mocked(api.createDateMarker).mockResolvedValue({ id: "m1", line_n: 1, date: "2008-10-27", raw_text: "October 27, 2008" });
 
@@ -859,7 +858,7 @@ describe("TranscriptionReview", () => {
   });
 
   it("inserts a blank line before an existing one and saves the full array", async () => {
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
 
@@ -889,7 +888,7 @@ describe("TranscriptionReview", () => {
     // Real bug reported live: tapping "+ date" twice by mistake left two
     // blank inserted lines stacked on each other with no way back out
     // except leaving one permanently blank.
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
 
@@ -930,9 +929,9 @@ describe("TranscriptionReview", () => {
     // "the item that came after the one just finished."
     const pageFor = (id: string): ReviewPage => ({ ...PAGE, page_id: id, flags: [], lines: [{ n: 1, text: "x", new_paragraph: true, y: null }] });
     vi.mocked(api.reviewQueue).mockResolvedValue([
-      { page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
-      { page_id: "pg2", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
-      { page_id: "pg3", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg3", open_flags: 0, model: "claude-sonnet-5-5" },
     ]);
     vi.mocked(api.getPage).mockImplementation((_projectId: string, pageId: string) => Promise.resolve(pageFor(pageId)));
     vi.mocked(api.updatePageText).mockResolvedValue(undefined);
@@ -972,7 +971,7 @@ describe("TranscriptionReview", () => {
         },
       ],
     };
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(page);
     vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
 
@@ -995,7 +994,7 @@ describe("TranscriptionReview", () => {
     // resolveFlag's own round-trip before updating anything, so the
     // popover sat open and the old text stayed highlighted for a beat
     // after the human had already made their choice.
-    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", image_path: "/img.jpg", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
     let resolveBackend!: () => void;
     vi.mocked(api.resolveFlag).mockReturnValue(new Promise((resolve) => (resolveBackend = () => resolve(undefined))));
@@ -1019,8 +1018,8 @@ describe("TranscriptionReview", () => {
   it("moves to the next queued page before the save to the backend has resolved", async () => {
     const page2: ReviewPage = { ...PAGE, page_id: "pg2", flags: [] };
     vi.mocked(api.reviewQueue).mockResolvedValue([
-      { page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
-      { page_id: "pg2", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5" },
     ]);
     const page1: ReviewPage = { ...PAGE, flags: [] };
     vi.mocked(api.getPage).mockImplementation((_projectId, pageId) => Promise.resolve(pageId === "pg2" ? page2 : page1));
@@ -1044,8 +1043,8 @@ describe("TranscriptionReview", () => {
 
   it("prefetches the next queued page's detail as soon as the current one loads", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([
-      { page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
-      { page_id: "pg2", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5" },
     ]);
     const page2: ReviewPage = { ...PAGE, page_id: "pg2" };
     vi.mocked(api.getPage).mockImplementation((_projectId, pageId) => Promise.resolve(pageId === "pg2" ? page2 : PAGE));
@@ -1061,7 +1060,7 @@ describe("TranscriptionReview", () => {
   // --- Autosave ordering/failures and the review lease (audit 2026-12-15 #17).
 
   const conflict = (message: string) => Object.assign(new Error(message), { status: 409 });
-  const QUEUE_ONE = [{ page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" }];
+  const QUEUE_ONE = [{ page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" }];
 
   it("locks the page with a banner when a save bounces off someone else's reservation, without retrying", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
@@ -1111,7 +1110,7 @@ describe("TranscriptionReview", () => {
   it("releases the page being left only after its last save has landed", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([
       ...QUEUE_ONE,
-      { page_id: "pg2", image_path: "/img2.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5" },
     ]);
     vi.mocked(api.getPage).mockImplementation(async (_p, id) => ({ ...PAGE, page_id: id, flags: [] }));
     let finishSave: () => void = () => undefined;
@@ -1215,8 +1214,8 @@ describe("TranscriptionReview", () => {
     return { channel, received, post: (msg: Omit<Msg, "from">) => channel.postMessage({ ...msg, from: "other-window" }) };
   }
   const QUEUE_TWO = [
-    { page_id: "pg1", image_path: "/img.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
-    { page_id: "pg2", image_path: "/img2.jpg", open_flags: 0, model: "claude-sonnet-5-5" },
+    { page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" },
+    { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5" },
   ];
 
   it("locks at once when the reviewer opens the same page in another window", async () => {

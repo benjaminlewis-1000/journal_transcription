@@ -2,13 +2,14 @@ from datetime import date
 
 from app.models import Entry, EntryPage, Notebook, Page, Project, Scan
 from app.services.dates import reflow_inferred_dates
+from tests.conftest import TEST_CROP
 
 
 def _add_entry(db, notebook, seq, date_value, date_source):
     scan = Scan(notebook_id=notebook.id, filename=f"s{seq}.jpg", source_ref=f"/x/s{seq}.jpg", file_hash=f"h{seq}")
     db.add(scan)
     db.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status="reviewed")
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, crop=TEST_CROP, status="reviewed")
     db.add(page)
     db.flush()
 

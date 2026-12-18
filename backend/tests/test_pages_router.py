@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 
 from app.models import Notebook, Page, PageText, Project, ProjectMember, Run, Scan, Span, User
-from tests.conftest import auth_headers
+from tests.conftest import TEST_CROP, auth_headers, write_test_original
 
 AUTH_SUBJECT = "editor-a"
 
@@ -23,11 +23,11 @@ def _make_page_with_run(db, tmp_path, raw_json, spans=()):
     db.add(notebook)
     db.flush()
     img_path = tmp_path / "p0.jpg"
-    img_path.write_bytes(b"fake-jpeg-bytes")
+    write_test_original(img_path)
     scan = Scan(notebook_id=notebook.id, filename="p0.jpg", source_ref=str(img_path), file_hash="h0")
     db.add(scan)
     db.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", image_path=str(img_path), status="transcribed")
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", crop=TEST_CROP, status="transcribed")
     db.add(page)
     db.flush()
     run = Run(page_id=page.id, engine="cli", model="claude-sonnet-5-5", raw_json=raw_json)
@@ -285,11 +285,11 @@ def test_review_queue_orders_by_notebook_then_seq_and_can_be_scoped_to_one(clien
 
     def add_page(notebook, seq):
         img_path = tmp_path / f"{notebook.id}-{seq}.jpg"
-        img_path.write_bytes(b"fake-jpeg-bytes")
+        write_test_original(img_path)
         scan = Scan(notebook_id=notebook.id, filename=img_path.name, source_ref=str(img_path), file_hash=f"h{notebook.id}{seq}")
         db_session.add(scan)
         db_session.flush()
-        page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, side="single", image_path=str(img_path), status="transcribed")
+        page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, side="single", crop=TEST_CROP, status="transcribed")
         db_session.add(page)
         db_session.flush()
         run = Run(page_id=page.id, engine="cli", model="claude-sonnet-5-5", raw_json={"lines": []})
@@ -510,7 +510,7 @@ def test_deferred_pages_lists_only_deferred_pages_in_the_project(client, db_sess
     _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
     other_page = Page(
         scan_id=cover_page.scan_id, notebook_id=cover_page.notebook_id, seq=1, side="single",
-        image_path=cover_page.image_path, status="ready",
+        crop=cover_page.crop, status="ready",
     )
     db_session.add(other_page)
     db_session.commit()

@@ -10,6 +10,7 @@ from zoneinfo import ZoneInfo
 from app.config import Settings
 from app.models import CliCallLog
 from app.services.cli_usage import check_cli_usage_caps, get_cli_usage_summary, record_cli_call
+from tests.conftest import TEST_CROP, write_test_original
 
 
 def _settings(**overrides):
@@ -92,11 +93,11 @@ def test_submit_via_cli_stops_cleanly_when_the_daily_cap_is_already_reached(db_s
     db_session.add(notebook)
     db_session.flush()
     img_path = tmp_path / "p0.jpg"
-    img_path.write_bytes(b"fake-jpeg-bytes")
+    write_test_original(img_path)
     scan = Scan(notebook_id=notebook.id, filename="p0.jpg", source_ref=str(img_path), file_hash="h0", human_reviewed=True)
     db_session.add(scan)
     db_session.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", image_path=str(img_path), status="ready")
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", crop=TEST_CROP, status="ready")
     db_session.add(page)
     db_session.commit()
 

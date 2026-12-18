@@ -4,7 +4,7 @@ from PIL import Image
 from app.config import Settings
 from app.models import Batch, Notebook, Page, Project, ProjectMember, Scan, User
 from app.routers.scans import score_pending_scans
-from tests.conftest import auth_headers
+from tests.conftest import TEST_CROP, auth_headers
 
 
 def _make_project_with_page(db, name, source_path):
@@ -17,7 +17,7 @@ def _make_project_with_page(db, name, source_path):
     scan = Scan(notebook_id=notebook.id, filename="s.jpg", source_ref="/x/s.jpg", file_hash="h1")
     db.add(scan)
     db.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, image_path="/x/p.jpg", status="ready")
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, crop=TEST_CROP, status="ready")
     db.add(page)
     db.commit()
     return project, page

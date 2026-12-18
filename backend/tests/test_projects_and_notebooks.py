@@ -1,5 +1,5 @@
 from app.models import Notebook, Page, ProjectMember, Scan, User
-from tests.conftest import auth_headers
+from tests.conftest import TEST_CROP, auth_headers
 
 
 def test_create_project_requires_admin(client, db_session):
@@ -143,7 +143,7 @@ def test_reorder_pages_is_the_only_other_writer_of_seq(client, db_session):
         scan = Scan(notebook_id=notebook.id, filename=f"s{seq}.jpg", source_ref=f"/x/s{seq}.jpg", file_hash=f"h{seq}")
         db_session.add(scan)
         db_session.flush()
-        page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status="ready")
+        page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, crop=TEST_CROP, status="ready")
         db_session.add(page)
         db_session.flush()
         pages.append(page)
@@ -182,17 +182,17 @@ def test_list_notebooks_flags_whether_any_page_has_been_reviewed(client, db_sess
     scan = Scan(notebook_id=untranscribed_nb.id, filename="s1.jpg", source_ref="/x/s1.jpg", file_hash="h1")
     db_session.add(scan)
     db_session.flush()
-    db_session.add(Page(scan_id=scan.id, notebook_id=untranscribed_nb.id, seq=0, image_path="/x/p1.jpg", status="ready"))
+    db_session.add(Page(scan_id=scan.id, notebook_id=untranscribed_nb.id, seq=0, crop=TEST_CROP, status="ready"))
 
     scan2 = Scan(notebook_id=transcribed_only_nb.id, filename="s2.jpg", source_ref="/x/s2.jpg", file_hash="h2")
     db_session.add(scan2)
     db_session.flush()
-    db_session.add(Page(scan_id=scan2.id, notebook_id=transcribed_only_nb.id, seq=0, image_path="/x/p2.jpg", status="transcribed"))
+    db_session.add(Page(scan_id=scan2.id, notebook_id=transcribed_only_nb.id, seq=0, crop=TEST_CROP, status="transcribed"))
 
     scan3 = Scan(notebook_id=reviewed_nb.id, filename="s3.jpg", source_ref="/x/s3.jpg", file_hash="h3")
     db_session.add(scan3)
     db_session.flush()
-    db_session.add(Page(scan_id=scan3.id, notebook_id=reviewed_nb.id, seq=0, image_path="/x/p3.jpg", status="reviewed"))
+    db_session.add(Page(scan_id=scan3.id, notebook_id=reviewed_nb.id, seq=0, crop=TEST_CROP, status="reviewed"))
     db_session.commit()
 
     resp = client.get(f"/projects/{project.id}/notebooks", headers=auth_headers("root", "journal-admins"))
@@ -215,7 +215,7 @@ def test_reorder_rejects_a_page_from_a_different_notebook(client, db_session):
     scan = Scan(notebook_id=notebook_b.id, filename="s.jpg", source_ref="/x/s.jpg", file_hash="h")
     db_session.add(scan)
     db_session.flush()
-    foreign_page = Page(scan_id=scan.id, notebook_id=notebook_b.id, seq=0, image_path="/x/p.jpg", status="ready")
+    foreign_page = Page(scan_id=scan.id, notebook_id=notebook_b.id, seq=0, crop=TEST_CROP, status="ready")
     db_session.add(foreign_page)
     db_session.add(ProjectMember(project_id=project.id, user_id=_make_editor(db_session).id, role="editor"))
     db_session.commit()
@@ -261,7 +261,7 @@ def test_list_my_projects_reports_review_progress(client, db_session):
         scan = Scan(notebook_id=notebook.id, filename=f"s{seq}.jpg", source_ref=f"/x/s{seq}.jpg", file_hash=f"h{seq}")
         db_session.add(scan)
         db_session.flush()
-        db_session.add(Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status=status, deferred=deferred))
+        db_session.add(Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, crop=TEST_CROP, status=status, deferred=deferred))
     db_session.commit()
 
     listed = {p["name"]: p for p in client.get("/projects", headers=admin_headers).json()}

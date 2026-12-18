@@ -59,3 +59,18 @@ def client(db_session, monkeypatch):
 
 def auth_headers(user: str, groups: str = "") -> dict:
     return {"Remote-User": user, "Remote-Groups": groups}
+
+
+# A Page's cut area (Page.crop) for tests: the whole original, unturned.
+# The right edge is wider than any test image; page_image.render clamps it
+# to the picture's real width.
+TEST_CROP = {"rotation": 0, "left": [0, 0], "right": [100000, 100000]}
+
+
+def write_test_original(path) -> str:
+    """A small real JPEG standing in for a scan's original -- page pictures
+    are cut from it on request, so it has to open as an image."""
+    from PIL import Image
+
+    Image.new("RGB", (40, 60), "white").save(path, "JPEG")
+    return str(path)

@@ -4,6 +4,7 @@ from app.config import Settings
 from app.models import Batch, Notebook, Page, Project, Scan
 from app.services.transcribe import UsageLimitError
 from app.worker import worker
+from tests.conftest import TEST_CROP, write_test_original
 
 OWNER = "admin-a"
 
@@ -49,11 +50,11 @@ def _make_project_with_ready_pages(db, tmp_path, count, created_at=None, human_r
     db.flush()
     for i in range(count):
         img_path = tmp_path / f"p{i}.jpg"
-        img_path.write_bytes(b"fake-jpeg-bytes")
+        write_test_original(img_path)
         scan = Scan(notebook_id=notebook.id, filename=f"p{i}.jpg", source_ref=str(img_path), file_hash=f"h{i}", human_reviewed=human_reviewed)
         db.add(scan)
         db.flush()
-        page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=i, side="single", image_path=str(img_path), status="ready")
+        page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=i, side="single", crop=TEST_CROP, status="ready")
         if created_at:
             page.created_at = created_at
         db.add(page)
@@ -164,11 +165,11 @@ def test_auto_submit_only_touches_the_reviewed_subset_in_a_mixed_project(db_sess
     notebook = db_session.query(NotebookModel).filter_by(project_id=project.id).one()
     for i in range(5, 10):
         img_path = tmp_path / f"p{i}.jpg"
-        img_path.write_bytes(b"fake-jpeg-bytes")
+        write_test_original(img_path)
         scan = Scan(notebook_id=notebook.id, filename=f"p{i}.jpg", source_ref=str(img_path), file_hash=f"h{i}", human_reviewed=False)
         db_session.add(scan)
         db_session.flush()
-        db_session.add(Page(scan_id=scan.id, notebook_id=notebook.id, seq=i, side="single", image_path=str(img_path), status="ready"))
+        db_session.add(Page(scan_id=scan.id, notebook_id=notebook.id, seq=i, side="single", crop=TEST_CROP, status="ready"))
     db_session.commit()
 
     worker.run_batch_auto_submit(db_session)

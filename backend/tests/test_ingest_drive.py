@@ -3,6 +3,7 @@ from pathlib import Path
 from app.config import Settings
 from app.models import Notebook, NotebookPage, Page, Project, Scan
 from app.services.ingest import ingest_drive_folder
+from tests.conftest import TEST_CROP
 
 
 class _FakeDriveFile:
@@ -296,7 +297,7 @@ def test_a_second_project_pointed_at_an_already_ingested_file_gets_a_pointer_not
     assert len(outcome_a.new_scans) == 1
     scan = outcome_a.new_scans[0]
     notebook_a = db_session.get(Notebook, scan.notebook_id)
-    page = Page(scan_id=scan.id, notebook_id=notebook_a.id, seq=0, side="single", image_path="/x/p.jpg", status="transcribed")
+    page = Page(scan_id=scan.id, notebook_id=notebook_a.id, seq=0, side="single", crop=TEST_CROP, status="transcribed")
     db_session.add(page)
     db_session.commit()
 
@@ -317,7 +318,7 @@ def test_the_pointer_is_not_duplicated_on_a_later_rescan(db_session, monkeypatch
 
     outcome_a = ingest_drive_folder(db_session, project_a)
     scan = outcome_a.new_scans[0]
-    page = Page(scan_id=scan.id, notebook_id=scan.notebook_id, seq=0, side="single", image_path="/x/p.jpg", status="ready")
+    page = Page(scan_id=scan.id, notebook_id=scan.notebook_id, seq=0, side="single", crop=TEST_CROP, status="ready")
     db_session.add(page)
     db_session.commit()
 

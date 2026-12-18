@@ -1,7 +1,10 @@
+from PIL import Image
+
 from app.config import Settings
 from app.models import Notebook, OcrRun, Page, Project, Scan
 from app.services.ocr_align import unpack_box
 from app.services import vision_ocr
+from tests.conftest import TEST_CROP
 
 
 def _make_page(db, tmp_path):
@@ -11,12 +14,12 @@ def _make_page(db, tmp_path):
     notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")
     db.add(notebook)
     db.flush()
-    scan = Scan(notebook_id=notebook.id, filename="s1.jpg", source_ref="/x/s1.jpg", file_hash="h1")
+    original = tmp_path / "s1.jpg"
+    Image.new("RGB", (40, 60), "white").save(original, "JPEG")
+    scan = Scan(notebook_id=notebook.id, filename="s1.jpg", source_ref=str(original), file_hash="h1")
     db.add(scan)
     db.flush()
-    image_path = tmp_path / "p1.jpg"
-    image_path.write_bytes(b"not a real image, just needs to exist for open()")
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, image_path=str(image_path), status="transcribed")
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, crop=TEST_CROP, status="transcribed")
     db.add(page)
     db.flush()
     return page

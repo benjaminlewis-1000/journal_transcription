@@ -1,6 +1,7 @@
 from app.config import Settings
 from app.models import Project
 from app.services.setup_check import check_setup
+from tests.conftest import TEST_CROP
 
 ADMIN_ID = "admin-1"
 
@@ -154,7 +155,7 @@ def test_errored_pages_are_flagged_per_project_for_their_own_admin_only(db_sessi
         scan = Scan(notebook_id=nb.id, filename=f"s{i}.jpg", source_ref=f"/x/s{i}.jpg", file_hash=f"h{i}")
         db_session.add(scan)
         db_session.flush()
-        db_session.add(Page(scan_id=scan.id, notebook_id=nb.id, seq=i, image_path=f"/x/p{i}.jpg", status=status))
+        db_session.add(Page(scan_id=scan.id, notebook_id=nb.id, seq=i, crop=TEST_CROP, status=status))
     db_session.commit()
     _mock_settings(monkeypatch)
 

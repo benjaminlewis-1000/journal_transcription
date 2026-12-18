@@ -217,7 +217,14 @@ class Page(Base):
     notebook_id: Mapped[str] = mapped_column(ForeignKey("notebooks.id"), nullable=False)
     seq: Mapped[int] = mapped_column(Integer, nullable=False)  # set at ingest / manual reorder only
     side: Mapped[str] = mapped_column(String, default="single")  # L | R | single
-    image_path: Mapped[str] = mapped_column(String, nullable=False)
+    # Where this page sits on its scan's original -- {"rotation", "left",
+    # "right"}, see app/services/page_image.py's PageCrop. The page's
+    # picture is never saved: page_image.render cuts it from the original
+    # with these numbers whenever it's needed. Set when the page is
+    # created or re-rotated and never re-derived after, so a change to the
+    # split code can't move an existing page's picture out from under its
+    # OCR word boxes and line positions.
+    crop: Mapped[dict] = mapped_column(JSON, nullable=False)
     status: Mapped[str] = mapped_column(
         String, default="scanned"
     )  # scanned|split_pending|ready|submitted|transcribed|reviewed|errored

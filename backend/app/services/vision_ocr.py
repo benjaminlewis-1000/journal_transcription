@@ -20,6 +20,7 @@ from app.config import get_settings
 from app.models import OcrRun, Page
 from app.services.drive_client import get_shared_credentials
 from app.services.ocr_align import pack_word
+from app.services.page_image import page_jpeg
 from app.services.pages_review import ensure_review_cache
 
 
@@ -46,8 +47,7 @@ def run_vision_ocr(db, page: Page, owner_id: str | None) -> OcrRun | None:
         return None
 
     client = _vision_client(owner_id)
-    with open(page.image_path, "rb") as f:
-        image = vision.Image(content=f.read())
+    image = vision.Image(content=page_jpeg(page))
     response = client.document_text_detection(image=image)
     if response.error.message:
         raise RuntimeError(f"Vision API error: {response.error.message}")

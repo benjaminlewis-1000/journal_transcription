@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 
 from fastapi import APIRouter, Depends, Header, HTTPException
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session
 
@@ -24,6 +24,7 @@ from app.services.notebook_pages import (
     project_membership_clause,
     resolve_display_notebook,
 )
+from app.services.page_image import page_jpeg, page_picture_etag
 from app.services.pages_review import assemble_paragraph_text, build_review_detail, effective_lines, ensure_review_cache, review_version
 from app.services.stitch import stitch_notebook
 
@@ -453,7 +454,6 @@ def review_queue(
         leased_by, leased_by_name, lease_window = leases_by_page.get(page.id, (None, None, None))
         out.append({
             "page_id": page.id,
-            "image_path": page.image_path,
             "open_flags": open_counts.get(page.id, 0),
             "model": models_by_page.get(page.id),
             "leased_by": leased_by,
@@ -466,9 +466,23 @@ def review_queue(
 
 
 @router.get("/{page_id}/image")
-def get_page_image(project_id: str, page_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
+def get_page_image(
+    project_id: str,
+    page_id: str,
+    if_none_match: str | None = Header(default=None),
+    current: CurrentUser = Depends(require_project_role("viewer")),
+    db: Session = Depends(get_db),
+):
+    """The page's picture, cut from its scan's original on request (see
+    app/services/page_image.py). The browser keeps its copy but asks again
+    each time ("no-cache"), and gets a bodyless 304 -- no cutting -- while
+    the ETag still matches; a re-rotated page gets a new ETag."""
     page = _get_page_in_project(db, project_id, page_id)
-    return FileResponse(page.image_path)
+    etag = f'"{page_picture_etag(page)}"'
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    if if_none_match and etag in if_none_match:
+        return Response(status_code=304, headers=headers)
+    return Response(page_jpeg(page), media_type="image/jpeg", headers=headers)
 
 
 @router.get("/{page_id}")

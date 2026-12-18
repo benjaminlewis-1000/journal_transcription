@@ -16,7 +16,7 @@ from app.models import (
     Scan,
     Span,
 )
-from tests.conftest import auth_headers
+from tests.conftest import TEST_CROP, auth_headers
 
 
 def _create_project(client, headers, **overrides):
@@ -101,7 +101,7 @@ def test_delete_cascades_through_every_dependent_row(client, db_session):
     db_session.add(scan)
     db_session.flush()
 
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, image_path="/x/p.jpg", status="transcribed")
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, crop=TEST_CROP, status="transcribed")
     db_session.add(page)
     db_session.flush()
 

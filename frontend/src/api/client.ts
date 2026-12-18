@@ -229,7 +229,6 @@ export interface DeferredPageItem {
 
 export interface ReviewPage {
   page_id: string;
-  image_path: string;
   status: string;
   // Changes on every write to the page's text. Each save says which
   // version it was based on and is refused (409 "stale") if the text has
@@ -336,7 +335,6 @@ export const api = {
     request<
       {
         page_id: string;
-        image_path: string;
         open_flags: number;
         model: string | null;
         // Optional (rather than always-present-but-nullable) so every

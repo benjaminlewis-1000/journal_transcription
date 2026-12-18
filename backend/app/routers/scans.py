@@ -1,6 +1,5 @@
 import io
 from datetime import datetime
-from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
@@ -8,12 +7,12 @@ from PIL import Image
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_project_role
-from app.config import get_settings
 from app.db import get_db
 from app.models import Notebook, NotebookPage, OcrRun, Page, PageText, Project, Scan
 from app.schemas import ApproveSplitBody, LayoutFix, RotationFix, SplitFix
 from app.services.notebook_pages import close_seq_gaps, insert_seq_for_scan
-from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_split, split_image
+from app.services.page_image import original_size, single_page_crop, spread_page_crops
+from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_split
 
 router = APIRouter(prefix="/projects/{project_id}/scans", tags=["scans"])
 
@@ -120,21 +119,16 @@ def split_queue(
 
 
 def _split_and_create_pages(db: Session, scan: Scan, split_x: int) -> list[Page]:
-    image = Image.open(scan.source_ref)
-    left, right = split_image(image, split_x, split_x_bottom=scan.split_x_bottom, rotation=scan.rotation)
-
-    settings = get_settings()
-    out_dir = Path(settings.journal_data_dir) / "pages" / scan.notebook_id
-    out_dir.mkdir(parents=True, exist_ok=True)
+    """The spread's two pages, each saving where it sits on the original
+    (Page.crop) -- no picture is written; see app/services/page_image.py."""
+    crops = spread_page_crops(original_size(scan.source_ref), scan.rotation, split_x, scan.split_x_bottom)
 
     # Positioned by this scan's filename rank, not by whatever order
     # scans get approved in -- see insert_seq_for_scan's own docstring.
     next_seq = insert_seq_for_scan(db, scan, count=2)
     pages = []
-    for side, img in (("L", left), ("R", right)):
-        path = out_dir / f"{scan.id}_{side}.jpg"
-        img.convert("RGB").save(path, "JPEG", quality=90)
-        page = Page(scan_id=scan.id, notebook_id=scan.notebook_id, seq=next_seq, side=side, image_path=str(path), status="ready")
+    for side, crop in zip(("L", "R"), crops):
+        page = Page(scan_id=scan.id, notebook_id=scan.notebook_id, seq=next_seq, side=side, crop=crop.to_json(), status="ready")
         db.add(page)
         next_seq += 1
         pages.append(page)
@@ -144,24 +138,16 @@ def _split_and_create_pages(db: Session, scan: Scan, split_x: int) -> list[Page]
 
 def _create_single_page(db: Session, scan: Scan) -> Page:
     """A scan that isn't a two-page spread needs no split review at all
-    -- it becomes one Page straight away, using the full (rotated)
-    image. Called automatically from score_pending_scans, not from a
-    human approval action, since there's nothing to review.
+    -- it becomes one Page straight away: the whole original, turned by
+    the scan's rotation. Called automatically from score_pending_scans,
+    not from a human approval action, since there's nothing to review.
     """
-    image = apply_rotation(Image.open(scan.source_ref), scan.rotation)
-
-    settings = get_settings()
-    out_dir = Path(settings.journal_data_dir) / "pages" / scan.notebook_id
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    path = out_dir / f"{scan.id}_single.jpg"
-    image.convert("RGB").save(path, "JPEG", quality=90)
     page = Page(
         scan_id=scan.id,
         notebook_id=scan.notebook_id,
         seq=insert_seq_for_scan(db, scan, count=1),
         side="single",
-        image_path=str(path),
+        crop=single_page_crop(original_size(scan.source_ref), scan.rotation).to_json(),
         status="ready",
     )
     db.add(page)
@@ -386,7 +372,6 @@ def _delete_pages_if_untouched(db: Session, scan: Scan) -> None:
         # raised an IntegrityError instead of actually undoing anything.
         for run in db.query(OcrRun).filter_by(page_id=page.id).all():
             db.delete(run)
-        Path(page.image_path).unlink(missing_ok=True)
         db.delete(page)
     db.flush()
     close_seq_gaps(db, scan.notebook_id, removed_seqs)

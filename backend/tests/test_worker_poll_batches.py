@@ -2,6 +2,7 @@ from datetime import datetime, timedelta
 
 from app.models import Batch, Notebook, Page, Project, Run, Scan
 from app.worker import worker
+from tests.conftest import TEST_CROP, write_test_original
 
 OWNER = "admin-a"
 
@@ -14,11 +15,11 @@ def _make_batch_with_page(db, tmp_path, submitted_at=None, poll_failures=0):
     db.add(notebook)
     db.flush()
     img_path = tmp_path / "p0.jpg"
-    img_path.write_bytes(b"fake-jpeg-bytes")
+    write_test_original(img_path)
     scan = Scan(notebook_id=notebook.id, filename="p0.jpg", source_ref=str(img_path), file_hash="h0")
     db.add(scan)
     db.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, image_path=str(img_path), status="submitted")
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, crop=TEST_CROP, status="submitted")
     db.add(page)
     db.flush()
     batch = Batch(

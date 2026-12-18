@@ -6,6 +6,7 @@ from PIL import Image
 
 from app.models import DateMarker, Notebook, Page, PageText, Project, Run, Scan
 from app.services import export as export_service
+from tests.conftest import TEST_CROP
 
 
 def _write_test_image(path, color=(200, 150, 100)):
@@ -25,7 +26,7 @@ def _build_notebook_with_two_entries(db):
         scan = Scan(notebook_id=notebook.id, filename=f"s{seq}.jpg", source_ref=f"/x/s{seq}.jpg", file_hash=f"h{seq}")
         db.add(scan)
         db.flush()
-        page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status="reviewed")
+        page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, crop=TEST_CROP, status="reviewed")
         db.add(page)
         db.flush()
         run = Run(page_id=page.id, engine="batch", model="test", raw_json={"lines": [{"n": 1, "text": text}]})
@@ -89,14 +90,14 @@ def test_export_epub_full_edition_gives_a_deferred_page_its_own_chapter(db_sessi
     # _build_notebook_with_two_entries used seq 0/1 for its two pages --
     # a negative seq keeps the cover before both without having to
     # renumber (and collide with) the existing ones.
-    cover_scan = Scan(notebook_id=notebook.id, filename="cover.jpg", source_ref="/x/cover.jpg", file_hash="hcover")
+    cover_scan = Scan(notebook_id=notebook.id, filename="cover.jpg", source_ref=_write_test_image(tmp_path / "cover.jpg"), file_hash="hcover")
     db_session.add(cover_scan)
     db_session.flush()
     cover = Page(
         scan_id=cover_scan.id,
         notebook_id=notebook.id,
         seq=-1,
-        image_path=_write_test_image(tmp_path / "cover.jpg"),
+        crop=TEST_CROP,
         status="ready",
         deferred=True,
         include_image=True,
@@ -126,7 +127,7 @@ def test_export_epub_full_edition_insets_an_image_on_a_transcribed_page_that_opt
     """
     notebook = _build_notebook_with_two_entries(db_session)
     page = db_session.query(Page).filter_by(notebook_id=notebook.id, seq=0).one()
-    page.image_path = _write_test_image(tmp_path / "inset.jpg")
+    page.scan.source_ref = _write_test_image(tmp_path / "inset.jpg")
     page.include_image = True
     db_session.commit()
 
@@ -146,7 +147,7 @@ def test_export_epub_text_edition_never_embeds_images(db_session, tmp_path):
     """
     notebook = _build_notebook_with_two_entries(db_session)
     page = db_session.query(Page).filter_by(notebook_id=notebook.id, seq=0).one()
-    page.image_path = _write_test_image(tmp_path / "inset.jpg")
+    page.scan.source_ref = _write_test_image(tmp_path / "inset.jpg")
     page.include_image = True
     db_session.commit()
 

@@ -324,10 +324,22 @@ different admin through via some membership row.
 
 **Data model invariants** (`app/models.py`) — these matter more than the
 table list itself:
-- `pages.seq` is written only at ingest and by the manual reorder endpoint
-  (`notebooks.py`'s `reorder_pages`). Never derive page order from
-  processing/batch-completion order — batches return in any order, and
-  every result attaches back to its page by ID (`custom_id` = page ID).
+- `pages.seq` is written only when pages are created or deleted
+  (`insert_seq_for_scan` / `close_seq_gaps` in
+  `app/services/notebook_pages.py`: filename order, no gaps) and by the
+  manual reorder endpoint (`notebooks.py`'s `reorder_pages`). Never derive
+  page order from processing/batch-completion order — batches return in
+  any order, and every result attaches back to its page by ID (`custom_id`
+  = page ID). Shift seqs only through `_shift_seqs`: a one-step `UPDATE
+  seq = seq + n` trips the UNIQUE (notebook_id, seq) row by row (audit #25).
+- A page's picture is never saved. `pages.crop` holds where the page sits
+  on its scan's original (rotation, left/right edges), set when the page
+  is created or re-rotated and never re-derived; `app/services/
+  page_image.py` cuts the picture from it on request, and every reader
+  (review screen, transcription, Vision OCR, export) goes through there.
+  OCR boxes and line positions are pixels on that picture, so don't make
+  `render` depend on anything but the original and those numbers, and
+  don't recompute an existing page's crop from current split rules.
 - `page_text.version` changes on every ORM write to the row (the
   `before_update` hook in `models.py` -- raw SQL `UPDATE`s would bypass
   it, so don't write page text that way). Editors send the version they
@@ -344,9 +356,10 @@ table list itself:
 - `entries`/`entry_pages` are fully rebuilt on every `stitch` call (see
   `app/services/stitch.py` — it deletes the notebook's existing entries
   before regenerating), so fixing a page's text or date and re-stitching
-  just updates the result. Stitching stops at the first page that isn't
-  `transcribed`/`reviewed` and resumes from there next time; it never joins
-  text across notebooks.
+  just updates the result. Only `reviewed` pages are stitched; any other
+  page is skipped as a gap (the entry before it ends there and no date
+  carries across), while a deferred page is left out without being one.
+  It never joins text across notebooks.
 - Date resolution is `header` (read from the page) / `inferred` (inherits
   the previous entry's date) / `manual` (human-set, never auto-overwritten).
   Fixing a header date must call `reflow_inferred_dates`

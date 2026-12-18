@@ -2,7 +2,7 @@ from datetime import date
 
 from app.models import DateMarker, Notebook, Page, PageText, Project, ProjectMember, Run, Scan, User
 from app.services.stitch import stitch_notebook
-from tests.conftest import auth_headers
+from tests.conftest import TEST_CROP, auth_headers
 
 AUTH_SUBJECT = "viewer-a"
 
@@ -20,7 +20,7 @@ def _add_page(db, notebook, seq, raw_json, text, status="reviewed"):
     scan = Scan(notebook_id=notebook.id, filename=f"s{seq}.jpg", source_ref=f"/x/s{seq}.jpg", file_hash=f"hash{seq}")
     db.add(scan)
     db.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status=status)
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, crop=TEST_CROP, status=status)
     db.add(page)
     db.flush()
     run = Run(page_id=page.id, engine="batch", model="test", raw_json=raw_json)

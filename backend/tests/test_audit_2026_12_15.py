@@ -15,7 +15,8 @@ from PIL import Image
 from app.config import Settings
 from app.models import Batch, Notebook, Page, Project, Run, Scan, Span
 from app.routers.scans import score_pending_scans
-from tests.conftest import auth_headers
+from app.services.page_image import page_picture
+from tests.conftest import TEST_CROP, auth_headers, write_test_original
 
 
 def audit(item: str):
@@ -48,7 +49,7 @@ def test_recollecting_a_batch_does_not_clobber_human_review(db_session, monkeypa
     scan = Scan(notebook_id=nb.id, filename="a.jpg", source_ref="/x/a.jpg", file_hash="h")
     db_session.add(scan)
     db_session.flush()
-    page = Page(scan_id=scan.id, notebook_id=nb.id, seq=0, image_path="/x/a_single.jpg", status="submitted")
+    page = Page(scan_id=scan.id, notebook_id=nb.id, seq=0, crop=TEST_CROP, status="submitted")
     db_session.add(page)
     batch = Batch(project_id=project.id, api_batch_id="api-1", model="m", status="submitted")
     db_session.add(batch)
@@ -107,7 +108,7 @@ def test_rotating_a_single_regenerates_its_page_image(client, db_session, tmp_pa
     client.post(f"/projects/{project_id}/scans/{scan.id}/approve-single", headers=headers)
 
     page = db_session.query(Page).filter_by(scan_id=scan.id).one()
-    page_img = np.asarray(Image.open(page.image_path).convert("L"))
+    page_img = np.asarray(page_picture(page).convert("L"))
     assert page_img[-150:].mean() < page_img[:150].mean(), "page image still in the pre-rotation orientation"
 
 
@@ -206,11 +207,11 @@ def test_partial_multi_chunk_submit_still_records_submitted_batches(db_session, 
     db_session.flush()
     for i in range(2):
         img = tmp_path / f"p{i}.jpg"
-        img.write_bytes(b"x")
+        write_test_original(img)
         scan = Scan(notebook_id=nb.id, filename=f"s{i}.jpg", source_ref=str(img), file_hash=f"h{i}", human_reviewed=True)
         db_session.add(scan)
         db_session.flush()
-        db_session.add(Page(scan_id=scan.id, notebook_id=nb.id, seq=i, image_path=str(img), status="ready"))
+        db_session.add(Page(scan_id=scan.id, notebook_id=nb.id, seq=i, crop=TEST_CROP, status="ready"))
     db_session.commit()
 
     monkeypatch.setattr(batch_submit, "split_into_batches", lambda pages, model: [[p] for p in pages])
@@ -248,7 +249,7 @@ def test_vision_ocr_failures_are_bounded_per_tick(db_session, monkeypatch):
         scan = Scan(notebook_id=nb.id, filename=f"s{i}.jpg", source_ref="/x", file_hash=f"h{i}")
         db_session.add(scan)
         db_session.flush()
-        db_session.add(Page(scan_id=scan.id, notebook_id=nb.id, seq=i, image_path="/x", status="ready"))
+        db_session.add(Page(scan_id=scan.id, notebook_id=nb.id, seq=i, crop=TEST_CROP, status="ready"))
     db_session.commit()
 
     calls = []

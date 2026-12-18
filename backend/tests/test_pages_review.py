@@ -8,6 +8,7 @@ from app.services.pages_review import (
     build_review_detail,
     ensure_review_cache,
 )
+from tests.conftest import TEST_CROP, write_test_original
 
 OWNER = "admin-a"
 
@@ -38,11 +39,11 @@ def _make_page_with_run(db, tmp_path, raw_json, spans=()):
     db.add(notebook)
     db.flush()
     img_path = tmp_path / "p0.jpg"
-    img_path.write_bytes(b"fake-jpeg-bytes")
+    write_test_original(img_path)
     scan = Scan(notebook_id=notebook.id, filename="p0.jpg", source_ref=str(img_path), file_hash="h0")
     db.add(scan)
     db.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", image_path=str(img_path), status="transcribed")
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", crop=TEST_CROP, status="transcribed")
     db.add(page)
     db.flush()
     run = Run(page_id=page.id, engine="cli", model="claude-sonnet-5-5", raw_json=raw_json)

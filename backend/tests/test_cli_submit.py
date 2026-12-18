@@ -19,6 +19,7 @@ import typer
 
 from app.config import Settings
 from app.models import Notebook, Page, PageText, Project, Scan, Span
+from tests.conftest import TEST_CROP, write_test_original
 
 OWNER = "admin-a"
 
@@ -47,11 +48,11 @@ def _make_project_with_ready_page(db, tmp_path):
     db.add(notebook)
     db.flush()
     img_path = tmp_path / "p0.jpg"
-    img_path.write_bytes(b"fake-jpeg-bytes")
+    write_test_original(img_path)
     scan = Scan(notebook_id=notebook.id, filename="p0.jpg", source_ref=str(img_path), file_hash="h0", human_reviewed=True)
     db.add(scan)
     db.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", image_path=str(img_path), status="ready")
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", crop=TEST_CROP, status="ready")
     db.add(page)
     db.commit()
     return project, page
@@ -129,11 +130,11 @@ def test_submit_cli_engine_scan_scoping_limits_to_named_scans(db_session, tmp_pa
     project, page1 = _make_project_with_ready_page(db_session, tmp_path)
     notebook_id = page1.notebook_id
     img_path2 = tmp_path / "p1.jpg"
-    img_path2.write_bytes(b"fake-jpeg-bytes-2")
+    write_test_original(img_path2)
     scan2 = Scan(notebook_id=notebook_id, filename="p1.jpg", source_ref=str(img_path2), file_hash="h1", human_reviewed=True)
     db_session.add(scan2)
     db_session.flush()
-    page2 = Page(scan_id=scan2.id, notebook_id=notebook_id, seq=1, side="single", image_path=str(img_path2), status="ready")
+    page2 = Page(scan_id=scan2.id, notebook_id=notebook_id, seq=1, side="single", crop=TEST_CROP, status="ready")
     db_session.add(page2)
     db_session.commit()
 
@@ -222,11 +223,11 @@ def test_submit_cli_engine_skips_a_page_with_unparseable_response_and_continues(
     project, page1 = _make_project_with_ready_page(db_session, tmp_path)
     notebook_id = page1.notebook_id
     img_path2 = tmp_path / "p1.jpg"
-    img_path2.write_bytes(b"fake-jpeg-bytes-2")
+    write_test_original(img_path2)
     scan2 = Scan(notebook_id=notebook_id, filename="p1.jpg", source_ref=str(img_path2), file_hash="h1", human_reviewed=True)
     db_session.add(scan2)
     db_session.flush()
-    page2 = Page(scan_id=scan2.id, notebook_id=notebook_id, seq=1, side="single", image_path=str(img_path2), status="ready")
+    page2 = Page(scan_id=scan2.id, notebook_id=notebook_id, seq=1, side="single", crop=TEST_CROP, status="ready")
     db_session.add(page2)
     db_session.commit()
 
@@ -274,11 +275,11 @@ def test_submit_cli_engine_stops_cleanly_on_credential_error_instead_of_crashing
     project, page1 = _make_project_with_ready_page(db_session, tmp_path)
     notebook_id = page1.notebook_id
     img_path2 = tmp_path / "p1.jpg"
-    img_path2.write_bytes(b"fake-jpeg-bytes-2")
+    write_test_original(img_path2)
     scan2 = Scan(notebook_id=notebook_id, filename="p1.jpg", source_ref=str(img_path2), file_hash="h1", human_reviewed=True)
     db_session.add(scan2)
     db_session.flush()
-    page2 = Page(scan_id=scan2.id, notebook_id=notebook_id, seq=1, side="single", image_path=str(img_path2), status="ready")
+    page2 = Page(scan_id=scan2.id, notebook_id=notebook_id, seq=1, side="single", crop=TEST_CROP, status="ready")
     db_session.add(page2)
     db_session.commit()
 

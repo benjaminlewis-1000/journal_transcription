@@ -4,7 +4,7 @@ from PIL import Image
 from app.config import Settings
 from app.models import Notebook, Page, Scan
 from app.routers.scans import score_pending_scans
-from tests.conftest import auth_headers
+from tests.conftest import TEST_CROP, auth_headers
 
 
 def _make_project(client, headers, tmp_path, monkeypatch):
@@ -591,7 +591,7 @@ def test_fix_layout_refuses_to_discard_a_transcribed_page(client, db_session, tm
     scan = Scan(notebook_id=notebook.id, filename="already_done.jpg", source_ref=str(img_path), file_hash="h3", is_spread=False, split_status="auto")
     db_session.add(scan)
     db_session.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", image_path=str(img_path), status="transcribed")
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", crop=TEST_CROP, status="transcribed")
     db_session.add(page)
     db_session.flush()
     run = Run(page_id=page.id, engine="batch", model="m")
@@ -846,3 +846,33 @@ def test_undoing_a_middle_approval_closes_the_gap(client, db_session, tmp_path, 
     db_session.expire_all()
     order = [(p.scan_id, p.seq) for p in db_session.query(Page).filter_by(notebook_id=notebook.id).order_by(Page.seq)]
     assert order == [(scans[0].id, 0), (scans[0].id, 1), (scans[2].id, 2), (scans[2].id, 3)]
+
+
+def test_a_scan_ingested_late_lands_between_its_neighbours(client, db_session, tmp_path, monkeypatch):
+    """Images 1 and 3 ingested, 3 (a spread) approved, then image 2 arrives
+    in a later ingest: its page goes between them by filename, and the
+    pages after it move up one -- which used to fail outright (#25), on
+    every worker tick, once two or more pages sat after it."""
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+    _single_page_image(tmp_path / "img1.jpg")
+    _spread_image(tmp_path / "img3.jpg")
+    first = Scan(notebook_id=notebook.id, filename="img1.jpg", source_ref=str(tmp_path / "img1.jpg"), file_hash="late1")
+    third = Scan(notebook_id=notebook.id, filename="img3.jpg", source_ref=str(tmp_path / "img3.jpg"), file_hash="late3")
+    db_session.add_all([first, third])
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+    client.post(f"/projects/{project_id}/scans/{third.id}/approve-split", headers=headers)
+
+    _single_page_image(tmp_path / "img2.jpg")
+    second = Scan(notebook_id=notebook.id, filename="img2.jpg", source_ref=str(tmp_path / "img2.jpg"), file_hash="late2")
+    db_session.add(second)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    db_session.expire_all()
+    order = [(p.scan_id, p.side, p.seq) for p in db_session.query(Page).filter_by(notebook_id=notebook.id).order_by(Page.seq)]
+    assert order == [(first.id, "single", 0), (second.id, "single", 1), (third.id, "L", 2), (third.id, "R", 3)]

@@ -8,7 +8,7 @@ while never being duplicated or destroyed.
 from app.models import DateMarker, Notebook, NotebookPage, OcrRun, Page, PageText, Project, ProjectMember, Run, Scan, User
 from app.services.project_delete import delete_project
 from app.services.stitch import stitch_notebook
-from tests.conftest import auth_headers
+from tests.conftest import TEST_CROP, auth_headers, write_test_original
 
 AUTH_SUBJECT = "editor-a"
 
@@ -32,11 +32,11 @@ def _make_owning_project_with_page(db, tmp_path, status="transcribed"):
     db.add(notebook)
     db.flush()
     img_path = tmp_path / "p0.jpg"
-    img_path.write_bytes(b"fake-jpeg-bytes")
+    write_test_original(img_path)
     scan = Scan(notebook_id=notebook.id, filename="p0.jpg", source_ref=str(img_path), file_hash="h0")
     db.add(scan)
     db.flush()
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", image_path=str(img_path), status=status)
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, side="single", crop=TEST_CROP, status=status)
     db.add(page)
     if status == "errored":
         page.transcription_attempts = 3
@@ -222,7 +222,7 @@ def test_stitching_a_pointer_only_notebook_still_produces_entries(db_session, tm
         scan = Scan(notebook_id=owner_notebook.id, filename=f"s{seq}.jpg", source_ref=f"/x/s{seq}.jpg", file_hash=f"h{seq}")
         db_session.add(scan)
         db_session.flush()
-        page = Page(scan_id=scan.id, notebook_id=owner_notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status="reviewed")
+        page = Page(scan_id=scan.id, notebook_id=owner_notebook.id, seq=seq, crop=TEST_CROP, status="reviewed")
         db_session.add(page)
         db_session.flush()
         run = Run(page_id=page.id, engine="batch", model="test", raw_json={"lines": [{"n": 1, "text": f"page {seq} text", "new_paragraph": True}]})

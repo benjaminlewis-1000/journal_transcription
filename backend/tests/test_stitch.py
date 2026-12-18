@@ -2,6 +2,7 @@ from datetime import date
 
 from app.models import DateMarker, Notebook, Page, PageText, Project, Run, Scan
 from app.services.stitch import stitch_notebook
+from tests.conftest import TEST_CROP
 
 
 def _add_page(db, notebook, seq, raw_json, text, status="reviewed"):
@@ -9,7 +10,7 @@ def _add_page(db, notebook, seq, raw_json, text, status="reviewed"):
     db.add(scan)
     db.flush()
 
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, image_path=f"/x/p{seq}.jpg", status=status)
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, crop=TEST_CROP, status=status)
     db.add(page)
     db.flush()
 
