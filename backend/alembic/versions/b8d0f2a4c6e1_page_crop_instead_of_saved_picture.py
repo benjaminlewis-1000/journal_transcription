@@ -20,6 +20,7 @@ The saved pictures under <data dir>/pages are left on disk; delete them
 by hand once satisfied. Downgrading re-cuts them from the originals.
 """
 import json
+import os
 from typing import Sequence, Union
 
 import sqlalchemy as sa
@@ -35,8 +36,28 @@ depends_on: Union[str, Sequence[str], None] = None
 TRIM = 20
 
 
+def _original_path(source_ref: str) -> str:
+    """Where the original is now. A database from before c3e5a7b9d1f2
+    (restored from a backup, say) still names Drive originals under
+    <data dir>/cache/, but the files themselves moved to
+    <data dir>/originals/ when that migration ran on the live install --
+    so look there when the old path is gone. c3e5a7b9d1f2, which runs
+    right after this one, rewrites the paths themselves."""
+    if os.path.exists(source_ref):
+        return source_ref
+    from app.config import get_settings
+
+    data_dir = get_settings().journal_data_dir.rstrip("/")
+    old_prefix = f"{data_dir}/cache/"
+    if source_ref.startswith(old_prefix):
+        moved = f"{data_dir}/originals/{source_ref[len(old_prefix):]}"
+        if os.path.exists(moved):
+            return moved
+    return source_ref  # let Image.open report it
+
+
 def _crop(side, source_ref, rotation, split_x, split_x_bottom) -> dict:
-    with Image.open(source_ref) as original:
+    with Image.open(_original_path(source_ref)) as original:
         width, height = original.size
     turned_width = height if rotation % 180 == 90 else width
     if side == "single":

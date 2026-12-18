@@ -236,6 +236,15 @@ first; `docker cp` the new migration file into `journal_api` if the image
 hasn't been rebuilt yet), graceful-restart the api, and start the worker
 again *before* the work moves on to anything else.
 
+**Migrations also run against old restored backups** (`backend/scripts/
+restore.py` migrates the snapshot it restores). A migration that reads
+files must still work after later changes have moved them: rehearsing a
+restore on 2026-12-18 found that every snapshot from before the
+cache/->originals rename failed in b8d0f2a4c6e1, which opened originals
+at their old path (fixed there with `_original_path`). Never restore by
+copying a snapshot over `/data/journal.db` while the old `-wal` is
+beside it -- use restore.py.
+
 **The api does not auto-reload** (audit #20): an edit under `app/` is on
 disk in the container at once but not running until the api's workers
 restart -- `docker exec journal_api python -c "import os,signal;

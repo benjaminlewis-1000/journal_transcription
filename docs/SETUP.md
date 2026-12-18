@@ -319,3 +319,41 @@ docker compose exec api alembic upgrade head
 
 Then open the frontend URL (behind Authelia) and, as a `journal-admins`
 member, create your first project from the admin panel.
+
+## 8. Backups
+
+`backend/scripts/backup.py` backs up what exists nowhere else -- the
+database, the settings overrides, `secrets/` and `.env` -- into a backup
+folder (`BACKUP_DIR` at the top of the script), keeping 7 daily and 13
+weekly copies. Run it nightly from the host's cron, through
+`backend/scripts/cronjob_backup.sh` (it takes a lock and appends to
+`backup.log` in the backup folder):
+
+```
+25 2 * * * bash /path/to/journal_transcription/backend/scripts/cronjob_backup.sh
+```
+
+A database snapshot is kept only once it passes SQLite's integrity check
+and its compressed file tests clean; older ones are pruned only after
+that. Each run records how it went in the app, and the admin banner says
+when the last backup failed, or hasn't run for a day and a half. Secrets
+copies are readable by their owner only -- but they're still plain text,
+so think about where an off-site copy of the backup folder goes.
+
+The originals aren't copied by the backup: keep `JOURNAL_ORIGINALS_DIR`
+inside the backup folder (see "Originals folder" above), or back it up
+separately.
+
+To restore a database snapshot:
+
+```
+python3 backend/scripts/restore.py /path/to/backups/daily/journal_YYYY-MM-DD.sqlite.zst
+```
+
+It checks the snapshot before stopping anything, keeps a copy of the
+database it replaces (`/data/backups/journal-before-restore-<time>.db`),
+removes the old `-wal`/`-shm` files before putting the snapshot in place
+(copying a snapshot over the database with the old `-wal` beside it can
+corrupt it), migrates it to the current schema, restarts the app and runs
+the originals check. Settings and secrets are plain files: copy them back
+from `settings_<date>/` and `secrets_<date>/` by hand if needed.

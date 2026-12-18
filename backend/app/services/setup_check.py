@@ -5,8 +5,11 @@ page load, so it needs to stay cheap and side-effect-free.
 """
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 from sqlalchemy.orm import Session
 
@@ -48,6 +51,7 @@ def check_setup(db: Session, user_id: str | None = None) -> list[SetupIssue]:
             )
         )
 
+    issues.extend(_check_backup(settings))
     issues.extend(_check_originals(db, projects))
     issues.extend(_check_transcription_failures(db, projects))
     issues.extend(_check_ingest_failures(projects))
@@ -151,6 +155,68 @@ def _check_drive_credentials(settings, vision_enabled: bool = False) -> list[Set
             steps=["Fix GOOGLE_AUTH_MODE in .env."],
         )
     ]
+
+
+BACKUP_STATUS_FILE = "backup_status.json"
+# The backup runs nightly; past this, a night was missed.
+BACKUP_STALE_HOURS = 36
+
+
+def _check_backup(settings, now: datetime | None = None) -> list[SetupIssue]:
+    """Reads what backend/scripts/backup.py (host cron) recorded about its
+    last run in <data dir>/backup_status.json -- so a backup that failed,
+    or stopped running at all, shows up here rather than only in a log
+    file on the host. App-wide, so every admin sees it."""
+    now = now or datetime.now(timezone.utc)
+    path = Path(settings.journal_data_dir) / BACKUP_STATUS_FILE
+    try:
+        status = json.loads(path.read_text())
+    except FileNotFoundError:
+        return [
+            SetupIssue(
+                id="backup_never_recorded",
+                severity="warning",
+                title="No backup has been recorded",
+                detail="Nothing has recorded a backup of the database, settings and secrets yet.",
+                steps=["Set up the nightly backup: docs/SETUP.md (\"Backups\")."],
+            )
+        ]
+    except (OSError, ValueError) as exc:
+        return [SetupIssue(id="backup_status_unreadable", severity="error", title="Can't read the backup status", detail=str(exc))]
+
+    last = status.get("last_success_at")
+    age = now - datetime.fromisoformat(last) if last else None
+    since = f"The last good backup was {_ago(age)}." if age is not None else "There has never been a good backup."
+    steps = [
+        "See backup.log in the backup folder on the host for the details.",
+        "Run it by hand to retry: python3 backend/scripts/backup.py",
+    ]
+    if not status.get("ok"):
+        return [
+            SetupIssue(
+                id="backup_failed",
+                severity="error",
+                title="The last backup failed",
+                detail=f"{'; '.join(status.get('errors') or ['unknown error'])}. {since}",
+                steps=steps,
+            )
+        ]
+    if age is None or age > timedelta(hours=BACKUP_STALE_HOURS):
+        return [
+            SetupIssue(
+                id="backup_stale",
+                severity="error",
+                title="The backup hasn't run lately",
+                detail=f"{since} It should run every night -- is the host's cron job still in place?",
+                steps=steps,
+            )
+        ]
+    return []
+
+
+def _ago(age: timedelta) -> str:
+    hours = age.total_seconds() / 3600
+    return f"{hours:.0f} hours ago" if hours < 48 else f"{hours / 24:.0f} days ago"
 
 
 ORIGINALS_LISTED = 5

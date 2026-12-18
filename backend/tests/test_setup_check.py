@@ -209,9 +209,60 @@ def test_fully_configured_project_has_no_issues(db_session, monkeypatch, tmp_pat
     key_file.write_text("{}")
     db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=ADMIN_ID))
     db_session.commit()
-    _mock_settings(monkeypatch, google_service_account_file=str(key_file))
+    _write_backup_status(tmp_path, ok=True, hours_ago=3)
+    _mock_settings(monkeypatch, google_service_account_file=str(key_file), journal_data_dir=str(tmp_path))
 
     assert check_setup(db_session, ADMIN_ID) == []
+
+
+def _write_backup_status(data_dir, ok, hours_ago, errors=None):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    at = (datetime.now(timezone.utc) - timedelta(hours=hours_ago)).isoformat()
+    (data_dir / "backup_status.json").write_text(
+        json.dumps({"finished_at": at, "ok": ok, "errors": errors or [], "last_success_at": at if ok else None})
+    )
+
+
+def _backup_issues(db_session, monkeypatch, data_dir):
+    _mock_settings(monkeypatch, journal_data_dir=str(data_dir))
+    return [i for i in check_setup(db_session, ADMIN_ID) if i.id.startswith("backup_")]
+
+
+def test_a_recent_good_backup_raises_nothing(db_session, monkeypatch, tmp_path):
+    _write_backup_status(tmp_path, ok=True, hours_ago=20)
+    assert _backup_issues(db_session, monkeypatch, tmp_path) == []
+
+
+def test_no_backup_recorded_is_a_warning(db_session, monkeypatch, tmp_path):
+    [issue] = _backup_issues(db_session, monkeypatch, tmp_path)
+    assert (issue.id, issue.severity) == ("backup_never_recorded", "warning")
+
+
+def test_a_failed_backup_is_an_error_with_its_reason(db_session, monkeypatch, tmp_path):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    good = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
+    (tmp_path / "backup_status.json").write_text(
+        json.dumps({"ok": False, "errors": ["db: integrity check failed"], "last_success_at": good})
+    )
+
+    [issue] = _backup_issues(db_session, monkeypatch, tmp_path)
+
+    assert (issue.id, issue.severity) == ("backup_failed", "error")
+    assert "db: integrity check failed" in issue.detail
+    assert "3 days ago" in issue.detail
+
+
+def test_a_backup_that_stopped_running_is_an_error(db_session, monkeypatch, tmp_path):
+    _write_backup_status(tmp_path, ok=True, hours_ago=40)
+
+    [issue] = _backup_issues(db_session, monkeypatch, tmp_path)
+
+    assert (issue.id, issue.severity) == ("backup_stale", "error")
+    assert "40 hours ago" in issue.detail
 
 
 def _project_with_scans(db, count, owner=ADMIN_ID, name="Mission"):
