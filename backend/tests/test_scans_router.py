@@ -793,3 +793,56 @@ def test_score_pending_scans_rescues_stale_pending_scans_on_algorithm_change(cli
     # silently revert their decision.
     assert reviewed_scan.split_algorithm_version == "old-version"
     assert reviewed_scan.split_x == 1
+
+
+def test_approving_a_scan_that_sorts_before_approved_spreads_makes_room(client, db_session, tmp_path, monkeypatch):
+    """Positions shift up to make room, and the database's one-page-per-seq
+    rule must not trip halfway through the shift (it did: approving s0
+    last, after s1..s3, failed with an IntegrityError)."""
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+    scans = []
+    for i in range(4):
+        img_path = tmp_path / f"s{i}.jpg"
+        _spread_image(img_path)
+        scans.append(Scan(notebook_id=notebook.id, filename=f"s{i}.jpg", source_ref=str(img_path), file_hash=f"order{i}"))
+    db_session.add_all(scans)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    for scan in (scans[1], scans[2], scans[3], scans[0]):
+        resp = client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers)
+        assert resp.status_code == 200, resp.text
+
+    db_session.expire_all()
+    order = [(p.scan_id, p.side) for p in db_session.query(Page).filter_by(notebook_id=notebook.id).order_by(Page.seq)]
+    assert order == [(s.id, side) for s in scans for side in ("L", "R")]
+    assert sorted(p.seq for p in db_session.query(Page).filter_by(notebook_id=notebook.id)) == list(range(8))
+
+
+def test_undoing_a_middle_approval_closes_the_gap(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+    scans = []
+    for i in range(3):
+        img_path = tmp_path / f"g{i}.jpg"
+        _spread_image(img_path)
+        scans.append(Scan(notebook_id=notebook.id, filename=f"g{i}.jpg", source_ref=str(img_path), file_hash=f"gap{i}"))
+    db_session.add_all(scans)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+    for scan in scans:
+        client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers)
+
+    resp = client.post(f"/projects/{project_id}/scans/{scans[1].id}/unapprove-split", headers=headers)
+    assert resp.status_code == 200
+
+    db_session.expire_all()
+    order = [(p.scan_id, p.seq) for p in db_session.query(Page).filter_by(notebook_id=notebook.id).order_by(Page.seq)]
+    assert order == [(scans[0].id, 0), (scans[0].id, 1), (scans[2].id, 2), (scans[2].id, 3)]

@@ -12,7 +12,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import Notebook, NotebookPage, OcrRun, Page, PageText, Project, Scan
 from app.schemas import ApproveSplitBody, LayoutFix, RotationFix, SplitFix
-from app.services.notebook_pages import insert_seq_for_scan
+from app.services.notebook_pages import close_seq_gaps, insert_seq_for_scan
 from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_split, split_image
 
 router = APIRouter(prefix="/projects/{project_id}/scans", tags=["scans"])
@@ -374,7 +374,10 @@ def _ensure_pages_untouched(db: Session, scan: Scan) -> list[Page]:
 
 
 def _delete_pages_if_untouched(db: Session, scan: Scan) -> None:
+    """Deletes the scan's pages (refusing if any has progress -- see
+    _ensure_pages_untouched) and closes the seq gap they leave behind."""
     pages = _ensure_pages_untouched(db, scan)
+    removed_seqs = [page.seq for page in pages]
     for page in pages:
         # Not cascaded at the DB level (ocr_runs.page_id is NOT NULL) --
         # confirmed live: deleting a page that had already gone through
@@ -385,6 +388,8 @@ def _delete_pages_if_untouched(db: Session, scan: Scan) -> None:
             db.delete(run)
         Path(page.image_path).unlink(missing_ok=True)
         db.delete(page)
+    db.flush()
+    close_seq_gaps(db, scan.notebook_id, removed_seqs)
 
 
 @router.post("/fix-layout")

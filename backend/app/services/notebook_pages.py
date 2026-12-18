@@ -69,18 +69,46 @@ def insert_seq_for_scan(db: Session, scan: Scan, count: int) -> int:
     for earlier in ranked[:rank_index]:
         insert_at += db.query(Page).filter_by(scan_id=earlier.id).count()
 
-    db.execute(
-        update(Page)
-        .where(Page.notebook_id == scan.notebook_id, Page.seq >= insert_at)
-        .values(seq=Page.seq + count)
-    )
-    db.execute(
-        update(NotebookPage)
-        .where(NotebookPage.notebook_id == scan.notebook_id, NotebookPage.seq >= insert_at)
-        .values(seq=NotebookPage.seq + count)
-    )
-    db.flush()
+    _shift_seqs(db, scan.notebook_id, insert_at, count)
     return insert_at
+
+
+def close_seq_gaps(db: Session, notebook_id: str, removed_seqs: list[int]) -> None:
+    """Call after deleting pages (flushed) that held `removed_seqs` in this
+    notebook: moves everything after each one down, so the notebook's
+    seqs stay 0..n-1 with no holes. A hole isn't harmless -- stitch.py
+    reads a missing seq as a missing page, splitting the entry there and
+    no longer carrying its date across (audit 2026-12-15 #3).
+    """
+    for seq in sorted(removed_seqs, reverse=True):
+        _shift_seqs(db, notebook_id, seq + 1, -1)
+
+
+def _shift_seqs(db: Session, notebook_id: str, from_seq: int, delta: int) -> None:
+    """Moves every primary page and pointer row at `seq >= from_seq` in
+    this notebook by `delta` (either direction; the caller makes sure the
+    slots it moves into are free).
+
+    In two steps -- out to negative seqs, then back to their new places --
+    because each table has a UNIQUE (notebook_id, seq) and SQLite checks
+    it row by row in the middle of an UPDATE: a one-step `seq = seq + 2`
+    collides as soon as the first row it moves lands on a row that hasn't
+    moved yet. Confirmed: approving a scan that sorts before two or more
+    already-approved spreads failed with an IntegrityError that way.
+    """
+    for model in (Page, NotebookPage):
+        db.execute(
+            update(model)
+            .where(model.notebook_id == notebook_id, model.seq >= from_seq)
+            .values(seq=-model.seq - 1)
+        )
+    for model in (Page, NotebookPage):
+        db.execute(
+            update(model)
+            .where(model.notebook_id == notebook_id, model.seq < 0)
+            .values(seq=-model.seq - 1 + delta)
+        )
+    db.flush()
 
 
 def page_belongs_to_project(db: Session, page: Page, project_id: str) -> bool:

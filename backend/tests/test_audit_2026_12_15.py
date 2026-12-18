@@ -132,7 +132,6 @@ def test_rotating_a_sideways_single_out_of_spread_then_approving_creates_a_page(
     assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 1
 
 
-@audit("#3")
 def test_undo_then_reapprove_keeps_seq_dense(client, db_session, tmp_path, monkeypatch):
     headers = auth_headers("root", "journal-admins")
     project_id = _local_project(client, headers, tmp_path, monkeypatch)
