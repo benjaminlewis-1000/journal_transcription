@@ -342,7 +342,10 @@ table list itself:
   don't recompute an existing page's crop from current split rules.
   Drive originals live in `<data dir>/originals/<project id>/` (called
   `cache/` until 2026-12-17): they're the only copy of the pixels, never
-  disposable. A page whose picture *is* its original (unrotated whole
+  disposable. Since 2026-12-18 `/data/originals` is a bind mount of the
+  host folder `JOURNAL_ORIGINALS_DIR` (not part of the Docker volume), so
+  host backups see it; the in-container path, and so every
+  `scans.source_ref`, didn't change. A page whose picture *is* its original (unrotated whole
   single, metadata-free JPEG -- `unchanged_original`) is sent as the file
   itself, and `claude -p` reads it in place; anything else is cut in
   memory, and `claude -p` gets a temporary file under `<data dir>/tmp`.

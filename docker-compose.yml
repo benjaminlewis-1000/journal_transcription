@@ -30,6 +30,18 @@ services:
       - ./backend/app:/app/app
       - ./backend/cli:/app/cli
       - data:/data
+      # The downloaded Drive originals -- the only copy of the scans'
+      # pixels the app has (page pictures are cut from them on request) --
+      # live in a host folder, not the Docker volume, so the host's
+      # backups can see them. Long syntax so a missing folder stops the
+      # container from starting instead of Docker quietly creating an
+      # empty one in its place. See docs/SETUP.md ("Originals folder").
+      - &originals
+        type: bind
+        source: ${JOURNAL_ORIGINALS_DIR:?set JOURNAL_ORIGINALS_DIR in .env -- see docs/SETUP.md}
+        target: /data/originals
+        bind:
+          create_host_path: false
       # Read-write: the in-app settings page (Admin -> Settings) uploads
       # Google credential files straight to this path.
       - ./secrets:/secrets
@@ -55,6 +67,7 @@ services:
       - ./backend/app:/app/app
       - ./backend/cli:/app/cli
       - data:/data
+      - *originals
       - ./secrets:/secrets:ro
     depends_on:
       - api
@@ -71,6 +84,8 @@ services:
     build: ./claude_cli
     volumes:
       - data:/data:ro
+      - <<: *originals
+        read_only: true
       # Per-admin claude_credentials.json files (uploaded via Settings,
       # same pattern as the Google credential upload) -- read-only here,
       # read-write on the api container where the upload endpoint writes

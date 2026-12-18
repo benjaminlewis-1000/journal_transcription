@@ -22,6 +22,39 @@ cp .env.example .env
 mkdir -p secrets
 ```
 
+### Originals folder
+
+Scans from a Drive project are downloaded once and kept: they're the only
+copy of the pixels the app has, and every page picture is cut from them on
+request. They live in a host folder, `JOURNAL_ORIGINALS_DIR` in `.env`,
+bind-mounted at `/data/originals`, rather than inside the Docker volume, so
+your host's backups can see them. Create it before the first `docker
+compose up`; if it's missing, the containers refuse to start (Docker
+won't quietly make an empty one).
+
+```
+mkdir -p /srv/backups/journal_transcription/originals   # or wherever
+# .env: JOURNAL_ORIGINALS_DIR=/srv/backups/journal_transcription/originals
+```
+
+Local-folder projects aren't copied here; their scans are read where they
+already are.
+
+If something copies this folder off-site, don't let it mirror deletions: a
+file gone from here may be a mistake, and the off-site copy is how you get
+it back. With rclone, for example, leave the folder out of a `sync` of its
+parent and `copy` it on its own instead:
+
+```
+rclone sync /srv/backups remote:backups --exclude "/journal_transcription/originals/**"
+rclone copy /srv/backups/journal_transcription/originals remote:backups/journal_transcription/originals --immutable
+```
+
+`sync` leaves excluded files alone on the remote, `copy` never deletes, and
+`--immutable` makes it fail rather than overwrite a file that changed (the
+app never rewrites an original; a changed Drive file is saved beside it as
+`<name>.pending`).
+
 ## 2. Google Drive access
 
 The app needs Drive access only if a project's source is a Google Drive
