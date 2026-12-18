@@ -59,13 +59,16 @@ def _hash_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def _originals_dir(project: Project) -> Path:
+def originals_folder(project_id: str) -> Path:
     """Where a Drive project's downloaded originals live. Not a cache:
     page pictures are cut from these files on request, so they're the
     only copy of the pixels the app has (it was called cache/ until
     2026-12-17)."""
-    settings = get_settings()
-    path = Path(settings.journal_data_dir) / "originals" / project.id
+    return Path(get_settings().journal_data_dir) / "originals" / project_id
+
+
+def _originals_dir(project: Project) -> Path:
+    path = originals_folder(project.id)
     path.mkdir(parents=True, exist_ok=True)
     return path
 

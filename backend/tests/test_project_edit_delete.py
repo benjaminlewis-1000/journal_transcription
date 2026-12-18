@@ -162,3 +162,110 @@ def test_delete_cascades_through_every_dependent_row(client, db_session):
     assert db_session.query(Mention).filter_by(person_id=person_id).count() == 0
     assert db_session.query(ProjectMember).filter_by(project_id=project_id).count() == 0
     assert db_session.query(ActivitySession).filter_by(project_id=project_id).count() == 0
+
+
+def _drive_project_with_originals(client, db_session, tmp_path, monkeypatch, headers, name, files):
+    """A project whose scans' originals sit in its own originals folder, as
+    Drive ingest leaves them."""
+    from app.config import Settings
+    from app.services.ingest import originals_folder
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    project = _create_project(client, headers, name=name)
+    notebook = Notebook(project_id=project["id"], label="nb", sort_key="nb")
+    db_session.add(notebook)
+    db_session.flush()
+    folder = originals_folder(project["id"])
+    folder.mkdir(parents=True)
+    scans = []
+    for i, filename in enumerate(files):
+        (folder / filename).write_bytes(b"original")
+        scan = Scan(notebook_id=notebook.id, filename=filename, source_ref=str(folder / filename), file_hash=f"{name}{i}")
+        db_session.add(scan)
+        scans.append(scan)
+    db_session.commit()
+    return project, notebook, folder, scans
+
+
+def test_deleting_a_project_removes_its_downloaded_originals(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project, _, folder, _ = _drive_project_with_originals(client, db_session, tmp_path, monkeypatch, headers, "Gone", ["a.jpg", "b.jpg"])
+    (folder / "b.jpg.pending").write_bytes(b"staged edit")
+    survivor, _, survivor_folder, _ = _drive_project_with_originals(client, db_session, tmp_path, monkeypatch, headers, "Kept", ["a.jpg"])
+
+    resp = client.delete(f"/projects/{project['id']}?confirm_name=Gone", headers=headers)
+    assert resp.status_code == 200
+
+    assert not folder.exists()
+    assert (survivor_folder / "a.jpg").exists()  # another project's folder is never touched
+
+
+def test_an_original_a_remaining_project_still_uses_is_kept(client, db_session, tmp_path, monkeypatch):
+    """The later project pointed at one of this project's pages, so the
+    deletion handed that page and its scan over -- and the scan still
+    points at its original in the deleted project's folder."""
+    from app.models import NotebookPage
+
+    headers = auth_headers("root", "journal-admins")
+    project, notebook, folder, scans = _drive_project_with_originals(client, db_session, tmp_path, monkeypatch, headers, "First", ["shared.jpg", "own.jpg"])
+    shared_page = Page(scan_id=scans[0].id, notebook_id=notebook.id, seq=0, crop=TEST_CROP, status="reviewed")
+    own_page = Page(scan_id=scans[1].id, notebook_id=notebook.id, seq=1, crop=TEST_CROP, status="reviewed")
+    db_session.add_all([shared_page, own_page])
+    later = _create_project(client, headers, name="Later")
+    later_notebook = Notebook(project_id=later["id"], label="nb", sort_key="nb")
+    db_session.add(later_notebook)
+    db_session.flush()
+    db_session.add(NotebookPage(notebook_id=later_notebook.id, page_id=shared_page.id, seq=0))
+    db_session.commit()
+    (folder / "shared.jpg.pending").write_bytes(b"a staged Drive edit of the shared original")
+
+    resp = client.delete(f"/projects/{project['id']}?confirm_name=First", headers=headers)
+    assert resp.status_code == 200
+
+    assert (folder / "shared.jpg").exists()
+    assert (folder / "shared.jpg.pending").exists()  # stays with its original
+    assert not (folder / "own.jpg").exists()
+    db_session.expire_all()
+    assert db_session.get(Scan, scans[0].id).source_ref == str(folder / "shared.jpg")
+
+
+def test_a_local_folder_projects_own_files_are_never_deleted(client, db_session, tmp_path, monkeypatch):
+    from app.config import Settings
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path / "data")))
+    headers = auth_headers("root", "journal-admins")
+    source = tmp_path / "my_scans"
+    source.mkdir()
+    (source / "p1.jpg").write_bytes(b"mine")
+    project = _create_project(client, headers, name="Local", source_path_or_folder_id=str(source))
+    notebook = Notebook(project_id=project["id"], label="nb", sort_key="nb")
+    db_session.add(notebook)
+    db_session.flush()
+    db_session.add(Scan(notebook_id=notebook.id, filename="p1.jpg", source_ref=str(source / "p1.jpg"), file_hash="loc"))
+    db_session.commit()
+
+    assert client.delete(f"/projects/{project['id']}?confirm_name=Local", headers=headers).status_code == 200
+    assert (source / "p1.jpg").read_bytes() == b"mine"
+
+
+def test_prune_clears_folders_of_projects_already_gone(client, db_session, tmp_path, monkeypatch):
+    from app.services.ingest import originals_folder
+    from app.services.project_delete import prune_originals
+
+    headers = auth_headers("root", "journal-admins")
+    live, _, live_folder, _ = _drive_project_with_originals(client, db_session, tmp_path, monkeypatch, headers, "Live", ["a.jpg"])
+    (live_folder / "duplicate.jpg").write_bytes(b"skipped by ingest's dedupe -- no scan points at it")
+    stale = originals_folder("deleted-long-ago")
+    (stale / "sub").mkdir(parents=True)
+    (stale / "sub" / "x.jpg").write_bytes(b"old")
+    empty = originals_folder("deleted-empty")
+    empty.mkdir()
+
+    preview = prune_originals(db_session, dry_run=True)
+    assert {k: len(v) for k, v in preview.items()} == {"deleted-empty": 0, "deleted-long-ago": 1}
+    assert (stale / "sub" / "x.jpg").exists()
+
+    prune_originals(db_session)
+    assert not stale.exists() and not empty.exists()
+    assert (live_folder / "a.jpg").exists()
+    assert (live_folder / "duplicate.jpg").exists()  # a live project's folder is never swept

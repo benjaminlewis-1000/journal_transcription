@@ -1,3 +1,5 @@
+import logging
+
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
@@ -9,7 +11,9 @@ from app.schemas import ProjectCreate, ProjectOut, ProjectUpdate
 from app.services.ingest_run import run_ingest_tracked
 from app.services.notebook_pages import project_membership_clause
 from app.services.project_delete import delete_project as delete_project_cascade
+from app.services.project_delete import remove_unused_originals
 
+log = logging.getLogger("journal.projects")
 router = APIRouter(prefix="/projects", tags=["projects"])
 
 
@@ -113,6 +117,11 @@ def delete_project(
         raise HTTPException(status_code=400, detail="confirm_name must exactly match the project's current name")
     delete_project_cascade(db, project)
     db.commit()
+    # Only now that the deletion is saved (see remove_unused_originals).
+    try:
+        remove_unused_originals(db, project_id)
+    except OSError:
+        log.exception("project %s deleted, but removing its originals failed -- `cli prune-originals` retries", project_id)
     return {"ok": True}
 
 

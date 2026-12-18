@@ -12,6 +12,8 @@ this running.
 """
 from __future__ import annotations
 
+from pathlib import Path
+
 from sqlalchemy.orm import Session
 
 from app.models import (
@@ -33,6 +35,7 @@ from app.models import (
     Scan,
     Span,
 )
+from app.services.ingest import originals_folder
 
 
 def delete_project(db: Session, project: Project) -> None:
@@ -103,3 +106,64 @@ def delete_project(db: Session, project: Project) -> None:
     db.query(ActivitySession).filter_by(project_id=project.id).delete(synchronize_session=False)
     db.query(IngestRun).filter_by(project_id=project.id).delete(synchronize_session=False)
     db.delete(project)
+
+
+def remove_unused_originals(db: Session, project_id: str, dry_run: bool = False) -> list[Path]:
+    """Deletes a deleted project's downloaded originals
+    (<data dir>/originals/<project id>/) -- except any file a remaining
+    scan still points at: delete_project hands a page another project was
+    using over to that project, scan and all, and the scan keeps pointing
+    at its original here. (A local-folder project's originals are the
+    user's own files, read in place elsewhere, and never touched.)
+
+    Call only AFTER the project's deletion is committed: removing a file
+    for a delete that then failed would lose it for good, while a file
+    left behind by a removal that fails is merely untidy (prune_originals
+    sweeps it up). Returns the files removed (or, with dry_run, that
+    would be).
+    """
+    folder = originals_folder(project_id)
+    if not folder.is_dir():
+        return []
+    prefix = f"{folder}/"
+    in_use = {ref for (ref,) in db.query(Scan.source_ref).filter(Scan.source_ref.startswith(prefix, autoescape=True))}
+
+    removed = []
+    for path in sorted(folder.rglob("*")):
+        if not path.is_file():
+            continue
+        # A staged Drive edit (ingest's "<original>.pending") goes with its original.
+        original = str(path)[: -len(".pending")] if path.name.endswith(".pending") else str(path)
+        if original in in_use:
+            continue
+        if not dry_run:
+            path.unlink()
+        removed.append(path)
+    if not dry_run:
+        for directory in sorted((p for p in folder.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True):
+            _remove_if_empty(directory)
+        _remove_if_empty(folder)
+    return removed
+
+
+def prune_originals(db: Session, dry_run: bool = False) -> dict[str, list[Path]]:
+    """remove_unused_originals for every folder under <data dir>/originals
+    whose project no longer exists -- for projects deleted before that
+    cleanup existed, or whose cleanup failed. Never touches a live
+    project's folder."""
+    root = originals_folder("_").parent
+    if not root.is_dir():
+        return {}
+    live = {pid for (pid,) in db.query(Project.id)}
+    return {
+        folder.name: remove_unused_originals(db, folder.name, dry_run=dry_run)
+        for folder in sorted(root.iterdir())
+        if folder.is_dir() and folder.name not in live
+    }
+
+
+def _remove_if_empty(directory: Path) -> None:
+    try:
+        directory.rmdir()
+    except OSError:
+        pass  # still holds an original a remaining scan uses

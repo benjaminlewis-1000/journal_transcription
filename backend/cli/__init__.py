@@ -221,6 +221,29 @@ def backfill_review_cache(
 
 
 @app.command()
+def prune_originals(dry_run: bool = typer.Option(False, "--dry-run", help="List what would be removed without removing it.")):
+    """Removes downloaded originals left behind by deleted projects (any
+    folder under <data dir>/originals whose project is gone), keeping any
+    file a remaining scan still uses. A project deleted from the app
+    cleans up its own folder; this catches older deletions and failures.
+    """
+    from app.services.project_delete import prune_originals as prune
+
+    db = SessionLocal()
+    try:
+        result = prune(db, dry_run=dry_run)
+    finally:
+        db.close()
+    verb = "Would remove" if dry_run else "Removed"
+    for project_id, files in result.items():
+        size = sum(f.stat().st_size for f in files) if dry_run else None
+        extra = f" ({size // 2**20} MB)" if size is not None else ""
+        typer.echo(f"{verb} {len(files)} file(s) from the folder of deleted project {project_id}{extra}")
+    if not result:
+        typer.echo("No folders from deleted projects.")
+
+
+@app.command()
 def collect(project: str):
     """Collects every finished batch now, the same way the worker does on
     its own. (This used to only mark a finished batch "ended" -- a status
