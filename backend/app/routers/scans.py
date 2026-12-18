@@ -311,14 +311,26 @@ def fix_split(project_id: str, body: SplitFix, current: CurrentUser = Depends(re
 
 @router.post("/fix-rotation")
 def fix_rotation(project_id: str, body: RotationFix, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
-    """Sets rotation and immediately re-scores the split against the
-    newly-rotated image -- any previous split_x/score was computed in
-    the old (wrong) orientation and is meaningless now. Always resets
-    to "pending", even if this scan's split was already reviewed/
-    approved: the old split coordinates no longer apply to the rotated
-    image, so it has to go through review again regardless.
+    """Sets rotation, re-scores the split against the newly-turned image
+    (a split_x found in the old orientation means nothing now), and makes
+    the scan's pages follow (audit 2026-12-15 #2 -- before, they kept the
+    picture cut in the old orientation):
+
+    - still a single page: its page is re-cut in place (same page, same
+      position) and its Vision OCR run dropped, so OCR re-runs on the
+      turned picture;
+    - now a spread: any page it had goes, and approving the split cuts new
+      ones in the turned frame -- so an upside-down spread's halves come
+      out the right way round and in the right order;
+    - was a spread, now a single: its page is created now.
+
+    Refused (400, nothing changed) once any of its pages has transcription
+    or review progress, like undoing an approval -- that text and its
+    positions belong to the old picture. Either way the scan goes back
+    into the Split Review queue to be looked at again.
     """
     scan = _get_scan_in_project(db, project_id, body.scan_id)
+    pages = _ensure_pages_untouched(db, scan, action="re-rotate it")
     scan.rotation = body.rotation % 360
 
     result = score_split(Image.open(scan.source_ref), rotation=scan.rotation)
@@ -328,13 +340,37 @@ def fix_rotation(project_id: str, body: RotationFix, current: CurrentUser = Depe
     scan.is_spread = scan.is_spread_override if scan.is_spread_override is not None else result.is_spread_candidate
     scan.width = result.width
     scan.split_algorithm_version = SPLIT_ALGORITHM_VERSION
-    scan.split_status = "pending"
+    scan.human_reviewed = False
+
+    if scan.is_spread:
+        scan.split_status = "pending"
+        if pages:
+            _delete_pages_if_untouched(db, scan)
+    else:
+        scan.split_status = "auto"
+        if len(pages) == 1 and pages[0].side == "single":
+            _recut_in_place(db, pages[0], single_page_crop(original_size(scan.source_ref), scan.rotation))
+        else:
+            if pages:
+                _delete_pages_if_untouched(db, scan)
+            _create_single_page(db, scan)
+
     scan.notebook.project.last_split_activity_at = datetime.utcnow()
     db.commit()
     return {"ok": True, "split_x": scan.split_x, "score": scan.split_score, "is_spread": scan.is_spread}
 
 
-def _ensure_pages_untouched(db: Session, scan: Scan) -> list[Page]:
+def _recut_in_place(db: Session, page: Page, crop) -> None:
+    """Gives an untouched page a new cut area. Its Vision OCR run measured
+    word positions on the old picture, so it goes too (the worker's OCR
+    tick picks up a page with none)."""
+    page.crop = crop.to_json()
+    for run in db.query(OcrRun).filter_by(page_id=page.id).all():
+        db.delete(run)
+    db.flush()
+
+
+def _ensure_pages_untouched(db: Session, scan: Scan, action: str = "undo it") -> list[Page]:
     """Refuses (raises) if any existing page for this scan has
     transcription or review progress, OR is pointed into by another
     notebook (see app/services/notebook_pages.py) -- discarding either
@@ -349,12 +385,12 @@ def _ensure_pages_untouched(db: Session, scan: Scan) -> list[Page]:
         if page.status != "ready" or page.text is not None:
             raise HTTPException(
                 status_code=400,
-                detail="This scan already has a page with transcription or review progress -- can't undo it automatically.",
+                detail=f"This scan already has a page with transcription or review progress -- can't {action} automatically.",
             )
         if db.query(NotebookPage).filter_by(page_id=page.id).first() is not None:
             raise HTTPException(
                 status_code=400,
-                detail="Another project already points at this page -- can't undo it automatically.",
+                detail=f"Another project already points at this page -- can't {action} automatically.",
             )
     return pages
 

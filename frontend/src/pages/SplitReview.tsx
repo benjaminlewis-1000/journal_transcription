@@ -325,6 +325,8 @@ export default function SplitReview() {
     api
       .fixRotation(projectId, item.scan_id, newRotation)
       .then(() => reloadKeepingSelection(item.scan_id))
+      // Refused once a page has transcription or review work on it.
+      .catch((err: Error) => notifications.show({ message: `Couldn't rotate ${item.filename}: ${err.message}`, color: "red" }))
       .finally(() => setRotating(false));
   };
 

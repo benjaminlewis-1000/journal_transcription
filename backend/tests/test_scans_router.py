@@ -400,7 +400,15 @@ def test_fix_rotation_resets_an_already_reviewed_scan_back_to_pending(client, db
 
     db_session.refresh(scan)
     assert scan.rotation == 90
-    assert scan.split_status == "pending"  # thrown back into review, not left "reviewed"
+    # Back in the queue. Turned a quarter, the landscape spread is portrait
+    # now, so it's a single: the two halves cut the old way are replaced
+    # by one page cut the new way.
+    assert scan.human_reviewed is False
+    assert scan.is_spread is False
+    pages = db_session.query(Page).filter_by(scan_id=scan.id).all()
+    assert [(p.side, p.seq, p.crop["rotation"]) for p in pages] == [("single", 0, 90)]
+    queue = client.get(f"/projects/{project_id}/scans/split-queue", headers=headers).json()
+    assert [item["scan_id"] for item in queue] == [scan.id]
 
 
 def test_thumbnail_serves_rotated_image_on_the_fly(client, db_session, tmp_path, monkeypatch):
@@ -876,3 +884,96 @@ def test_a_scan_ingested_late_lands_between_its_neighbours(client, db_session, t
     db_session.expire_all()
     order = [(p.scan_id, p.side, p.seq) for p in db_session.query(Page).filter_by(notebook_id=notebook.id).order_by(Page.seq)]
     assert order == [(first.id, "single", 0), (second.id, "single", 1), (third.id, "L", 2), (third.id, "R", 3)]
+
+
+def test_rotating_a_single_recuts_its_page_in_place_and_drops_its_ocr(client, db_session, tmp_path, monkeypatch):
+    from app.models import OcrRun
+
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+    _single_page_image(tmp_path / "a.jpg")
+    _single_page_image(tmp_path / "b.jpg")
+    scans = [Scan(notebook_id=notebook.id, filename=n, source_ref=str(tmp_path / n), file_hash=n) for n in ("a.jpg", "b.jpg")]
+    db_session.add_all(scans)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+    page = db_session.query(Page).filter_by(scan_id=scans[0].id).one()
+    page_id, seq = page.id, page.seq
+    db_session.add(OcrRun(page_id=page.id, engine="vision", words=[]))
+    db_session.commit()
+
+    resp = client.post(f"/projects/{project_id}/scans/fix-rotation", json={"scan_id": scans[0].id, "rotation": 180}, headers=headers)
+    assert resp.status_code == 200
+
+    db_session.expire_all()
+    page = db_session.query(Page).filter_by(scan_id=scans[0].id).one()
+    assert (page.id, page.seq) == (page_id, seq)
+    assert page.crop["rotation"] == 180
+    assert db_session.query(OcrRun).filter_by(page_id=page.id).count() == 0
+    assert sorted(p.seq for p in db_session.query(Page).filter_by(notebook_id=notebook.id)) == [0, 1]
+
+
+def test_rotating_an_upside_down_spread_puts_its_halves_the_right_way_round(client, db_session, tmp_path, monkeypatch):
+    """Photographed upside down, the real left page is on the photo's right.
+    Cut in the turned frame, L is the real left page -- and comes first."""
+    from app.services.page_image import page_picture
+
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+    arr = np.full((800, 1200), 230, dtype=np.uint8)
+    arr[100:300, 100:500] = 60  # a dark block on the real LEFT page only
+    arr[:, 590:610] = 30
+    Image.fromarray(arr, mode="L").rotate(180).convert("RGB").save(tmp_path / "upside.jpg", "JPEG")
+    scan = Scan(notebook_id=notebook.id, filename="upside.jpg", source_ref=str(tmp_path / "upside.jpg"), file_hash="ud")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+
+    # Approved the wrong way first, then noticed: rotating discards that cut.
+    client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers)
+    resp = client.post(f"/projects/{project_id}/scans/fix-rotation", json={"scan_id": scan.id, "rotation": 180}, headers=headers)
+    assert resp.status_code == 200
+    db_session.expire_all()
+    assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 0
+    assert [i["scan_id"] for i in client.get(f"/projects/{project_id}/scans/split-queue", headers=headers).json()] == [scan.id]
+
+    client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers)
+
+    db_session.expire_all()
+    left, right = db_session.query(Page).filter_by(scan_id=scan.id).order_by(Page.seq).all()
+    assert (left.side, right.side) == ("L", "R")
+    left_arr = np.asarray(page_picture(left).convert("L"))
+    right_arr = np.asarray(page_picture(right).convert("L"))
+    assert left_arr[100:300, 100:500].mean() < 100  # the block, upright, top-left of the left page
+    assert right_arr.mean() > 200
+
+
+def test_rotation_is_refused_once_a_page_has_transcription(client, db_session, tmp_path, monkeypatch):
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+    _single_page_image(tmp_path / "done.jpg")
+    scan = Scan(notebook_id=notebook.id, filename="done.jpg", source_ref=str(tmp_path / "done.jpg"), file_hash="done")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+    page = db_session.query(Page).filter_by(scan_id=scan.id).one()
+    page.status = "transcribed"
+    crop_before = dict(page.crop)
+    db_session.commit()
+
+    resp = client.post(f"/projects/{project_id}/scans/fix-rotation", json={"scan_id": scan.id, "rotation": 90}, headers=headers)
+    assert resp.status_code == 400
+    assert "re-rotate" in resp.json()["detail"]
+
+    db_session.expire_all()
+    assert scan.rotation == 0
+    assert db_session.query(Page).filter_by(scan_id=scan.id).one().crop == crop_before

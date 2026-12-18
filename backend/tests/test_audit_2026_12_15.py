@@ -88,7 +88,6 @@ def test_recollecting_a_batch_does_not_clobber_human_review(db_session, monkeypa
     assert (page.text.text, page.status, db_session.query(Span).count()) == ("HUMAN EDIT", "reviewed", 1)
 
 
-@audit("#2a")
 def test_rotating_a_single_regenerates_its_page_image(client, db_session, tmp_path, monkeypatch):
     headers = auth_headers("root", "journal-admins")
     project_id = _local_project(client, headers, tmp_path, monkeypatch)
@@ -112,7 +111,6 @@ def test_rotating_a_single_regenerates_its_page_image(client, db_session, tmp_pa
     assert page_img[-150:].mean() < page_img[:150].mean(), "page image still in the pre-rotation orientation"
 
 
-@audit("#2b")
 def test_rotating_a_sideways_single_out_of_spread_then_approving_creates_a_page(client, db_session, tmp_path, monkeypatch):
     headers = auth_headers("root", "journal-admins")
     project_id = _local_project(client, headers, tmp_path, monkeypatch)
