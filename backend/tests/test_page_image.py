@@ -167,3 +167,84 @@ def test_a_new_cut_gets_a_new_etag(client, db_session, served_page):
     assert resp.status_code == 200
     assert resp.headers["etag"] != etag
     assert Image.open(io.BytesIO(resp.content)).size == (100, 70)
+
+
+class _FakePage:
+    """Just what page_image reads: the scan's original and the saved area."""
+
+    def __init__(self, source, crop, page_id="p1"):
+        self.id = page_id
+        self.scan = type("FakeScan", (), {"source_ref": str(source)})()
+        self.crop = crop.to_json()
+
+
+def _jpeg(path, size=(70, 100), mode="L", **save_args):
+    Image.new(mode, size, 200).save(path, "JPEG", **save_args)
+    return path
+
+
+def test_an_unrotated_single_is_sent_as_the_original_file(tmp_path):
+    original = _jpeg(tmp_path / "plain.jpg")
+    page = _FakePage(original, single_page_crop((70, 100), 0))
+    assert page_image.unchanged_original(page) == str(original)
+    assert page_jpeg(page) == original.read_bytes()
+
+
+@pytest.mark.parametrize("case", ["rotated", "spread half", "exif tag", "png", "cmyk"])
+def test_anything_else_is_cut_and_compressed_afresh(tmp_path, case):
+    path = tmp_path / ("orig.png" if case == "png" else "orig.jpg")
+    crop = single_page_crop((70, 100), 0)
+    if case == "rotated":
+        _jpeg(path)
+        crop = single_page_crop((70, 100), 180)
+    elif case == "spread half":
+        _jpeg(path, size=(200, 100))
+        crop = spread_page_crops((200, 100), 0, 100, trim=10)[0]
+    elif case == "exif tag":
+        exif = Image.Exif()
+        exif[0x0112] = 6  # "turn me 90 degrees when displaying" -- browsers obey, saved positions don't
+        _jpeg(path, exif=exif.tobytes())
+    elif case == "png":
+        Image.new("L", (70, 100), 200).save(path, "PNG")
+    elif case == "cmyk":
+        _jpeg(path, mode="CMYK")
+    page = _FakePage(path, crop)
+
+    assert page_image.unchanged_original(page) is None
+    data = page_jpeg(page)
+    assert data != path.read_bytes()
+    cut = Image.open(io.BytesIO(data))
+    assert cut.format == "JPEG" and "exif" not in cut.info
+
+
+def test_claude_p_reads_an_unchanged_original_where_it_is_and_never_deletes_it(tmp_path, monkeypatch):
+    from app.services import transcribe
+
+    monkeypatch.setattr(transcribe, "get_settings", lambda user_id=None: Settings(journal_data_dir=str(tmp_path)))
+    (tmp_path / "originals" / "p").mkdir(parents=True)
+    original = _jpeg(tmp_path / "originals" / "p" / "a.jpg")
+    page_input = transcribe.PageInput.for_page(_FakePage(original, single_page_crop((70, 100), 0)), [])
+    assert page_input.file_path == str(original)
+
+    with transcribe._shared_picture_file(page_input) as path:
+        assert path == str(original)
+    assert original.exists()
+    assert not (tmp_path / "tmp").exists()  # no temporary copy was made
+
+
+def test_an_original_outside_the_data_volume_still_goes_through_a_temporary_file(tmp_path, monkeypatch):
+    """A local-folder project's originals are read in place, outside the
+    data volume -- the claude_cli container can't see them."""
+    from app.services import transcribe
+
+    data_dir = tmp_path / "data"
+    data_dir.mkdir()
+    monkeypatch.setattr(transcribe, "get_settings", lambda user_id=None: Settings(journal_data_dir=str(data_dir)))
+    original = _jpeg(tmp_path / "elsewhere.jpg")
+    page_input = transcribe.PageInput.for_page(_FakePage(original, single_page_crop((70, 100), 0)), [])
+    assert page_input.file_path is None
+
+    with transcribe._shared_picture_file(page_input) as path:
+        assert path.startswith(str(data_dir / "tmp"))
+        assert open(path, "rb").read() == original.read_bytes()
+    assert original.exists() and list((data_dir / "tmp").iterdir()) == []

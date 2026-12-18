@@ -342,7 +342,10 @@ table list itself:
   don't recompute an existing page's crop from current split rules.
   Drive originals live in `<data dir>/originals/<project id>/` (called
   `cache/` until 2026-12-17): they're the only copy of the pixels, never
-  disposable.
+  disposable. A page whose picture *is* its original (unrotated whole
+  single, metadata-free JPEG -- `unchanged_original`) is sent as the file
+  itself, and `claude -p` reads it in place; anything else is cut in
+  memory, and `claude -p` gets a temporary file under `<data dir>/tmp`.
 - `page_text.version` changes on every ORM write to the row (the
   `before_update` hook in `models.py` -- raw SQL `UPDATE`s would bypass
   it, so don't write page text that way). Editors send the version they

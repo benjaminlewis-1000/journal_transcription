@@ -131,7 +131,36 @@ def page_picture(page) -> Image.Image:
     return render(page.scan.source_ref, PageCrop.from_json(page.crop))
 
 
+def unchanged_original(page) -> str | None:
+    """The original's path when the page's picture is exactly that file, so
+    it can be sent as-is with no cutting or re-compressing: an unrotated,
+    uncut single page whose original is a plain JPEG (RGB or greyscale)
+    carrying no photo metadata. No metadata matters twice over: a browser
+    turns a photo with an EXIF orientation tag on display, while every
+    saved position assumes its stored pixels; and a re-cut picture carries
+    none, so sending as-is must not send anything more (a phone's GPS
+    location, say) to the browser, Claude or Google.
+    """
+    crop = PageCrop.from_json(page.crop)
+    if crop.rotation != 0 or crop.left != (0, 0) or crop.right[0] != crop.right[1]:
+        return None
+    source = page.scan.source_ref
+    with Image.open(source) as original:
+        if original.format != "JPEG" or original.mode not in ("RGB", "L"):
+            return None
+        if crop.right[0] < original.width:  # render clamps a wider edge to the whole width
+            return None
+        if any(key in original.info for key in ("exif", "xmp", "photoshop")):
+            return None
+    return source
+
+
 def page_jpeg(page) -> bytes:
+    """The page's picture as JPEG bytes, built in memory (never written to
+    disk) -- or the original file's own bytes, when it is the picture."""
+    original = unchanged_original(page)
+    if original is not None:
+        return Path(original).read_bytes()
     buf = io.BytesIO()
     page_picture(page).convert("RGB").save(buf, "JPEG", quality=JPEG_QUALITY)
     return buf.getvalue()

@@ -25,7 +25,7 @@ import anthropic
 import httpx
 
 from app.config import get_settings
-from app.services.page_image import page_jpeg
+from app.services.page_image import page_jpeg, unchanged_original
 
 TRANSCRIPTION_PROMPT = """\
 Transcribe this handwritten journal page image exactly as written, preserving
@@ -104,10 +104,16 @@ class PageInput:
     page_id: str
     jpeg: bytes
     languages: list[str]
+    # A file claude -p can read the picture from as it stands, when there
+    # is one: an original that is the picture (page_image.unchanged_original)
+    # on the data volume the claude_cli container shares. Never deleted.
+    file_path: str | None = None
 
     @classmethod
     def for_page(cls, page, languages: list[str]) -> "PageInput":
-        return cls(page_id=page.id, jpeg=page_jpeg(page), languages=languages)
+        original = unchanged_original(page)
+        shared = original is not None and Path(original).resolve().is_relative_to(Path(get_settings().journal_data_dir).resolve())
+        return cls(page_id=page.id, jpeg=page_jpeg(page), languages=languages, file_path=original if shared else None)
 
 
 def _image_block(jpeg: bytes) -> dict:
@@ -256,9 +262,13 @@ class BatchEngine:
 @contextmanager
 def _shared_picture_file(page: PageInput) -> Iterator[str]:
     """claude -p reads the page's picture from a file, inside the
-    claude_cli container -- which mounts the same data volume (read-only),
-    so a file under the data dir's tmp/ is there at the same path. Deleted
-    once the call returns."""
+    claude_cli container -- which mounts the same data volume (read-only).
+    An original that is the picture is used where it is; otherwise the
+    picture goes in a file under the data dir's tmp/ (there at the same
+    path), deleted once the call returns."""
+    if page.file_path is not None:
+        yield page.file_path
+        return
     tmp_dir = Path(get_settings().journal_data_dir) / "tmp"
     tmp_dir.mkdir(parents=True, exist_ok=True)
     path = tmp_dir / f"{page.page_id}-{uuid.uuid4().hex}.jpg"
