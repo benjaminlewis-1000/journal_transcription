@@ -248,26 +248,27 @@ need to touch the shared network at all.
    `users_database.yml`, if you haven't already, so your first login
    lands with admin access to create the first project.
 
-### Optional: a dev hostname with live reload
+### Optional: a local dev server with live reload
 
 `docker-compose.yml` also has a `frontend_dev` service — Vite's own dev
 server with `./frontend` bind-mounted in, so editing a file on the host
-shows up in the browser immediately (HMR), no rebuild/restart. It's meant
-to run alongside `frontend` (prod), not replace it, and only while you're
-actively making frontend changes: `docker compose up -d frontend_dev`.
+shows up in the browser immediately (HMR). It used to be published on its
+own `journal-dev` hostname, but that meant the same real data behind a
+weaker front (no login gate on its page, and a dev server isn't built to
+face the internet), so it's now local-only: it's behind the `dev` profile
+(a plain `docker compose up -d` never starts it), off `traefik_proxy`, and
+bound to `127.0.0.1:5173`.
 
-It has no host port mapping, only `traefik_proxy`, so Cloudflare/nginx-proxy
-is the only way to reach it. Repeat steps 2–3 above for a
-`journal-dev.example.com` hostname, with two differences in
-the nginx block: `set $journal_backend http://journal_frontend_dev:5173;`
-(note the port — Vite's dev server, not nginx on 80) and the matching
-`/logout` redirect target. `frontend/vite.config.ts`'s `allowedHosts`
-already lists both `journal.example.com` and
-`journal-dev.example.com`, so no further change is needed there
-for this to work once the hostname is wired up. (Use a hyphen, not an
-underscore, in the subdomain — underscores aren't valid in standard
-hostnames and Cloudflare reserves several underscore-prefixed names for
-TXT/service records.)
+```
+docker compose --profile dev up -d frontend_dev
+# then http://localhost:5173 on this machine, or from another one:
+ssh -L 5173:localhost:5173 <this-host>
+```
+
+Without it, a frontend change goes live with
+`docker compose up -d --build frontend` (about 15–20 seconds). If you had
+wired up a dev hostname in Cloudflare/nginx-proxy/Authelia before, remove
+it there; with nothing behind it, it just answers 502.
 
 ## 7. Bring it up
 

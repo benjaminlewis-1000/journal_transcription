@@ -101,14 +101,19 @@ services:
     restart: unless-stopped
 
   # Vite's own dev server, not nginx -- `./frontend` is bind-mounted in, so
-  # editing a file on the host shows up in the browser instantly (HMR), no
-  # rebuild/restart. Lives side by side with `frontend` (prod) rather than
-  # replacing it: reachable at journal-dev.example.com once wired
-  # up in Cloudflare/nginx-proxy (see docs/SETUP.md), or locally via the
-  # host port below. Bring it up only while actively developing --
-  # `docker compose up -d frontend_dev`.
+  # editing a file on the host shows up in the browser instantly (HMR).
+  # RETIRED from the internet (2026-12-17): it served the same real data
+  # as prod with a weaker front (no login gate on its shell, and a dev
+  # server isn't built to face the internet). So it's behind the "dev"
+  # profile -- a plain `docker compose up -d` never starts it -- and it's
+  # off the traefik_proxy network, reachable only from this machine:
+  #   docker compose --profile dev up -d frontend_dev
+  #   then http://localhost:5173 (or an SSH tunnel to that port)
+  # Frontend changes otherwise go live with `docker compose up -d --build
+  # frontend`.
   frontend_dev:
     container_name: journal_frontend_dev
+    profiles: ["dev"]
     build:
       context: ./frontend
       dockerfile: Dockerfile.dev
@@ -117,15 +122,13 @@ services:
     volumes:
       - ./frontend:/app
       - /app/node_modules  # anonymous volume: keeps the container's own node_modules from being shadowed by the bind mount above
-    # No host port: reached via journal-dev.example.com through
-    # Cloudflare -> nginx-proxy -> journal_frontend_dev:5173 over
-    # traefik_proxy, same as the prod frontend container.
+    ports:
+      - "127.0.0.1:5173:5173"
     depends_on:
       - api
     networks:
       - default
-      - traefik_proxy
-    restart: unless-stopped
+    restart: "no"
 
 volumes:
   data:

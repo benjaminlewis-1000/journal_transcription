@@ -278,8 +278,9 @@ the SPA shell, not `/api/` (it cost ~250 ms on every request, audit #14):
 **the API's own check is the only thing protecting the data**, and
 `tests/test_every_route_requires_login.py` fails if any route but
 `/health` can be reached without it -- every new route must sit behind
-`get_current_user` (usually via `require_project_role`). The dev site
-(Vite) has no gate on its shell at all. `get_current_user` then maps
+`get_current_user` (usually via `require_project_role`). The Vite dev
+server (`frontend_dev`) is local-only, behind the compose `dev` profile --
+don't publish it again. `get_current_user` then maps
 that identity to a `users` row. Inside the app, `project_members` decides
 which *projects* each person can
 see — `require_project_role(min_role)` in `app/auth.py` is the dependency
