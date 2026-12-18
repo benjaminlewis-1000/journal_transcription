@@ -212,3 +212,61 @@ def test_fully_configured_project_has_no_issues(db_session, monkeypatch, tmp_pat
     _mock_settings(monkeypatch, google_service_account_file=str(key_file))
 
     assert check_setup(db_session, ADMIN_ID) == []
+
+
+def _project_with_scans(db, count, owner=ADMIN_ID, name="Mission"):
+    from app.models import Notebook, Scan
+
+    project = Project(name=name, source_type="drive", source_path_or_folder_id="f", credential_owner_id=owner)
+    db.add(project)
+    db.flush()
+    notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")
+    db.add(notebook)
+    db.flush()
+    scans = [
+        Scan(notebook_id=notebook.id, filename=f"s{i:02d}.jpg", source_ref=f"/data/originals/{project.id}/s{i:02d}.jpg", file_hash=f"{name}{i}")
+        for i in range(count)
+    ]
+    db.add_all(scans)
+    db.commit()
+    return project, scans
+
+
+def test_missing_originals_are_an_error_naming_the_files(db_session, monkeypatch):
+    _mock_settings(monkeypatch)
+    project, scans = _project_with_scans(db_session, 10)
+    scans[3].original_problem = "missing"
+    scans[3].original_problem_note = "The file isn't there. Couldn't re-download it from Drive (404)."
+    scans[7].original_problem = "changed"
+    db_session.commit()
+
+    [issue] = [i for i in check_setup(db_session, ADMIN_ID) if i.id.startswith("originals_")]
+
+    assert issue.severity == "error"
+    assert issue.title == "2 original scans in 'Mission' are missing or changed"
+    assert "s03.jpg (missing): The file isn't there. Couldn't re-download it from Drive (404)." in issue.detail
+    assert "s07.jpg (changed)" in issue.detail
+    assert any(project.id in step for step in issue.steps)
+
+
+def test_many_missing_originals_point_at_the_folder_setting(db_session, monkeypatch):
+    _mock_settings(monkeypatch)
+    _, scans = _project_with_scans(db_session, 30)
+    for scan in scans[:25]:
+        scan.original_problem = "missing"
+    db_session.commit()
+
+    [issue] = [i for i in check_setup(db_session, ADMIN_ID) if i.id.startswith("originals_")]
+
+    assert issue.title == "25 of 30 original scans in 'Mission' are missing"
+    assert any("JOURNAL_ORIGINALS_DIR" in step for step in issue.steps)
+
+
+def test_only_the_admins_own_projects_originals_are_listed(db_session, monkeypatch):
+    _mock_settings(monkeypatch)
+    _, theirs = _project_with_scans(db_session, 2, owner="a-different-admin", name="Theirs")
+    _project_with_scans(db_session, 2, name="Mine")
+    theirs[0].original_problem = "missing"
+    db_session.commit()
+
+    assert not [i for i in check_setup(db_session, ADMIN_ID) if i.id.startswith("originals_")]

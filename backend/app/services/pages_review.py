@@ -543,6 +543,11 @@ def build_review_detail(db: Session, page: Page) -> dict:
     return {
         "page_id": page.id,
         "status": page.status,
+        # The scan's original missing or changed (originals_check.py): the
+        # screen says so plainly instead of showing a broken picture.
+        "scan_filename": page.scan.filename,
+        "original_problem": page.scan.original_problem,
+        "original_problem_note": page.scan.original_problem_note,
         # Sent back with each save as base_version (see PageLinesUpdate).
         "text_version": page.text.version if page.text else None,
         # Compared against acquire_lease's to tell a stale prefetched copy.

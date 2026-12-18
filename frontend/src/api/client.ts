@@ -140,7 +140,12 @@ export interface SplitQueueItem {
   // approveSplit's deferLeft/deferRight instead).
   page_id: string | null;
   deferred: boolean;
+  // Set by the worker's originals check: the scan's original file is
+  // "missing", or "changed" since ingest. See OriginalProblem.
+  original_problem?: OriginalProblem;
 }
+
+export type OriginalProblem = "missing" | "changed" | null;
 
 export interface ReviewLine {
   n: number; // float -- an inserted line (see insertLine below) sits at a fractional n between two real lines
@@ -230,6 +235,9 @@ export interface DeferredPageItem {
 export interface ReviewPage {
   page_id: string;
   status: string;
+  scan_filename?: string;
+  original_problem?: OriginalProblem;
+  original_problem_note?: string | null;
   // Changes on every write to the page's text. Each save says which
   // version it was based on and is refused (409 "stale") if the text has
   // changed since -- see utils/pageTextSaver.ts.

@@ -6,6 +6,7 @@ import { useWindowVirtualizer } from "@tanstack/react-virtual";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, SplitQueueItem } from "../api/client";
+import { originalProblemLabel } from "../components/OriginalProblemAlert";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
 
 // A spine tilted more than this fraction of the image's width between
@@ -28,6 +29,30 @@ function scoreColor(score: number | null): string {
   if (score >= 0.8) return "green";
   if (score >= 0.5) return "yellow";
   return "red";
+}
+
+/** Over a scan's picture when its original file is missing or changed
+ * (or the picture failed to load), instead of a silently broken image. */
+function ImageProblem({ problem, failed }: { problem: SplitQueueItem["original_problem"]; failed: boolean }) {
+  const label = originalProblemLabel(problem) ?? (failed ? "Couldn't load the picture" : null);
+  if (!label) return null;
+  return (
+    <Stack
+      align="center"
+      justify="center"
+      gap={2}
+      style={{ position: "absolute", inset: 0, background: "rgba(255,255,255,0.85)", pointerEvents: "none" }}
+    >
+      <Text size="sm" fw={600} c="red">
+        {label}
+      </Text>
+      {problem && (
+        <Text size="xs" c="dimmed" ta="center" px="xs">
+          Can't be split or transcribed until it's restored -- see the admin banner.
+        </Text>
+      )}
+    </Stack>
+  );
 }
 
 /** Plain, non-interactive preview used by the grid cards -- always a
@@ -55,18 +80,23 @@ function ScanImage({
   // which wants full resolution.
   maxHeight?: number;
 }) {
+  // ?r= busts the browser cache on rotation -- the thumbnail is
+  // rendered server-side per scan.rotation (see get_scan_image) at
+  // this same URL, so without this the browser (mobile Safari
+  // especially) just keeps showing the pre-rotation bytes.
+  const src = `/api/projects/${projectId}/scans/${item.scan_id}/thumbnail?r=${item.rotation}${maxHeight ? `&max_height=${maxHeight}` : ""}`;
+  // Keyed by src, so a tile reused for another scan starts clean.
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
   return (
     <div style={{ position: "relative", background: "#eee", height }}>
       <img
-        // ?r= busts the browser cache on rotation -- the thumbnail is
-        // rendered server-side per scan.rotation (see get_scan_image) at
-        // this same URL, so without this the browser (mobile Safari
-        // especially) just keeps showing the pre-rotation bytes.
-        src={`/api/projects/${projectId}/scans/${item.scan_id}/thumbnail?r=${item.rotation}${maxHeight ? `&max_height=${maxHeight}` : ""}`}
+        src={src}
         alt={item.filename}
         loading={lazy ? "lazy" : undefined}
         style={{ width: "100%", height: "100%", objectFit: "contain" }}
+        onError={() => setFailedSrc(src)}
       />
+      <ImageProblem problem={item.original_problem} failed={failedSrc === src} />
       {item.split_x !== null && item.width !== null && (
         <div
           style={{
@@ -105,6 +135,7 @@ function SpineEditor({
   const [dragging, setDragging] = useState<"top" | "bottom" | null>(null);
   const [liveTopX, setLiveTopX] = useState(item.split_x);
   const [liveBottomX, setLiveBottomX] = useState(item.split_x_bottom ?? item.split_x);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
 
   useEffect(() => {
     setLiveTopX(item.split_x);
@@ -151,19 +182,30 @@ function SpineEditor({
   const topPct = (liveTopX / item.width) * 100;
   const bottomPct = ((liveBottomX ?? liveTopX) / item.width) * 100;
   const color = scoreColor(item.score);
+  const src = `/api/projects/${projectId}/scans/${item.scan_id}/thumbnail?r=${item.rotation}`;
+  const failed = failedSrc === src;
 
   return (
     <div
       ref={containerRef}
       onClick={handleContainerClick}
-      style={{ position: "relative", background: "#eee", cursor: "crosshair", touchAction: dragging ? "none" : undefined }}
+      style={{
+        position: "relative",
+        background: "#eee",
+        cursor: "crosshair",
+        touchAction: dragging ? "none" : undefined,
+        // A picture that didn't load has no height of its own to show the message in.
+        minHeight: failed || item.original_problem ? 200 : undefined,
+      }}
     >
       <img
-        src={`/api/projects/${projectId}/scans/${item.scan_id}/thumbnail?r=${item.rotation}`}
+        src={src}
         alt={item.filename}
         draggable={false}
         style={{ width: "100%", height: "auto", display: "block" }}
+        onError={() => setFailedSrc(src)}
       />
+      <ImageProblem problem={item.original_problem} failed={failed} />
       <svg style={{ position: "absolute", top: 0, left: 0, width: "100%", height: "100%", pointerEvents: "none" }} preserveAspectRatio="none">
         <line
           x1={`${topPct}%`}

@@ -1753,3 +1753,39 @@ describe("TranscriptionReview", () => {
     }
   });
 });
+
+describe("TranscriptionReview with a missing original", () => {
+  beforeEach(() => {
+    vi.mocked(api.me).mockResolvedValue({ id: "me", auth_subject: "me", display_name: "Me", is_admin: false, timezone: "UTC" });
+    vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.releasePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.releasePageLeaseBeacon).mockReturnValue(undefined);
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
+  });
+
+  it("says plainly that the page's original is missing, with the worker's note", async () => {
+    vi.mocked(api.getPage).mockResolvedValue({
+      ...PAGE,
+      scan_filename: "fifth0001.jpg",
+      original_problem: "missing",
+      original_problem_note: "The file isn't there. Couldn't re-download it from Drive (404).",
+    });
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    expect(await screen.findByText("This page's original scan is missing")).toBeInTheDocument();
+    expect(screen.getByText(/fifth0001.jpg isn't in the originals folder\. The file isn't there\. Couldn't re-download/)).toBeInTheDocument();
+  });
+
+  it("says so when the picture fails to load, instead of a silently broken image", async () => {
+    vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, scan_filename: "fifth0001.jpg" });
+    renderReview();
+    await openQueuePage(/pg1/);
+    await screen.findByText("second line");
+    expect(screen.queryByText("Couldn't load this page's picture")).not.toBeInTheDocument();
+
+    fireEvent.error(screen.getByAltText("scan"));
+
+    expect(await screen.findByText("Couldn't load this page's picture")).toBeInTheDocument();
+  });
+});

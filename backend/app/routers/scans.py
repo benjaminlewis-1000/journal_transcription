@@ -103,6 +103,7 @@ def split_queue(
             "score": s.split_score,
             "width": s.width,
             "rotation": s.rotation,
+            "original_problem": s.original_problem,
         }
         for s in spreads
     ] + [
@@ -117,6 +118,7 @@ def split_queue(
             "score": s.split_score,
             "width": s.width,
             "rotation": s.rotation,
+            "original_problem": s.original_problem,
             # A single scan's Page already exists from the moment it was
             # scored (_create_single_page), unlike a spread's -- so it can
             # be deferred (marked "cover/doodle, don't transcribe") right

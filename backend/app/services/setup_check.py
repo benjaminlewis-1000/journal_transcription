@@ -11,7 +11,7 @@ from dataclasses import dataclass, field
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Notebook, Page, Project
+from app.models import Notebook, Page, Project, Scan
 from app.services.notebook_pages import project_membership_clause
 
 
@@ -48,6 +48,7 @@ def check_setup(db: Session, user_id: str | None = None) -> list[SetupIssue]:
             )
         )
 
+    issues.extend(_check_originals(db, projects))
     issues.extend(_check_transcription_failures(db, projects))
     issues.extend(_check_ingest_failures(projects))
 
@@ -150,6 +151,69 @@ def _check_drive_credentials(settings, vision_enabled: bool = False) -> list[Set
             steps=["Fix GOOGLE_AUTH_MODE in .env."],
         )
     ]
+
+
+ORIGINALS_LISTED = 5
+
+
+def _check_originals(db: Session, projects: list[Project]) -> list[SetupIssue]:
+    """Originals the worker's check (app/services/originals_check.py)
+    found missing or changed -- the only copy of those pages' pixels, so
+    this is an error, and it stays up until the file is back. Clears on
+    its own within a minute of the file being restored (or re-downloaded
+    from Drive). One issue per project."""
+    from app.services.originals_check import MISSING, too_many_missing
+
+    issues: list[SetupIssue] = []
+    for project in projects:
+        in_project = db.query(Scan).join(Notebook, Scan.notebook_id == Notebook.id).filter(Notebook.project_id == project.id)
+        troubled = in_project.filter(Scan.original_problem.isnot(None)).order_by(Scan.filename).all()
+        if not troubled:
+            continue
+        total = in_project.count()
+        missing = sum(1 for scan in troubled if scan.original_problem == MISSING)
+        if too_many_missing(missing, total):
+            issues.append(
+                SetupIssue(
+                    id=f"originals_mostly_missing_{project.id}",
+                    severity="error",
+                    title=f"{missing} of {total} original scans in '{project.name}' are missing",
+                    detail="So many at once usually means the originals folder isn't the right one, or its disk "
+                    "isn't mounted, rather than files deleted -- so nothing was re-downloaded from Drive. "
+                    "Their pages are held out of transcription and OCR.",
+                    steps=[
+                        "Check JOURNAL_ORIGINALS_DIR in .env points at the folder holding the originals "
+                        f"(it should contain a {project.id} folder), and that its disk is mounted.",
+                        "Then recreate the containers: docker compose up -d",
+                        "If the files really are gone, restore the folder from backup.",
+                    ],
+                )
+            )
+            continue
+        listed = "; ".join(
+            f"{scan.filename} ({scan.original_problem}): {scan.original_problem_note or ''}".strip()
+            for scan in troubled[:ORIGINALS_LISTED]
+        )
+        more = f"; and {len(troubled) - ORIGINALS_LISTED} more" if len(troubled) > ORIGINALS_LISTED else ""
+        count = len(troubled)
+        issues.append(
+            SetupIssue(
+                id=f"originals_{project.id}",
+                severity="error",
+                title=f"{count} original scan{'s' if count != 1 else ''} in '{project.name}' "
+                f"{'are' if count != 1 else 'is'} missing or changed",
+                detail=f"Their pages are held out of transcription and OCR until restored. {listed}{more}",
+                steps=[
+                    "Drive scans are re-downloaded automatically when Drive still has the identical file "
+                    "(tried again every 6 hours).",
+                    f"Otherwise copy the file back from backup into JOURNAL_ORIGINALS_DIR/{project.id}/ "
+                    "under the same name.",
+                    "It clears within a minute; to list or re-check now: "
+                    "docker compose exec api python -m cli check-originals",
+                ],
+            )
+        )
+    return issues
 
 
 def _check_ingest_failures(projects: list[Project]) -> list[SetupIssue]:

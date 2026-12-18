@@ -30,6 +30,25 @@ function renderSplitReview() {
 }
 
 describe("SplitReview", () => {
+  it("marks a scan whose original is missing instead of showing a broken picture", async () => {
+    vi.mocked(api.splitQueue).mockResolvedValue([{ ...ITEMS[0], original_problem: "missing" }, ITEMS[1]]);
+
+    renderSplitReview();
+
+    expect((await screen.findAllByText("Original file missing")).length).toBeGreaterThan(0);
+  });
+
+  it("says so when a scan's picture fails to load", async () => {
+    vi.mocked(api.splitQueue).mockResolvedValue(ITEMS);
+
+    renderSplitReview();
+    const [img] = await screen.findAllByAltText("page_0002.jpg");
+    expect(screen.queryByText("Couldn't load the picture")).not.toBeInTheDocument();
+    fireEvent.error(img);
+
+    expect(await screen.findByText("Couldn't load the picture")).toBeInTheDocument();
+  });
+
   it("renders each scan's filename and score", async () => {
     vi.mocked(api.splitQueue).mockResolvedValue(ITEMS);
 

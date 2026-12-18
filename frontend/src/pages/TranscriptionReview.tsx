@@ -3,6 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { api, DateCandidate, DateMarker, REVIEW_WINDOW_ID, ReviewFlag, ReviewLine, ReviewPage } from "../api/client";
+import { OriginalProblemAlert } from "../components/OriginalProblemAlert";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
 import { conflictCode, isLeaseConflict, PageTextSaver, SaveStatus } from "../utils/pageTextSaver";
 import { ReviewChannel, ReviewMessage } from "../utils/reviewChannel";
@@ -1239,6 +1240,9 @@ export default function TranscriptionReview() {
   const [activeFlagId, setActiveFlagId] = useState<string | null>(null);
   const [imgNaturalSize, setImgNaturalSize] = useState<{ w: number; h: number } | null>(null);
   const [imgRenderedSize, setImgRenderedSize] = useState<{ w: number; h: number } | null>(null);
+  // The page whose picture failed to load, if any -- keyed by page so
+  // moving to another page needs no reset.
+  const [imgFailedFor, setImgFailedFor] = useState<string | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   // Standalone non-English tagging: select a substring in the line being
   // edited, then the 🌐 button reads it straight off the input element
@@ -2533,11 +2537,13 @@ export default function TranscriptionReview() {
                 real page: the dashboard's flag box and the true OCR box
                 were both basically on the right word, just not flush with
                 it the way they should have been. */}
+            <OriginalProblemAlert page={current} imageFailed={imgFailedFor === current.page_id} />
             <Box pos="relative">
               <img
                 ref={imgRef}
                 src={`/api/projects/${projectId}/pages/${current.page_id}/image`}
                 alt="scan"
+                onError={() => setImgFailedFor(current.page_id)}
                 // No border/radius here: a border directly on the measured
                 // <img> element eats into its own rendered box without the
                 // absolutely-positioned overlay accounting for it, silently
