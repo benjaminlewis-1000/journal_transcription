@@ -1,6 +1,7 @@
 """Export formats. Markdown and EPUB are phase 1; HTML/PDF are phase 2
 stubs. Every export rebuilds from the current `entries` table, so it's
-always in sync with the latest stitch.
+always in sync with the latest stitch, and takes its entries in the same
+reading order as the reading screen (`entry_order.notebook_entries`).
 """
 from __future__ import annotations
 
@@ -11,7 +12,7 @@ from ebooklib import epub
 from sqlalchemy.orm import Session
 
 from app.models import Entry, EntryPage, Notebook, Page
-from app.services.notebook_pages import pages_with_seq_for_notebook
+from app.services.entry_order import notebook_entries
 from app.services.page_image import page_picture
 
 # Camera-resolution originals would bloat the epub hugely if embedded
@@ -20,18 +21,16 @@ from app.services.page_image import page_picture
 MAX_EXPORT_IMAGE_HEIGHT = 1600
 
 
+def entry_title(entry: Entry) -> str:
+    """An entry's heading in every export."""
+    return entry.date.isoformat() if entry.date else "Undated"
+
+
 def export_markdown(db: Session, notebook: Notebook, out_path: Path) -> Path:
-    entries = (
-        db.query(Entry)
-        .filter_by(notebook_id=notebook.id)
-        .order_by(Entry.date.is_(None), Entry.date)
-        .all()
-    )
     lines = [f"# {notebook.label}\n"]
-    for entry in entries:
-        date_str = entry.date.isoformat() if entry.date else "(undated)"
-        lines.append(f"## {date_str}\n")
-        lines.append(entry.text + "\n")
+    for item in notebook_entries(db, notebook.id).entries:
+        lines.append(f"## {entry_title(item.entry)}\n")
+        lines.append(item.entry.text + "\n")
     out_path.write_text("\n".join(lines), encoding="utf-8")
     return out_path
 
@@ -46,56 +45,36 @@ def export_epub(db: Session, notebook: Notebook, out_path: Path, edition: str = 
     (downscaled) image embedded -- inset right after a transcribed
     page's own text, or as the entirety of a deferred page's chapter).
 
-    Chapter order for "full" is each chapter's anchor page `seq`
-    (an entry's lowest-seq page; a deferred image chapter's own seq),
-    not `Entry.date` -- deferred pages have no date of their own (most
-    commonly a notebook's front cover, before any dated entry exists at
-    all), so date-sorting can't place them correctly. In practice this
-    matches the date order anyway, since inferred dates track physical
-    page order. "text" edition has no images to place, so it keeps the
-    plain date sort.
+    Both editions take entries in reading order (`notebook_entries`).
+    "full" slots each deferred image chapter in at its page's `seq`:
+    deferred pages have no date of their own (most commonly a notebook's
+    front cover, before any dated entry exists at all).
     """
     book = epub.EpubBook()
     book.set_identifier(notebook.id)
     book.set_title(notebook.label)
     book.set_language("en")
 
-    entries = (
-        db.query(Entry)
-        .filter_by(notebook_id=notebook.id)
-        .order_by(Entry.date.is_(None), Entry.date)
-        .all()
-    )
-    # Includes pages pointed in from another project, not just this
-    # notebook's own primary ones -- see pages_with_seq_for_notebook.
-    # `seq_by_id` is this page's position *within this notebook*; a
-    # pointer page's own Page.seq would reflect its primary notebook's
-    # ordering instead, so it's threaded through explicitly rather than
-    # read off `page.seq` anywhere below.
-    pages_with_seq = pages_with_seq_for_notebook(db, notebook.id)
-    pages_by_id = {page.id: page for page, _ in pages_with_seq}
-    seq_by_id = {page.id: seq for page, seq in pages_with_seq}
+    ordered = notebook_entries(db, notebook.id)
+    pages_by_id, seq_by_id = ordered.pages_by_id, ordered.seq_by_id
 
     # (anchor_seq, "entry", (entry, ordered entry_pages)) or
-    # (anchor_seq, "image", page) -- sorted together below for "full".
-    chapter_specs: list[tuple[float, str, object]] = []
-    for entry in entries:
-        entry_pages = db.query(EntryPage).filter_by(entry_id=entry.id).order_by(EntryPage.order).all()
-        seqs = [seq_by_id[ep.page_id] for ep in entry_pages if ep.page_id in seq_by_id]
-        anchor_seq = min(seqs) if seqs else float("inf")
-        chapter_specs.append((anchor_seq, "entry", (entry, entry_pages)))
-
+    # (anchor_seq, "image", page), already in reading order.
+    chapter_specs: list[tuple[float, str, object]] = [
+        (item.anchor_seq, "entry", (item.entry, item.entry_pages)) for item in ordered.entries
+    ]
     if edition == "full":
         for page in pages_by_id.values():
             if page.deferred and page.include_image:
                 chapter_specs.append((seq_by_id[page.id], "image", page))
+        # Stable, so entries starting on the same page keep their order.
         chapter_specs.sort(key=lambda spec: spec[0])
 
     chapters = []
     for i, (_anchor_seq, kind, payload) in enumerate(chapter_specs):
         if kind == "entry":
             entry, entry_pages = payload
-            date_str = entry.date.isoformat() if entry.date else "Undated"
+            date_str = entry_title(entry)
             body = entry.text.replace("\n", "<br/>")
             if edition == "full":
                 body += _entry_pages_html(book, pages_by_id, seq_by_id, entry_pages)

@@ -386,6 +386,12 @@ table list itself:
   page is skipped as a gap (the entry before it ends there and no date
   carries across), while a deferred page is left out without being one.
   It never joins text across notebooks.
+- Entries are shown and exported in reading order (each one's first page,
+  then the line it starts on), never by date: undated entries belong
+  where they were written. `notebook_entries` (`app/services/
+  entry_order.py`) is the only place that order is worked out. The
+  reading screen and every export call it, so a new export or entry
+  view should too, rather than sorting entries itself (audit #13).
 - Date resolution is `header` (read from the page) / `inferred` (inherits
   the previous entry's date) / `manual` (human-set, never auto-overwritten).
   Fixing a header date must call `reflow_inferred_dates`

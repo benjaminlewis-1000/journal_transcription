@@ -7,10 +7,10 @@ from sqlalchemy.orm import Session
 from app.auth import CurrentUser, require_project_role
 from app.config import get_settings
 from app.db import get_db
-from app.models import Entry, Notebook
+from app.models import Notebook
 from app.schemas import EntryOut
 from app.services import export as export_service
-from app.services.notebook_pages import pages_with_seq_for_notebook
+from app.services.entry_order import notebook_entries
 from app.services.pages_review import assemble_paragraph_text, effective_lines, segment_lines
 from app.services.stitch import stitch_notebook
 
@@ -28,36 +28,19 @@ def stitch(project_id: str, notebook_id: str, dry_run: bool = False, current: Cu
 
 @router.get("/notebooks/{notebook_id}/entries", response_model=list[EntryOut])
 def list_entries(project_id: str, notebook_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
-    """Ordered by each entry's own lowest page `seq`, not by date -- an
-    undated entry (no marker of its own to infer a date from) would
-    otherwise sort to the very end (`ORDER BY date` puts NULLs last),
-    yanking it out of the notebook's actual reading order. Page `seq`
-    always reflects genuine physical order, so anchoring every entry
-    (dated or not) to its own first page keeps an undated aside exactly
-    where it was written -- right before whatever dated entry comes
-    next -- instead of dumped at the bottom regardless of when it
-    actually happened.
-    """
+    """In reading order, the same order every export uses
+    (`entry_order.notebook_entries`)."""
     notebook = db.get(Notebook, notebook_id)
     if notebook is None or notebook.project_id != project_id:
         raise HTTPException(status_code=404)
-    entries = db.query(Entry).filter_by(notebook_id=notebook_id).all()
-    # Includes pages pointed in from another project, not just this
-    # notebook's own primary ones -- see pages_with_seq_for_notebook.
-    pages_with_seq = pages_with_seq_for_notebook(db, notebook_id)
-    pages_by_id = {page.id: page for page, _ in pages_with_seq}
-    seq_by_id = {page.id: seq for page, seq in pages_with_seq}
-
-    def anchor_seq(entry: Entry) -> float:
-        seqs = [seq_by_id[ep.page_id] for ep in entry.entry_pages if ep.page_id in seq_by_id]
-        return min(seqs) if seqs else float("inf")
-
-    entries.sort(key=anchor_seq)
+    ordered = notebook_entries(db, notebook_id)
+    pages_by_id, seq_by_id = ordered.pages_by_id, ordered.seq_by_id
 
     out = []
-    for entry in entries:
+    for item in ordered.entries:
+        entry = item.entry
         segments = []
-        for ep in sorted(entry.entry_pages, key=lambda ep: ep.order):
+        for ep in item.entry_pages:
             page = pages_by_id.get(ep.page_id)
             if page is None:
                 continue
