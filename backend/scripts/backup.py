@@ -7,9 +7,10 @@ What goes into BACKUP_DIR/daily (and, on Sundays, BACKUP_DIR/weekly):
 - journal_<date>.sqlite.zst -- the SQLite DB;
 - settings_<date>/ -- the admin-editable settings: the global
   settings_overrides.json and the per-admin settings/ folder, whichever
-  exist;
+  exist (a per-admin file can hold an Anthropic API key);
 - secrets_<date>/ -- secrets/ (uploaded credentials) and the bootstrap
-  .env, readable by their owner only.
+  .env.
+Both settings and secrets copies are readable by their owner only.
 
 Not copied: the scans' originals. They live in BACKUP_DIR/originals (the
 app's JOURNAL_ORIGINALS_DIR, bind-mounted at /data/originals): the app's
@@ -175,6 +176,7 @@ def _backup_settings(date_str: str, daily_dir: Path, weekly_dir: Path, is_weekly
         if _exists_in_container(source):  # none yet is normal on a fresh install
             _docker("cp", f"{API_CONTAINER}:{source}", str(staged / name))
             copied.append(name)
+    _owner_only(staged)  # before it's moved into place
 
     if daily_dest.exists():
         shutil.rmtree(daily_dest)
@@ -185,9 +187,12 @@ def _backup_settings(date_str: str, daily_dir: Path, weekly_dir: Path, is_weekly
         if weekly_dest.exists():
             shutil.rmtree(weekly_dest)
         shutil.copytree(daily_dest, weekly_dest)
+        _owner_only(weekly_dest)
 
     _prune(daily_dir, "settings_", DAILY_RETENTION)
     _prune(weekly_dir, "settings_", WEEKLY_RETENTION)
+    for older in [*daily_dir.glob("settings_*"), *weekly_dir.glob("settings_*")]:
+        _owner_only(older)  # copies made before they were locked down
     print(f"Settings backup complete: {daily_dest} ({', '.join(copied) or 'no overrides yet'})")
     return {"copied": copied}
 

@@ -152,18 +152,22 @@ def test_the_originals_folder_is_never_touched(backup, monkeypatch):
     assert sorted(p.name for p in originals.iterdir()) == ["a.jpg", "journal_old.jpg", "secrets_y.jpg", "settings_x.jpg"]
 
 
-def test_secrets_copies_are_readable_by_their_owner_only(backup, monkeypatch):
+@pytest.mark.parametrize("prefix", ["secrets_", "settings_"])  # a settings file can hold an API key
+def test_credential_copies_are_readable_by_their_owner_only(backup, monkeypatch, prefix):
     monkeypatch.setattr(backup, "_docker", FakeDocker())
     daily = backup.BACKUP_DIR / "daily"
-    older = daily / "secrets_2026-11-01"
+    older = daily / f"{prefix}2026-11-01"
     older.mkdir(parents=True)
-    (older / ".env").write_text("old")
-    (older / ".env").chmod(0o664)
+    older.chmod(0o775)
+    (older / "old.json").write_text("old")
+    (older / "old.json").chmod(0o664)
 
     backup.main()
 
-    for secrets in daily.glob("secrets_*"):
-        for path in [secrets, *secrets.rglob("*")]:
+    copies = list(daily.glob(f"{prefix}*"))
+    assert len(copies) == 2
+    for copy in copies:
+        for path in [copy, *copy.rglob("*")]:
             assert stat.S_IMODE(path.stat().st_mode) & 0o077 == 0, path
 
 
