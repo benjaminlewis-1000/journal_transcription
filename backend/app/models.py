@@ -319,13 +319,12 @@ class NotebookPage(Base):
     match). Never contains a row for a page's own primary notebook_id --
     that relationship is expressed by Page.notebook_id alone.
 
-    Deliberately does NOT get its own stitching/entries -- `stitch.py`,
-    `export.py`, and `dates.py` only ever walk a notebook's PRIMARY
-    pages (`Page.notebook_id`), so a pointed-to page shows up in Split
-    Review/Transcription Review/Failed/Deferred for every notebook that
-    points to it (see app/services/notebook_pages.py), but its own
-    entries/reading view and exports are still built only by whichever
-    notebook actually owns it.
+    A pointed-to page shows up in Split Review/Transcription Review/
+    Failed/Deferred for every notebook that points to it, and since
+    2026-12-14 (ddf592e) it's stitched into each such notebook's entries
+    and exports too, at this row's `seq` (`pages_with_seq_for_notebook`
+    in app/services/notebook_pages.py). So a change to it re-stitches
+    every notebook that shows it (`notebook_ids_showing`).
 
     Editing this page's text, flags, or status from ANY notebook that
     can see it changes what every other notebook sees too -- there's

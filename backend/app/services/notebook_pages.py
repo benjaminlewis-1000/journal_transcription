@@ -2,8 +2,7 @@
 project X" check in the app must go through one of these, not a bare
 `Page.notebook_id` / `Notebook.project_id` join -- that would silently
 miss every page pointed in from another project via `NotebookPage` (see
-that model's own docstring for why it exists and what it deliberately
-does NOT cover: stitching/entries/export stay primary-notebook-only).
+that model's own docstring for why it exists).
 """
 from __future__ import annotations
 
@@ -173,6 +172,13 @@ def pages_with_seq_for_notebook(db: Session, notebook_id: str) -> list[tuple[Pag
         (np.page, np.seq) for np in db.query(NotebookPage).filter_by(notebook_id=notebook_id).all()
     ]
     return sorted(primary + pointer, key=lambda t: t[1])
+
+
+def notebook_ids_showing(db: Session, page: Page) -> list[str]:
+    """Every notebook whose entries this page is part of: its own, then
+    any that point to it."""
+    pointers = db.query(NotebookPage.notebook_id).filter(NotebookPage.page_id == page.id).all()
+    return [page.notebook_id, *sorted({notebook_id for (notebook_id,) in pointers} - {page.notebook_id})]
 
 
 def resolve_display_notebook(db: Session, page: Page, project_id: str, notebook_id: str | None = None) -> tuple[str, str, int]:

@@ -1,7 +1,10 @@
-"""Stitching: joins pages into dated entries. Manual, re-runnable — always
+"""Stitching: joins pages into dated entries. Re-runnable — always
 rebuilds from accepted `page_text` rows and each page's confirmed
 `DateMarker`s, so fixing a page's text or a date marker and re-running
-just updates the result. Never joins text across notebooks.
+just updates the result. Never joins text across notebooks. Runs on the
+reading screen's "Re-stitch" and `cli stitch`, after a reading-screen
+edit, and in the background after any review-screen save that leaves a
+page reviewed (`restitch_in_background`).
 
 Only ever includes pages a human has actually reviewed (status
 "reviewed") -- anything else (still "ready"/"submitted", merely machine-
@@ -28,14 +31,19 @@ hold once a date change can land mid-page or recur several times on it).
 """
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import date
 
+from sqlalchemy import select
+from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session
 
 from app.models import Entry, EntryPage, Notebook, Page, PageText
 from app.services.notebook_pages import pages_with_seq_for_notebook
 from app.services.pages_review import assemble_paragraph_text, effective_lines, segment_lines
+
+logger = logging.getLogger("journal.stitch")
 
 
 @dataclass
@@ -69,6 +77,19 @@ READY_FOR_STITCH = {"reviewed"}
 
 
 def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> list[Entry]:
+    # Always rebuilds from scratch: drop this notebook's existing entries
+    # before regenerating, so a fixed page, marker, or date just updates
+    # the result. Deleting *first* also takes SQLite's write lock before
+    # anything is read (a SELECT alone takes none, and a DELETE takes it
+    # even when nothing matches). So two stitches of one notebook -- the
+    # background re-stitch can run in any of the api's processes -- go one
+    # after the other, and the later one reads what's committed by then.
+    # Reading first would let a stitch that read older pages finish last
+    # and leave stale entries.
+    old_entry_ids = select(Entry.id).where(Entry.notebook_id == notebook.id)
+    db.query(EntryPage).filter(EntryPage.entry_id.in_(old_entry_ids)).delete()
+    db.query(Entry).filter(Entry.notebook_id == notebook.id).delete()
+
     # Includes pages pointed in from another project (see
     # app/services/notebook_pages.py), not just this notebook's own
     # primary pages -- `seq_by_id` carries each one's position *within
@@ -84,14 +105,6 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
     pages_by_id = {page.id: page for page in pages}
     # Left out without counting as a gap (see the module docstring).
     deferred_seqs = {seq_by_id[page.id] for page in pages if page.deferred}
-
-    # Always rebuilds from scratch: drop this notebook's existing entries
-    # before regenerating, so a fixed page, marker, or date just updates
-    # the result.
-    for old_entry in db.query(Entry).filter_by(notebook_id=notebook.id).all():
-        db.query(EntryPage).filter_by(entry_id=old_entry.id).delete()
-        db.delete(old_entry)
-    db.flush()
 
     entries: list[Entry] = []
     open_entry: _OpenEntry | None = None
@@ -257,6 +270,25 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
     else:
         db.commit()
     return entries
+
+
+def restitch_in_background(bind: Engine | Connection, notebook_ids: list[str]) -> None:
+    """Re-stitches these notebooks in a session of its own, for running
+    after a response has gone out (FastAPI `BackgroundTasks`), so a
+    review-screen save doesn't wait about a quarter second for it. `bind`
+    is the request session's (`db.get_bind()`), so tests stitch their own
+    database. A failure is logged, not raised: the page's save already
+    succeeded, the next save re-stitches again, and "Re-stitch" still
+    works."""
+    with Session(bind, autoflush=False) as db:
+        for notebook_id in notebook_ids:
+            try:
+                notebook = db.get(Notebook, notebook_id)
+                if notebook is not None:
+                    stitch_notebook(db, notebook)
+            except Exception:
+                db.rollback()
+                logger.exception("re-stitching notebook %s after a review failed", notebook_id)
 
 
 def _latest_page_json(page: Page) -> dict:

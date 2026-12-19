@@ -382,7 +382,11 @@ table list itself:
 - `entries`/`entry_pages` are fully rebuilt on every `stitch` call (see
   `app/services/stitch.py` — it deletes the notebook's existing entries
   before regenerating), so fixing a page's text or date and re-stitching
-  just updates the result. Only `reviewed` pages are stitched; any other
+  just updates the result. A review-screen save that leaves a page
+  reviewed re-stitches every notebook showing it, after the response
+  (`restitch_in_background`). Stitch deletes before it reads, which takes
+  SQLite's write lock first, so overlapping stitches queue up instead of
+  an older one finishing last; keep that order. Only `reviewed` pages are stitched; any other
   page is skipped as a gap (the entry before it ends there and no date
   carries across), while a deferred page is left out without being one.
   It never joins text across notebooks.

@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
 from fastapi.responses import Response
 from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session
@@ -19,6 +19,7 @@ from app.schemas import (
     SetIncludeImage,
 )
 from app.services.notebook_pages import (
+    notebook_ids_showing,
     notebook_membership_clause,
     page_belongs_to_project,
     project_membership_clause,
@@ -26,7 +27,7 @@ from app.services.notebook_pages import (
 )
 from app.services.page_image import page_jpeg, page_picture_etag
 from app.services.pages_review import assemble_paragraph_text, build_review_detail, effective_lines, ensure_review_cache, review_version
-from app.services.stitch import stitch_notebook
+from app.services.stitch import restitch_in_background, stitch_notebook
 
 router = APIRouter(prefix="/projects/{project_id}/pages", tags=["pages"])
 
@@ -492,7 +493,15 @@ def get_page(project_id: str, page_id: str, current: CurrentUser = Depends(requi
 
 
 @router.put("/{page_id}/text")
-def update_text(project_id: str, page_id: str, body: PageLinesUpdate, current: CurrentUser = Depends(require_project_role("editor")), window: str | None = Depends(review_window), db: Session = Depends(get_db)):
+def update_text(
+    project_id: str,
+    page_id: str,
+    body: PageLinesUpdate,
+    background_tasks: BackgroundTasks,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    window: str | None = Depends(review_window),
+    db: Session = Depends(get_db),
+):
     """A human edit, submitted as the per-line review state. Reassembled
     into paragraph-flowed text (assemble_paragraph_text) for
     page_text.text, which is what export/stitching actually consumes --
@@ -515,6 +524,12 @@ def update_text(project_id: str, page_id: str, body: PageLinesUpdate, current: C
     unconditionally would have fixed that but introduced a worse bug --
     tweaking one word would have prematurely marked the whole page
     reviewed and pulled it out of the queue.
+
+    A save that leaves the page reviewed ("Save & mark reviewed", or any
+    later edit of a reviewed page) re-stitches every notebook the page is
+    in, after the response goes out, so the reading screen and exports
+    include it. Saves to a page not reviewed yet don't: stitching skips
+    that page anyway.
     """
     page = _get_page_in_project(db, project_id, page_id)
     _assert_lease_free(db, page, current, window)
@@ -530,6 +545,8 @@ def update_text(project_id: str, page_id: str, body: PageLinesUpdate, current: C
     if body.mark_reviewed:
         page.status = "reviewed"
     db.commit()
+    if page.status == "reviewed":
+        background_tasks.add_task(restitch_in_background, db.get_bind(), notebook_ids_showing(db, page))
     # The new version, for the next save from this window to be based on.
     return {"ok": True, "text_version": page.text.version}
 
