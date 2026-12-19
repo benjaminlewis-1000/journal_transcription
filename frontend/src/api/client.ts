@@ -147,6 +147,15 @@ export interface SplitQueueItem {
 
 export type OriginalProblem = "missing" | "changed" | null;
 
+/** Settings' "Check it works" result. `usage_limit`: claude -p signed in
+ * but hit a plan limit -- not a credential problem; cli auto-submit
+ * resumes by itself once it resets. */
+export interface ClaudeCliCheck {
+  ok: boolean;
+  detail: string | null;
+  usage_limit?: boolean;
+}
+
 export interface ReviewLine {
   n: number; // float -- an inserted line (see insertLine below) sits at a fractional n between two real lines
   text: string;
@@ -629,8 +638,7 @@ export const api = {
   // Runs one real `claude -p` call through claude_cli to confirm the
   // uploaded credential actually works -- `claude auth status` alone
   // isn't trustworthy (see claude_cli/app.py's /verify docstring).
-  checkClaudeCli: () =>
-    request<{ ok: boolean; detail: string | null }>("/admin/settings/claude-cli/check", { method: "POST" }),
+  checkClaudeCli: () => request<ClaudeCliCheck>("/admin/settings/claude-cli/check", { method: "POST" }),
 
   // Returns `{ configured: false }` on a 503 (no credentials set up yet)
   // instead of throwing, so the folder picker can show its own inline

@@ -35,7 +35,6 @@ otherwise grow unbounded with page volume.
 """
 from __future__ import annotations
 
-import json
 import os
 import shutil
 import subprocess
@@ -140,17 +139,15 @@ def verify(body: VerifyIn):
     """A real (cheap) call, not just a credential-file-exists check --
     `claude auth status` alone isn't trustworthy here: the setup-token bug
     this replaced showed "logged in" while every real call still 401'd.
+
+    Returns claude -p's raw result, like /transcribe. The api decides
+    what it means (app/services/transcribe.py's cli_failure and
+    record_cli_check), so a failure is read one way everywhere. This used
+    to pass back only stderr, which is empty for claude -p's own errors,
+    so a usage limit reached the api as a blank "credential problem"
+    (audit 2026-12-15 #8).
     """
-    result = _run_claude(body.owner_id, "Reply with exactly one word: ok", model=None, timeout=30)
-    if result["returncode"] != 0:
-        return {"ok": False, "detail": result["stderr"][:500]}
-    try:
-        envelope = json.loads(result["stdout"])
-    except json.JSONDecodeError:
-        return {"ok": False, "detail": "Couldn't parse claude's response"}
-    if envelope.get("is_error"):
-        return {"ok": False, "detail": envelope.get("result")}
-    return {"ok": True, "detail": None}
+    return _run_claude(body.owner_id, "Reply with exactly one word: ok", model=None, timeout=30)
 
 
 @app.get("/health")

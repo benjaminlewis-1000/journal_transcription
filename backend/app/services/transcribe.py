@@ -323,25 +323,11 @@ class CliEngine:
         resp.raise_for_status()
         result = resp.json()
 
-        if result["returncode"] != 0:
-            # Confirmed live (2026-12-08): claude -p's actual error text
-            # for ordinary failures ("Not logged in · Please run
-            # /login") lands in the stdout JSON envelope's "result"
-            # field (is_error: true) with stderr completely empty --
-            # not in stderr at all. Before this fix, every failure here
-            # produced a blank, useless message ("claude -p failed for
-            # <page>: "), and the usage-limit substring check below was
-            # checking stderr only, so it could never actually match a
-            # real usage-limit response shaped the same way.
-            message = result["stderr"].strip()
-            if not message:
-                try:
-                    message = json.loads(result["stdout"]).get("result") or ""
-                except json.JSONDecodeError:
-                    message = result["stdout"][:500]
-            if "usage limit" in message.lower() or "rate limit" in message.lower():
-                raise UsageLimitError(message)
-            raise RuntimeError(f"claude -p failed for {page.page_id}: {message}")
+        failure = cli_failure(result)
+        if failure is not None:
+            if is_usage_limit(failure):
+                raise UsageLimitError(failure)
+            raise RuntimeError(f"claude -p failed for {page.page_id}: {failure}")
 
         # `--output-format json` wraps the actual response in a CLI
         # metadata envelope ({"result": "...", "usage": {...}, "total_cost_usd": ...,
@@ -367,6 +353,81 @@ class CliEngine:
             # whoever wants to look at it.
             _log_parse_failure(page.page_id, envelope.get("result", ""))
             raise
+
+
+def cli_failure(result: dict) -> str | None:
+    """The error text of a claude_cli `/transcribe` or `/verify` result
+    ({"stdout", "stderr", "returncode"}), or None if the call worked.
+    The one place that reads these: CliEngine, the worker's heartbeat and
+    Settings' "Check it works" all go through it.
+
+    claude -p reports its own errors in the stdout JSON envelope's
+    "result" with `is_error: true`, and stderr empty (confirmed live
+    2026-12-08). Reading only stderr is what made audit 2026-12-15 #8:
+    `/verify` passed back an empty reason, and a usage limit was filed as
+    a broken credential.
+    """
+    stdout = result.get("stdout") or ""
+    try:
+        envelope = json.loads(stdout)
+    except json.JSONDecodeError:
+        envelope = None
+    is_error = isinstance(envelope, dict) and bool(envelope.get("is_error"))
+    if result.get("returncode") == 0 and not is_error:
+        return None
+    reported = str(envelope.get("result") or "").strip() if is_error else ""
+    message = reported or (result.get("stderr") or "").strip() or stdout.strip()[:500]
+    return message or f"claude -p exited with code {result.get('returncode')} and no message"
+
+
+# claude -p's wording for a Pro/Max plan limit. Older versions said
+# "Claude AI usage limit reached|<time>"; 2.1.197 (read out of its own
+# binary, 2026-12-19) says "You've hit your session limit · resets 3pm"
+# (or weekly / Opus / Sonnet limit), "You've reached your Fable 5 limit",
+# or "You're out of extra usage" -- none of which the old "usage limit" /
+# "rate limit" check matched. 2.1.353 (same check, later that day) adds
+# "You've hit your limit", "You've hit your monthly spend limit" and
+# "out of usage credits".
+_USAGE_LIMIT = re.compile(
+    r"usage limit|rate limit|you['’]ve (?:hit|reached) your\b|out of (?:extra usage|usage credits)", re.IGNORECASE
+)
+
+
+def is_usage_limit(message: str | None) -> bool:
+    """Whether a failed claude -p call's error text is a plan usage limit
+    -- it clears by itself -- rather than a real problem."""
+    return bool(message and _USAGE_LIMIT.search(message))
+
+
+def record_cli_check(owner_id: str, result: dict) -> dict:
+    """Applies one claude_cli `/verify` result to this admin's settings,
+    for both the worker's heartbeat and Settings' "Check it works":
+
+    - it worked: clear any recorded credential error and usage limit;
+    - a usage limit: record when, so run_batch_auto_submit waits out its
+      cooldown and then probes and resumes by itself. It also clears a
+      credential error, since a limit message proves the credential
+      signs in. (Filing a limit as a credential error paused auto-submit
+      for about 21 hours on 2026-12-18, until "Check it works" was
+      clicked -- audit #8.);
+    - anything else: record it as the credential error, which pauses cli
+      auto-submit until it's fixed.
+
+    Returns {"ok", "detail", "usage_limit"} for Settings to show.
+    """
+    from datetime import datetime
+
+    from app.config import write_overrides
+
+    failure = cli_failure(result)
+    if failure is None:
+        write_overrides({"cli_credential_error": None, "cli_usage_limit_hit_at": None}, owner_id)
+        return {"ok": True, "detail": None, "usage_limit": False}
+    if is_usage_limit(failure):
+        write_overrides({"cli_credential_error": None, "cli_usage_limit_hit_at": datetime.utcnow().isoformat()}, owner_id)
+        return {"ok": False, "detail": failure, "usage_limit": True}
+    write_overrides({"cli_credential_error": failure}, owner_id)
+    return {"ok": False, "detail": failure, "usage_limit": False}
 
 
 class UsageLimitError(RuntimeError):

@@ -17,7 +17,7 @@ import {
 import { notifications } from "@mantine/notifications";
 import { IconCheck, IconRefresh, IconUpload, IconX } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
-import { api } from "../api/client";
+import { api, type ClaudeCliCheck } from "../api/client";
 import CredentialShareAcknowledgment from "../components/CredentialShareAcknowledgment";
 import GoogleCredentialHelpModal from "../components/GoogleCredentialHelpModal";
 import { listTimezones } from "../constants/timezones";
@@ -45,7 +45,7 @@ export default function SettingsPage() {
   const [fileInputKey, setFileInputKey] = useState(0); // bumped to force-clear the FileInput's displayed filename after cancel/confirm
   const [helpOpened, setHelpOpened] = useState(false);
   const [claudeCliBusy, setClaudeCliBusy] = useState(false);
-  const [claudeCliCheck, setClaudeCliCheck] = useState<{ ok: boolean; detail: string | null } | null>(null);
+  const [claudeCliCheck, setClaudeCliCheck] = useState<ClaudeCliCheck | null>(null);
   const [claudeFileInputKey, setClaudeFileInputKey] = useState(0);
   const [cliUsage, setCliUsage] = useState<Awaited<ReturnType<typeof api.cliUsage>> | null>(null);
   const { refresh: refreshSetupStatus } = useSetupStatus();
@@ -361,7 +361,13 @@ export default function SettingsPage() {
         <Text size="sm" c={settings.claude_credentials_present ? "green" : "red"}>
           Credential: {settings.claude_credentials_present ? "uploaded" : "not uploaded"}
         </Text>
-        {claudeCliCheck && (
+        {claudeCliCheck && claudeCliCheck.usage_limit && (
+          <Text size="sm" c="yellow.8">
+            Signed in, but at a usage limit: {claudeCliCheck.detail}. Nothing to fix -- auto-submit waits it out and
+            resumes by itself.
+          </Text>
+        )}
+        {claudeCliCheck && !claudeCliCheck.usage_limit && (
           <Badge color={claudeCliCheck.ok ? "green" : "red"} variant="light" w="fit-content">
             {claudeCliCheck.ok ? "Verified working" : `Failed: ${claudeCliCheck.detail}`}
           </Badge>

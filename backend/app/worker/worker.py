@@ -324,6 +324,7 @@ def run_cli_credential_heartbeat(db) -> None:
     import httpx
 
     from app.config import get_settings, write_overrides
+    from app.services.transcribe import record_cli_check
 
     owner_ids = {
         p.credential_owner_id for p in db.query(Project).filter_by(archived=False).all() if p.credential_owner_id
@@ -342,34 +343,25 @@ def run_cli_credential_heartbeat(db) -> None:
         try:
             resp = httpx.post(f"{settings.claude_cli_base_url}/verify", json={"owner_id": owner_id}, timeout=30)
             resp.raise_for_status()
-            body = resp.json()
+            result = resp.json()
         except Exception as exc:
             log.exception("claude -p heartbeat failed to reach claude_cli for owner %s", owner_id)
             write_overrides({"cli_credential_error": f"Couldn't reach claude_cli: {exc}"}, owner_id)
             continue
 
         write_overrides({"cli_last_heartbeat_at": datetime.utcnow().isoformat()}, owner_id)
-        if body.get("ok"):
+        # A heartbeat landing in a Pro/Max usage window must not be filed
+        # as a broken credential -- that pauses cli auto-submit until
+        # someone clicks "Check it works" (audit #8). record_cli_check
+        # sends it to the cooldown/probe path instead.
+        outcome = record_cli_check(owner_id, result)
+        if outcome["ok"]:
             if settings.cli_credential_error:
                 log.info("claude -p heartbeat succeeded for owner %s -- clearing previously recorded credential error", owner_id)
-            write_overrides({"cli_credential_error": None, "cli_usage_limit_hit_at": None}, owner_id)
+        elif outcome["usage_limit"]:
+            log.info("claude -p heartbeat for owner %s hit the usage limit, not a credential problem: %s", owner_id, outcome["detail"])
         else:
-            detail = body.get("detail") or "heartbeat check failed"
-            # Same stderr substring check CliEngine uses (transcribe.py)
-            # -- a heartbeat landing during a real Pro/Max 5h usage
-            # window must NOT get filed as a broken credential: that
-            # writes cli_credential_error, which pauses this owner's cli
-            # auto-submit on every project *indefinitely*, requiring a
-            # manual re-upload/"Check it works" to clear, even though
-            # nothing is actually wrong with the credential. Route it
-            # through the same usage-limit cooldown/probe path
-            # run_batch_auto_submit uses instead.
-            if isinstance(detail, str) and ("usage limit" in detail.lower() or "rate limit" in detail.lower()):
-                log.info("claude -p heartbeat for owner %s hit the usage limit, not a credential problem: %s", owner_id, detail)
-                write_overrides({"cli_usage_limit_hit_at": datetime.utcnow().isoformat()}, owner_id)
-            else:
-                log.warning("claude -p heartbeat for owner %s came back not-ok: %s", owner_id, detail)
-                write_overrides({"cli_credential_error": detail}, owner_id)
+            log.warning("claude -p heartbeat for owner %s came back not-ok: %s", owner_id, outcome["detail"])
 
 
 def run_vision_ocr_pending(db) -> None:

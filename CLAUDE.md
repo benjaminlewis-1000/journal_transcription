@@ -465,6 +465,19 @@ granted, with no error, just an apologetic refusal in `result` text.
 Don't resurrect the setup-token/auth-login automation without first
 confirming Anthropic has fixed one of those two paths.
 
+**`claude_cli` only runs `claude -p`. The api decides what the result
+means** (audit #8). Both `/transcribe` and `/verify` return the raw
+`{stdout, stderr, returncode}`. `claude -p` reports its own errors in the
+stdout envelope with stderr empty, and its usage-limit wording changes
+between versions ("You've hit your session limit · resets …" since at
+least 2.1.197). So read every result through `transcribe.py`'s
+`cli_failure` / `is_usage_limit`, and record a check through
+`record_cli_check`, never with a substring test of your own. A usage limit
+must never land in `cli_credential_error`: that pauses cli auto-submit
+until someone clicks "Check it works". `claude_cli`'s Dockerfile doesn't
+pin the `claude` version, so a rebuild can upgrade it (2.1.197 to 2.1.353
+on 2026-12-19). After one, check the limit wording again.
+
 **Settings** (`app/config.py`, `GET`/`PUT /admin/settings`,
 `POST /admin/settings/google-credential`, frontend `SettingsPage.tsx`):
 admin-editable settings are **not** DB-backed — they live in small JSON

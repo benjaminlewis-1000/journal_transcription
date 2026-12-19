@@ -97,6 +97,21 @@ def test_transcribe_one_raises_usage_limit_error_when_the_message_is_in_stdout_n
         engine.transcribe_one(PageInput(page_id="p1", jpeg=b"jpeg-bytes", languages=[]))
 
 
+def test_transcribe_one_recognises_the_current_claude_limit_wording(monkeypatch, tmp_path):
+    """claude 2.1.197 says "You've hit your session limit", with no
+    "usage limit" in it -- the old check filed that as a credential
+    error and paused auto-submit (audit #8)."""
+    engine = _engine(monkeypatch, tmp_path)
+    envelope = json.dumps({"is_error": True, "result": "You've hit your session limit · resets 3pm"})
+    monkeypatch.setattr(
+        "app.services.transcribe.httpx.post",
+        lambda *a, **k: _fake_resp(stdout=envelope, stderr="", returncode=1),
+    )
+
+    with pytest.raises(UsageLimitError):
+        engine.transcribe_one(PageInput(page_id="p1", jpeg=b"jpeg-bytes", languages=[]))
+
+
 def test_transcribe_one_saves_the_raw_response_when_it_fails_to_parse(monkeypatch, tmp_path):
     """Confirmed live: a malformed response (an unescaped quote broke JSON
     parsing) used to just vanish once the caller skipped the page -- there

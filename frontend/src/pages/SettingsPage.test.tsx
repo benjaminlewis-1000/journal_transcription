@@ -280,4 +280,33 @@ describe("SettingsPage", () => {
 
     await waitFor(() => expect(api.updateSettings).toHaveBeenCalledWith({ google_auth_mode: "oauth" }));
   });
+
+  it("shows a usage limit from Check it works as a limit, not a failed credential", async () => {
+    // Audit #8: a plan limit used to show (and be stored) as a broken credential.
+    vi.mocked(api.getSettings).mockResolvedValue({ ...BASE_SETTINGS, claude_credentials_present: true });
+    vi.mocked(api.checkClaudeCli).mockResolvedValue({
+      ok: false,
+      detail: "You've hit your session limit · resets 3pm",
+      usage_limit: true,
+    });
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+    await user.click(await screen.findByRole("button", { name: "Check it works" }));
+
+    expect(await screen.findByText(/Signed in, but at a usage limit: You've hit your session limit/)).toBeInTheDocument();
+    expect(screen.queryByText(/^Failed:/)).not.toBeInTheDocument();
+  });
+
+  it("still shows a real credential failure as failed", async () => {
+    vi.mocked(api.getSettings).mockResolvedValue({ ...BASE_SETTINGS, claude_credentials_present: true });
+    vi.mocked(api.checkClaudeCli).mockResolvedValue({ ok: false, detail: "Not logged in · Please run /login", usage_limit: false });
+
+    const user = userEvent.setup();
+    renderWithProviders(<SettingsPage />);
+    await user.click(await screen.findByRole("button", { name: "Check it works" }));
+
+    expect(await screen.findByText("Failed: Not logged in · Please run /login")).toBeInTheDocument();
+  });
+
 });

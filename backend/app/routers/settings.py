@@ -10,6 +10,7 @@ from app.auth import CurrentUser, require_admin
 from app.config import Settings, get_settings, write_overrides
 from app.db import get_db
 from app.schemas import SettingsUpdate
+from app.services.transcribe import record_cli_check
 
 router = APIRouter(prefix="/admin/settings", tags=["settings"])
 
@@ -231,13 +232,11 @@ def claude_cli_check(current: CurrentUser = Depends(require_admin)):
         resp.raise_for_status()
     except httpx.HTTPError as exc:
         raise HTTPException(status_code=502, detail=f"Couldn't reach the claude_cli service: {exc}")
-    body = resp.json()
-    # Same real check the heartbeat phase runs on its own schedule --
-    # clearing/recording cli_credential_error here too means clicking
-    # "Check it works" after a fix doesn't have to wait for the next
-    # heartbeat to clear the setup banner.
-    write_overrides({"cli_credential_error": None if body.get("ok") else body.get("detail")}, current.user.id)
-    return body
+    # Same real check, and the same reading of it, as the worker's
+    # heartbeat -- so clicking "Check it works" after a fix clears the
+    # setup banner at once, and clicking it during a usage limit records
+    # the limit rather than a broken credential (audit #8).
+    return record_cli_check(current.user.id, resp.json())
 
 
 @router.get("/cli-usage")

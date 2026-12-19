@@ -325,8 +325,8 @@ def test_claude_cli_check_clears_credential_error_on_success(client, db_session,
         def raise_for_status(self):
             pass
 
-        def json(self):
-            return {"ok": True, "detail": None}
+        def json(self):  # claude_cli's /verify: claude -p's raw result
+            return {"stdout": '{"is_error": false, "result": "ok"}', "stderr": "", "returncode": 0}
 
     monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse())
 
@@ -350,8 +350,8 @@ def test_claude_cli_check_records_credential_error_on_failure(client, db_session
         def raise_for_status(self):
             pass
 
-        def json(self):
-            return {"ok": False, "detail": "Not logged in · Please run /login"}
+        def json(self):  # claude -p reports its errors in stdout, stderr empty
+            return {"stdout": '{"is_error": true, "result": "Not logged in · Please run /login"}', "stderr": "", "returncode": 1}
 
     monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse())
 
@@ -359,6 +359,38 @@ def test_claude_cli_check_records_credential_error_on_failure(client, db_session
     assert resp.status_code == 200
     assert resp.json()["ok"] is False
     assert client.get("/admin/settings", headers=headers).json()["cli_credential_error"] == "Not logged in · Please run /login"
+
+
+def test_claude_cli_check_during_a_usage_limit_records_the_limit_not_a_credential_error(client, db_session, monkeypatch, tmp_path):
+    """Audit #8: clicking "Check it works" during a plan limit used to
+    store the limit as a credential error, pausing cli auto-submit."""
+    import json
+
+    from app.config import Settings, get_settings, write_overrides
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    headers = auth_headers("root", "journal-admins")
+    owner_id = client.get("/me", headers=headers).json()["id"]
+    cred_file = tmp_path / "claude_creds.json"
+    cred_file.write_text("{}")
+    write_overrides({"claude_credentials_file": str(cred_file), "cli_credential_error": "heartbeat check failed"}, owner_id)
+    limit = json.dumps({"is_error": True, "result": "You've hit your session limit · resets 3pm"})
+
+    class _FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"stdout": limit, "stderr": "", "returncode": 1}
+
+    monkeypatch.setattr("httpx.post", lambda *a, **k: _FakeResponse())
+
+    resp = client.post("/admin/settings/claude-cli/check", headers=headers)
+    assert resp.status_code == 200
+    assert resp.json() == {"ok": False, "detail": "You've hit your session limit · resets 3pm", "usage_limit": True}
+    settings = get_settings(owner_id)
+    assert settings.cli_credential_error is None
+    assert settings.cli_usage_limit_hit_at is not None
 
 
 # --- audit 2026-12-15 #7: credential paths and app-wide auth fields are
