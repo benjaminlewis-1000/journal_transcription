@@ -519,6 +519,16 @@ def get_page(project_id: str, page_id: str, current: CurrentUser = Depends(requi
     return build_review_detail(db, page)
 
 
+@router.get("/{page_id}/neighbors")
+def get_page_neighbors(project_id: str, page_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
+    """The last words of the page before and the first words of the page
+    after (see app/services/page_neighbors.py), shown read-only around a
+    page on the review screen."""
+    from app.services.page_neighbors import page_neighbors
+
+    return page_neighbors(db, _get_page_in_project(db, project_id, page_id))
+
+
 @router.put("/{page_id}/text")
 def update_text(
     project_id: str,

@@ -156,6 +156,22 @@ export interface ClaudeCliCheck {
   usage_limit?: boolean;
 }
 
+// Read-only context around a page on the review screen (backend
+// app/services/page_neighbors.py): the last words of the page before and
+// the first words of the page after, so a reviewer can tell whether the
+// first line carries on the previous page's sentence.
+export interface PageNeighbor {
+  page_seq: number;
+  text: string | null;
+  cut: boolean; // more of that page beyond these words
+  source: "reviewed" | "transcribed" | "ocr" | "none";
+}
+
+export interface PageNeighbors {
+  previous: PageNeighbor | null; // null: first page of the notebook
+  next: PageNeighbor | null; // null: last page of the notebook
+}
+
 export interface ReviewLine {
   n: number; // float -- an inserted line (see insertLine below) sits at a fractional n between two real lines
   text: string;
@@ -373,6 +389,8 @@ export const api = {
       }[]
     >(`/projects/${projectId}/pages/review-queue${notebookId ? `?notebook_id=${notebookId}` : ""}`),
   getPage: (projectId: string, pageId: string) => request<ReviewPage>(`/projects/${projectId}/pages/${pageId}`),
+  pageNeighbors: (projectId: string, pageId: string) =>
+    request<PageNeighbors>(`/projects/${projectId}/pages/${pageId}/neighbors`),
   // Acquires the review-screen lease on a page for this window, or
   // refreshes it if this window already holds it -- throws a 409 if
   // another reviewer has it ("lease_held"), another of this reviewer's

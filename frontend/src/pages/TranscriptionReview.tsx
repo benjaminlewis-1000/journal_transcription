@@ -2,7 +2,17 @@ import { Alert, Badge, Box, Button, Group, Kbd, NavLink, Popover, ScrollArea, Se
 import { notifications } from "@mantine/notifications";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
-import { api, DateCandidate, DateMarker, REVIEW_WINDOW_ID, ReviewFlag, ReviewLine, ReviewPage } from "../api/client";
+import {
+  api,
+  DateCandidate,
+  DateMarker,
+  PageNeighbor,
+  PageNeighbors,
+  REVIEW_WINDOW_ID,
+  ReviewFlag,
+  ReviewLine,
+  ReviewPage,
+} from "../api/client";
 import { OriginalProblemAlert } from "../components/OriginalProblemAlert";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
 import { conflictCode, isLeaseConflict, PageTextSaver, SaveStatus } from "../utils/pageTextSaver";
@@ -1170,6 +1180,41 @@ function SaveStatusIndicator({
   }
 }
 
+// The last words of the page before ("before", above the first line) or
+// the first words of the page after ("after", below the last line):
+// read-only context for whether the first line carries on the previous
+// page's sentence -- the paragraph mark that decides how stitch joins
+// pages. `undefined` while loading.
+function NeighborBand({ neighbor, where, height }: { neighbor: PageNeighbor | null | undefined; where: "before" | "after"; height: number }) {
+  let text: string | null = null;
+  if (neighbor === null) {
+    text = where === "before" ? "(first page of this notebook)" : "(last page of this notebook)";
+  } else if (neighbor !== undefined) {
+    if (neighbor.source === "none" || neighbor.text === null) {
+      text = `page ${neighbor.page_seq}: not transcribed yet`;
+    } else {
+      const note = neighbor.source === "transcribed" ? " (not reviewed)" : neighbor.source === "ocr" ? " (rough reading by Vision OCR)" : "";
+      text =
+        where === "before"
+          ? `page ${neighbor.page_seq} ends: ${neighbor.cut ? "…" : ""}${neighbor.text}${note}`
+          : `page ${neighbor.page_seq} begins: ${neighbor.text}${neighbor.cut ? "…" : ""}${note}`;
+    }
+  }
+  return (
+    <Box
+      h={height}
+      data-testid={`neighbor-${where}`}
+      style={{ display: "flex", alignItems: where === "before" ? "flex-end" : "flex-start" }}
+    >
+      {text !== null && (
+        <Text size="xs" c="dimmed" fs="italic" style={{ whiteSpace: "nowrap" }}>
+          {text}
+        </Text>
+      )}
+    </Box>
+  );
+}
+
 export default function TranscriptionReview() {
   const { projectId } = useParams();
   const navigate = useNavigate();
@@ -1515,6 +1560,29 @@ export default function TranscriptionReview() {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
+
+  // The words just before and after this page (read-only context, see
+  // NeighborBand). Fetched once any saves still on their way have landed
+  // -- most often the page just left, whose last line may have just been
+  // edited (a removed page number, say) -- so it shows as it is now.
+  const [neighbors, setNeighbors] = useState<{ pageId: string; around: PageNeighbors } | null>(null);
+  useEffect(() => {
+    if (!projectId || !current) return;
+    const pageId = current.page_id;
+    let stale = false;
+    saver
+      .flush()
+      .then(() => api.pageNeighbors(projectId, pageId))
+      .then((around) => {
+        if (!stale && around) setNeighbors({ pageId, around });
+      })
+      .catch(() => undefined); // context only: if it can't load, the bands just stay empty
+    return () => {
+      stale = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, current?.page_id]);
+  const around = neighbors && current && neighbors.pageId === current.page_id ? neighbors.around : undefined;
 
   // A one-shot measurement in onLoad used to set imgRenderedSize --
   // confirmed wrong in practice: a dynamically-sized flex layout isn't
@@ -2358,6 +2426,9 @@ export default function TranscriptionReview() {
     renderedPitch !== null
       ? Math.min(MAX_FONT_PX, Math.max(MIN_FONT_PX, Math.floor((renderedPitch - LINE_PADDING_BLOCK * 2) / LINE_HEIGHT_RATIO)))
       : MAX_FONT_PX;
+  // One line's worth of room above and below both the scan and the lines,
+  // the same on both sides so the lines stay level with the scan.
+  const bandHeight = Math.max(24, Math.round(renderedPitch ?? 0));
 
   if (!projectId) return null;
 
@@ -2537,6 +2608,7 @@ export default function TranscriptionReview() {
                 were both basically on the right word, just not flush with
                 it the way they should have been. */}
             <OriginalProblemAlert page={current} imageFailed={imgFailedFor === current.page_id} />
+            <Box h={bandHeight} />
             <Box pos="relative">
               <img
                 ref={imgRef}
@@ -2586,6 +2658,7 @@ export default function TranscriptionReview() {
                   ) : null
                 )}
             </Box>
+            <Box h={bandHeight} />
           </Box>
 
           {/* Scrolls horizontally, not wrapping -- a line's text never
@@ -2602,6 +2675,7 @@ export default function TranscriptionReview() {
               settings), which made the fact that a line could be
               scrolled at all easy to miss entirely. */}
           <ScrollArea type="always" scrollbars="x" style={{ flex: 1 }}>
+          <NeighborBand neighbor={around === undefined ? undefined : around.previous} where="before" height={bandHeight} />
           <Box
             pos="relative"
             style={{ minHeight: imgRenderedSize?.h ?? undefined }}
@@ -2665,6 +2739,7 @@ export default function TranscriptionReview() {
               );
             })}
           </Box>
+          <NeighborBand neighbor={around === undefined ? undefined : around.next} where="after" height={bandHeight} />
           </ScrollArea>
           </Group>
           </Stack>

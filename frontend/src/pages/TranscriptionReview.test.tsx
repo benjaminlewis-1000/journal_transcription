@@ -52,6 +52,8 @@ describe("TranscriptionReview", () => {
     vi.mocked(api.releasePageLease).mockResolvedValue({ ok: true });
     vi.mocked(api.releasePageLeaseBeacon).mockReturnValue(undefined);
     vi.mocked(api.updatePageText).mockResolvedValue({ ok: true });
+    vi.mocked(api.pageNeighbors).mockReset();
+    vi.mocked(api.pageNeighbors).mockResolvedValue({ previous: null, next: null });
   });
 
   it("opens a queued page and shows its lines with the flagged word highlighted", async () => {
@@ -327,6 +329,65 @@ describe("TranscriptionReview", () => {
         false, "v1"
       )
     );
+  });
+
+  it("shows the end of the previous page and the start of the next one, read-only, around the lines", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    vi.mocked(api.pageNeighbors).mockResolvedValue({
+      previous: { page_seq: 38, text: "so I had to get it removed. When", cut: true, source: "reviewed" },
+      next: { page_seq: 40, text: "the Spirit. I had such", cut: true, source: "ocr" },
+    });
+
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    expect(await screen.findByText("page 38 ends: …so I had to get it removed. When")).toBeInTheDocument();
+    expect(screen.getByText("page 40 begins: the Spirit. I had such… (rough reading by Vision OCR)")).toBeInTheDocument();
+    expect(within(screen.getByTestId("neighbor-before")).queryByRole("button")).toBeNull(); // nothing to click or edit
+  });
+
+  it("says when there's no page before, or the next one isn't transcribed yet", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    vi.mocked(api.pageNeighbors).mockResolvedValue({
+      previous: null,
+      next: { page_seq: 2, text: null, cut: false, source: "none" },
+    });
+
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    expect(await screen.findByText("(first page of this notebook)")).toBeInTheDocument();
+    expect(screen.getByText("page 2: not transcribed yet")).toBeInTheDocument();
+  });
+
+  it("fetches the neighbouring words only once the page just left has finished saving", async () => {
+    // So a just-edited last line (a removed page number, say) shows as it
+    // is now, not as the server had it a moment ago.
+    const page2: ReviewPage = { ...PAGE, page_id: "pg2", lines: [{ n: 1, text: "a different page", new_paragraph: true, y: null }], flags: [] };
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5" },
+    ]);
+    vi.mocked(api.getPage).mockImplementation((_projectId, pageId) => Promise.resolve(pageId === "pg2" ? page2 : PAGE));
+    let finishSave!: () => void;
+    vi.mocked(api.updatePageText).mockImplementation(() => new Promise((resolve) => (finishSave = () => resolve({ ok: true }))));
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await user.click(await screen.findByText("second line"));
+    const input = await screen.findByDisplayValue("second line");
+    await user.clear(input);
+    await user.type(input, "edited second line");
+    await openQueuePage(/pg2/);
+    await screen.findByText("a different page");
+    await waitFor(() => expect(api.updatePageText).toHaveBeenCalled());
+
+    expect(api.pageNeighbors).not.toHaveBeenCalledWith("p1", "pg2");
+    finishSave();
+    await waitFor(() => expect(api.pageNeighbors).toHaveBeenCalledWith("p1", "pg2"));
   });
 
   it("auto-saves an edited line on unmount, when navigating away from the Review route entirely", async () => {
