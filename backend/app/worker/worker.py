@@ -1,5 +1,6 @@
-"""Background worker: polls batches, runs splits, OCR (phase 2) and
-stitching without blocking the UI. Also runs the auto-discovery watcher
+"""Background worker: checks originals, picks up new scans and scores their
+splits, submits ready pages for transcription and collects the results,
+and runs Vision OCR, all without blocking the UI. Also runs the auto-discovery watcher
 for projects configured with it, picking up new scans as they land —
 e.g. while Grandpa's journals are being scanned.
 

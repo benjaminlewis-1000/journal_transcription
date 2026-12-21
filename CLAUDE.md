@@ -406,8 +406,10 @@ table list itself:
   view should too, rather than sorting entries itself (audit #13).
 - Date resolution is `header` (read from the page) / `inferred` (inherits
   the previous entry's date) / `manual` (human-set, never auto-overwritten).
-  Fixing a header date must call `reflow_inferred_dates`
-  (`app/services/dates.py`) to re-propagate dates after it.
+  Fixing a date needs nothing extra: stitch fills `inferred` dates
+  forward itself on every rebuild (stopping at a gap), and a review-screen
+  save re-stitches. (`reflow_inferred_dates`, which this rule used to
+  name, had no callers and was removed 2026-12-21.)
 
 **Never do slow work while holding SQLite's write lock** (audit #11).
 The first flush or write of a transaction takes the database's one write
@@ -524,9 +526,8 @@ since they share the data volume). One file is global
 (`settings_overrides.json`, for `GLOBAL_FIELDS`); one per admin
 (`settings/<user_id>.json`, for `PER_ADMIN_FIELDS` — see the multi-admin
 note above). This keeps the same trust boundary the app already had
-(secrets on disk, not in SQLite) while still giving a real UI. The three
-bootstrap fields (`journal_secret_key`, `journal_data_dir`,
-`journal_database_url`) are excluded from both whitelists since they have
+(secrets on disk, not in SQLite) while still giving a real UI. The two
+bootstrap fields (`journal_data_dir`, `journal_database_url`) are excluded from both whitelists since they have
 to exist before any overrides file's own location is even known. Being in
 a whitelist only means an overrides file *may* set a field; what the web
 UI can change is `SettingsUpdate` (`app/schemas.py`, `extra="forbid"`).

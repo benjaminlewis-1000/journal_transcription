@@ -6,7 +6,7 @@ hand before first bringing the stack up, or — once it's running — through
 settings page writes to the same files/paths these instructions describe,
 takes effect immediately with no restart, and is what the app's own setup
 banner links to when something's missing. The handful of bootstrap values
-below (`JOURNAL_SECRET_KEY`, `JOURNAL_DATA_DIR`, `JOURNAL_DATABASE_URL`)
+below (`JOURNAL_DATA_DIR`, `JOURNAL_DATABASE_URL`)
 are the exception — they have to exist before the app can even start, so
 they're `.env`-only.
 

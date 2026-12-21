@@ -1,9 +1,9 @@
 """Google Vision OCR for word-level boxes and a second confidence signal,
 run right after a split is approved (see the worker's `run_vision_ocr_pending`).
 Its words are stored as-is, as one list on the run (`OcrRun.words`, each
-word tagged with Vision's paragraph number); fuzzy-aligning them to Claude's transcription per line to
-feed `app/services/flagging.py`'s disagreement check is a later step, not
-done here.
+word tagged with Vision's paragraph number). They place each transcribed
+line and flagged word on the page picture for the review screen (see
+`app/services/pages_review.py`); they don't create flags.
 
 Uses the exact same credential as Drive access (`drive_client.
 get_shared_credentials`) -- one Google Cloud project/service account for

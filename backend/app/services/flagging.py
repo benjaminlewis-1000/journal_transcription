@@ -1,8 +1,9 @@
-"""Decides which spans go to the review queue. A span is flagged if any of:
-
-1. The model listed it in `uncertain`.
-2. Two readings disagree (two models' transcriptions diffed with difflib).
-3. Phase 2: Google Vision gave the word low confidence or read it differently.
+"""Decides which spans go to the review queue. A span is flagged if
+the model listed it in `uncertain` (or `awkward`, `struck`,
+`non_english`; see TRANSCRIPTION_PROMPT). Comparing two models' readings and
+Vision's confidence were planned here once and never wired in; Vision's
+words are used to place lines and flags on the picture instead (see
+pages_review.py).
 
 A date's weekday-vs-calendar consistency check used to live here, keyed to
 the old page-level `date_header` field -- it's now part of
@@ -12,11 +13,8 @@ separate structured field this module needs to know about.
 """
 from __future__ import annotations
 
-import difflib
 import re
 from dataclasses import dataclass, field
-
-VISION_CONFIDENCE_THRESHOLD = 0.75
 
 # The model marks a strikethrough's location inline in the line's own text
 # with a bracketed placeholder -- confirmed variants across real pages:
@@ -118,38 +116,6 @@ def _struck_flags(page_json: dict) -> list[FlaggedSpan]:
     return spans
 
 
-def flags_from_disagreement(lines_a: list[dict], lines_b: list[dict]) -> list[FlaggedSpan]:
-    """Compares two models' `lines` arrays line-by-line with difflib; any
-    line where the texts differ is flagged. Both inputs are a page's
-    `lines` list (each `{"n": int, "text": str}`).
-    """
-    by_n_a = {l["n"]: l["text"] for l in lines_a}
-    by_n_b = {l["n"]: l["text"] for l in lines_b}
-    flagged = []
-    for n, text_a in by_n_a.items():
-        text_b = by_n_b.get(n)
-        if text_b is None:
-            continue
-        ratio = difflib.SequenceMatcher(None, text_a, text_b).ratio()
-        if ratio < 0.98:
-            flagged.append(
-                FlaggedSpan(line=n, text=text_a, reason=f"model disagreement (vs: {text_b!r})", source="disagreement")
-            )
-    return flagged
-
-
-def flags_from_vision(ocr_words: list[dict]) -> list[FlaggedSpan]:
-    """Phase 2 stub: expects word dicts with `text`, `confidence`, `line`.
-    Not wired into the pipeline until Vision OCR (app/services/vision_ocr.py)
-    is implemented.
-    """
-    return [
-        FlaggedSpan(line=w["line"], text=w["text"], reason="low Vision OCR confidence", source="vision")
-        for w in ocr_words
-        if w.get("confidence", 1.0) < VISION_CONFIDENCE_THRESHOLD
-    ]
-
-
 def _split_cross_line_flag(flag: FlaggedSpan, lines_by_n: dict[int, str]) -> list[FlaggedSpan]:
     """The model transcribes physical line breaks, but doesn't always
     flag `uncertain`/`awkward`/`non_english` text within just one line's
@@ -203,9 +169,7 @@ def _split_cross_line_flag(flag: FlaggedSpan, lines_by_n: dict[int, str]) -> lis
 def _split_cross_line_flags(flags: list[FlaggedSpan], page_json: dict) -> list[FlaggedSpan]:
     # Struck-through text is already anchored to an inline placeholder
     # token that's always found within its own line (see _struck_flags),
-    # and a disagreement flag's text is a whole line's text by
-    # construction -- neither can be a cross-line phrase, so both are
-    # left alone.
+    # so it can't be a cross-line phrase and is left alone.
     lines_by_n = {l["n"]: l["text"] for l in page_json.get("lines", [])}
     result = []
     for f in flags:
@@ -216,9 +180,5 @@ def _split_cross_line_flags(flags: list[FlaggedSpan], page_json: dict) -> list[F
     return result
 
 
-def collect_flags(page_json: dict, disagreement_json: dict | None = None) -> list[FlaggedSpan]:
-    flags = flags_from_model_output(page_json)
-    flags = _split_cross_line_flags(flags, page_json)
-    if disagreement_json:
-        flags += flags_from_disagreement(page_json.get("lines", []), disagreement_json.get("lines", []))
-    return flags
+def collect_flags(page_json: dict) -> list[FlaggedSpan]:
+    return _split_cross_line_flags(flags_from_model_output(page_json), page_json)

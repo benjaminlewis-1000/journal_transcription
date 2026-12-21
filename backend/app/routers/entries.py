@@ -91,10 +91,12 @@ def export_notebook(
         path = export_service.export_markdown(db, notebook, out_dir / f"{notebook.label}.md")
     elif format == "epub":
         path = export_service.export_epub(db, notebook, out_dir / f"{notebook.label}.epub", edition=edition)
-    elif format == "html":
-        path = export_service.export_html(db, notebook, out_dir / f"{notebook.label}.html")
-    elif format == "pdf":
-        path = export_service.export_pdf(db, notebook, out_dir / f"{notebook.label}.pdf")
+    elif format in ("html", "pdf"):
+        export = export_service.export_html if format == "html" else export_service.export_pdf
+        try:
+            path = export(db, notebook, out_dir / f"{notebook.label}.{format}")
+        except NotImplementedError as exc:  # placeholders for now: a clear answer, not a 500
+            raise HTTPException(status_code=501, detail=str(exc))
     else:
         raise HTTPException(status_code=400, detail=f"unknown format {format}")
 

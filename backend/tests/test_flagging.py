@@ -1,9 +1,4 @@
-from app.services.flagging import (
-    collect_flags,
-    flags_from_disagreement,
-    flags_from_model_output,
-    flags_from_vision,
-)
+from app.services.flagging import collect_flags, flags_from_model_output
 
 
 def test_flags_from_model_output_reads_uncertain_list():
@@ -89,49 +84,13 @@ def test_flags_from_model_output_reads_non_english_list():
     assert flags[0].lang == "pt"
 
 
-def test_flags_from_disagreement_catches_differing_lines():
-    lines_a = [{"n": 1, "text": "called Danni"}, {"n": 2, "text": "unchanged line"}]
-    lines_b = [{"n": 1, "text": "called Dani"}, {"n": 2, "text": "unchanged line"}]
-    flags = flags_from_disagreement(lines_a, lines_b)
-    assert [f.line for f in flags] == [1]
-
-
-def test_flags_from_vision_only_flags_low_confidence():
-    words = [{"line": 1, "text": "ok", "confidence": 0.95}, {"line": 2, "text": "bad", "confidence": 0.4}]
-    flags = flags_from_vision(words)
-    assert len(flags) == 1
-    assert flags[0].text == "bad"
-
-
-def test_flags_from_vision_threshold_is_exclusive():
-    # Exactly at the threshold is NOT flagged (`confidence < threshold`);
-    # anything even slightly below is.
-    from app.services.flagging import VISION_CONFIDENCE_THRESHOLD
-
-    words = [
-        {"line": 1, "text": "at_threshold", "confidence": VISION_CONFIDENCE_THRESHOLD},
-        {"line": 2, "text": "just_below", "confidence": VISION_CONFIDENCE_THRESHOLD - 0.01},
-    ]
-    flags = flags_from_vision(words)
-    assert [f.text for f in flags] == ["just_below"]
-
-
-def test_flags_from_vision_defaults_missing_confidence_to_fully_trusted():
-    # A word dict with no `confidence` key at all should not be flagged.
-    flags = flags_from_vision([{"line": 1, "text": "no_confidence_field"}])
-    assert flags == []
-
-
-def test_collect_flags_combines_all_sources():
+def test_collect_flags_returns_the_models_own_flags():
     page_json = {
         "uncertain": [{"line": 1, "text": "x", "alts": [], "reason": "unclear"}],
         "lines": [{"n": 1, "text": "x"}, {"n": 2, "text": "a"}],
     }
-    disagreement = {"lines": [{"n": 2, "text": "b"}]}
-    flags = collect_flags(page_json, disagreement)
-    reasons = [f.reason for f in flags]
-    assert any("unclear" in r for r in reasons)
-    assert any("disagreement" in r for r in reasons)
+    flags = collect_flags(page_json)
+    assert [(f.line, f.text, f.reason) for f in flags] == [(1, "x", "unclear")]
 
 
 def test_collect_flags_splits_a_phrase_that_straddles_a_line_break():

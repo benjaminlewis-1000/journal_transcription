@@ -1,5 +1,5 @@
-"""Export formats. Markdown and EPUB are phase 1; HTML/PDF are phase 2
-stubs. Every export rebuilds from the current `entries` table, so it's
+"""Export formats. Markdown and EPUB work; HTML and PDF are kept as
+placeholders, not built yet (export design is still being worked out). Every export rebuilds from the current `entries` table, so it's
 always in sync with the latest stitch, and takes its entries in the same
 reading order as the reading screen (`entry_order.notebook_entries`).
 """
@@ -135,8 +135,8 @@ def _entry_pages_html(book: epub.EpubBook, pages_by_id: dict[str, Page], seq_by_
 
 
 def export_html(db: Session, notebook: Notebook, out_path: Path) -> Path:
-    raise NotImplementedError("HTML export is a phase 2 feature")
+    raise NotImplementedError("HTML export isn't built yet")
 
 
 def export_pdf(db: Session, notebook: Notebook, out_path: Path) -> Path:
-    raise NotImplementedError("PDF export is a phase 2 feature")
+    raise NotImplementedError("PDF export isn't built yet")

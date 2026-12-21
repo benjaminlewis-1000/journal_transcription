@@ -1,7 +1,7 @@
 """Two interchangeable transcription engines that write the same JSON shape
 per page (see TRANSCRIPTION_PROMPT / the output schema below). Which one to
-use is a `batches` row setting, decided by the benchmark in
-app/services/benchmark.py, not hardcoded here.
+run is each project's admin's `journal_default_engine` setting (see
+app/services/batch_submit.py), not hardcoded here.
 
 Engine A: Anthropic Message Batches API — bulk, paid, 50% off standard
   pricing, results within ~an hour (max 24h), 256MB payload cap per batch.

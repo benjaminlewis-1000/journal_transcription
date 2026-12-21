@@ -169,7 +169,7 @@ def pages_with_seq_for_notebook(db: Session, notebook_id: str) -> list[tuple[Pag
     a pointer's seq is only valid *within this notebook*, and writing it
     onto the page's own mapped `seq` column would silently corrupt that
     page's real primary ordering the next time anything commits. Every
-    caller that needs "this notebook's page order" (stitch.py, dates.py,
+    caller that needs "this notebook's page order" (stitch.py,
     entries.py, export.py) must go through this, carrying the seq
     alongside the page rather than reading `page.seq` directly once a
     pointer page might be in the mix.

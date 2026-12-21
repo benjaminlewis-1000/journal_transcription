@@ -157,9 +157,31 @@ def test_export_epub_text_edition_never_embeds_images(db_session, tmp_path):
         assert not any(n.endswith(".jpg") for n in z.namelist())
 
 
-def test_export_html_and_pdf_are_explicit_phase2_stubs(db_session, tmp_path):
+def test_export_html_and_pdf_are_explicit_placeholders(db_session, tmp_path):
     notebook = _build_notebook_with_two_entries(db_session)
     with pytest.raises(NotImplementedError):
         export_service.export_html(db_session, notebook, tmp_path / "nb03.html")
     with pytest.raises(NotImplementedError):
         export_service.export_pdf(db_session, notebook, tmp_path / "nb03.pdf")
+
+
+@pytest.mark.parametrize("fmt", ["html", "pdf"])
+def test_asking_for_html_or_pdf_says_not_built_yet_instead_of_crashing(client, db_session, monkeypatch, tmp_path, fmt):
+    from app.config import Settings
+    from tests.conftest import auth_headers
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    headers = auth_headers("root", "journal-admins")
+    project_id = client.post(
+        "/projects",
+        json={"name": "M", "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+        headers=headers,
+    ).json()["id"]
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb")
+    db_session.add(notebook)
+    db_session.commit()
+
+    resp = client.post(f"/projects/{project_id}/notebooks/{notebook.id}/export?format={fmt}", headers=headers)
+
+    assert resp.status_code == 501
+    assert "isn't built yet" in resp.json()["detail"]

@@ -12,7 +12,6 @@ class Settings(BaseSettings):
     # Bootstrap-only: needed before the data dir (and so the overrides file
     # inside it) can even be located, so these are never admin-editable --
     # they only ever come from the environment / .env.
-    journal_secret_key: str = "change-me"
     journal_data_dir: str = "/data"
     journal_database_url: str = "sqlite:////data/journal.db"
 

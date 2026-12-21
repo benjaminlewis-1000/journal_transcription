@@ -244,9 +244,8 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
         entries.append(flush(open_entry))
 
     # Forward-fill: an "inferred" entry (no marker of its own) picks up
-    # the most recent manual-dated entry's date, same propagation
-    # dates.py's reflow_inferred_dates used to do from the outside --
-    # done here instead since entries are rebuilt from scratch on every
+    # the most recent manual-dated entry's date -- done here, as part of
+    # the rebuild, since entries are rebuilt from scratch on every
     # stitch anyway, in the same page order they're flushed in.
     #
     # Stops cold at a gap (see `follows_gap`): confirmed on a real page
