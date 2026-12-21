@@ -23,19 +23,23 @@ from __future__ import annotations
 import json
 import logging
 import os
+import time
 from datetime import datetime, timedelta
 
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
-from app.models import Batch, Notebook, Page, Project, Run, Scan
+from app.models import Batch, CliCallLog, Notebook, Page, Project, Run, Scan
 from app.services.cli_usage import check_cli_usage_caps, record_cli_call
 from app.services.notebook_pages import notebook_membership_clause, project_membership_clause
 from app.services.originals_check import mark_missing
 from app.services.page_image import OriginalMissingError
 from app.services.transcribe import (
     BatchEngine,
+    CliCallError,
     CliEngine,
+    CliUnreachableError,
     PageInput,
     UsageLimitError,
     require_transcription_enabled,
@@ -196,12 +200,16 @@ def _gather_submittable_pages(
         query = query.filter(notebook_membership_clause(db, notebook_id))
     if scan_ids:
         query = query.filter(Scan.id.in_(scan_ids))
-    pages = query.order_by(Page.created_at.asc()).all()
+    # A page that has already failed goes to the back of the line, so it
+    # can't hold up every page behind it while it uses up its attempts
+    # (audit #9). Transcription order means nothing else: every result
+    # attaches back to its page by id.
+    pages = query.order_by(Page.transcription_attempts.asc(), Page.created_at.asc()).all()
     missing_scan_ids = sorted(set(scan_ids) - {p.scan_id for p in pages}) if scan_ids else []
     if not pages:
         return [], {"pages": 0}, missing_scan_ids
 
-    oldest_age = datetime.utcnow() - pages[0].created_at
+    oldest_age = datetime.utcnow() - min(p.created_at for p in pages)
     aged_past_hold = oldest_age >= timedelta(hours=MAX_HOLD_HOURS)
     below_threshold = enforce_min_pages and len(pages) < settings.batch_min_pages
 
@@ -252,7 +260,7 @@ def submit_ready_pages(
     if held is not None:
         return {"batches": [], **held}
 
-    oldest_age = datetime.utcnow() - pages[0].created_at
+    oldest_age = datetime.utcnow() - min(p.created_at for p in pages)
     aged_past_hold = oldest_age >= timedelta(hours=MAX_HOLD_HOURS)
     below_threshold = len(pages) < settings.batch_min_pages
 
@@ -316,15 +324,18 @@ def submit_ready_pages_via_cli(
     usage-limit error -- a human explicitly running `submit --engine
     cli` already means "go until you can't").
 
-    Stops early (without error) on the first UsageLimitError -- every
-    page up to that point is already committed, and whatever's left over
-    stays `ready` for the next call (or the next tick) to pick up, same
-    resume-cleanly behavior the CLI command has always had. A page whose
-    response fails to parse is skipped rather than aborting the rest of
-    the run, counting against its own retry limit the same as any
-    other transcription failure (see record_transcription_failure) --
-    `ready` again if it's still got attempts left, `errored` once it
-    doesn't.
+    How it stops (audit #9), so that no failure can use calls over and
+    over:
+    - a usage limit: stops, and the worker waits it out;
+    - claude_cli unreachable (`unreachable`): nothing was sent, so the
+      page isn't charged an attempt; stops, and the next tick tries again;
+    - any other failure means a call went out, or may have, and failed.
+      The page gets an attempt counted (record_transcription_failure:
+      back of the line, `errored` after MAX_TRANSCRIPTION_ATTEMPTS) and
+      the run moves on, until MAX_CLI_FAILURES_IN_A_ROW in a row, which
+      stops it with `credential_error` set, for the worker to pause on.
+    Every page done before a stop is already committed; the rest stay
+    `ready`.
 
     `check_enabled=False` skips the transcription_enabled gate entirely
     -- only the CLI command's own `--ignore-enabled-gate` (one explicit,
@@ -346,14 +357,18 @@ def submit_ready_pages_via_cli(
     if max_pages is not None:
         pages = pages[:max_pages]
 
-    cli_engine = CliEngine(project.credential_owner_id)
+    owner_id = project.credential_owner_id
+    cli_engine = CliEngine(owner_id)
+    failures_in_a_row = settings.cli_failures_in_a_row or 0
     done = 0
     skipped = 0
     usage_limit_hit = False
     credential_error = None
+    unreachable = None
+    last_failure = None
     cap_hit = None
     for page in pages:
-        cap_hit = check_cli_usage_caps(db, project.credential_owner_id, settings)
+        cap_hit = check_cli_usage_caps(db, owner_id, settings)
         if cap_hit:
             break
         # The picture is made first, outside the call below: a missing
@@ -368,53 +383,55 @@ def submit_ready_pages_via_cli(
             db.commit()
             skipped += 1
             continue
+        # Every call that went out counts against the admin's own caps
+        # (cli_usage.py), whether it worked or not: a failed call still
+        # used a turn. One that never left (CliUnreachableError) doesn't.
+        failure = None
         try:
             result = cli_engine.transcribe_one(page_input, model=model)
+        except CliUnreachableError as exc:
+            # Nothing was sent, so nothing was used and it isn't this
+            # page's fault. Stop; the next tick tries again.
+            unreachable = str(exc)
+            break
         except UsageLimitError:
+            record_cli_call(db, owner_id)
             usage_limit_hit = True
             break
-        except RuntimeError as exc:
-            # Confirmed live: a stale/missing credential (claude -p's
-            # "Not logged in" response) used to propagate straight out of
-            # this loop and crash the whole call -- for the worker's
-            # auto-submit tick, an uncaught exception here meant it never
-            # even reached its own except block cleanly, retrying the
-            # exact same first page every tick, forever, while the other
-            # 15+ ready pages behind it never got a chance. Since this
-            # error means every subsequent page will fail the same way
-            # (same credential, same owner), stop here rather than
-            # looping through the rest one at a time.
-            credential_error = str(exc)
-            break
-        except (json.JSONDecodeError, KeyError) as exc:
-            record_transcription_failure(page, f"claude -p response wasn't valid JSON: {exc}")
+        except Exception as exc:
+            # A call went out, or may have, and failed: claude's own
+            # error, a timeout, claude_cli breaking mid-call, or an answer
+            # that isn't the JSON asked for. Before audit #9 anything but
+            # claude's own error escaped from here, and the same page was
+            # sent again every tick, forever.
+            failure = _cli_failure_reason(exc)
+        else:
+            try:
+                _save_cli_transcription(db, page, owner_id, model, result)
+            except Exception as exc:
+                _rollback(db)
+                failure = f"claude -p answered, but saving the answer failed: {exc!r}"
+
+        if failure is not None:
+            last_failure = failure
+            failures_in_a_row = _cli_call_failed(db, page, owner_id, failures_in_a_row, failure)
+            if failures_in_a_row >= MAX_CLI_FAILURES_IN_A_ROW:
+                credential_error = (
+                    f"claude -p failed {failures_in_a_row} times in a row, so it's paused until a check "
+                    f"succeeds. Last error: {failure}"
+                )
+                break
             skipped += 1
             continue
-        finally:
-            # Every attempt counts against the caps below, success or
-            # not -- a failed/skipped call still used a real turn
-            # against the admin's Pro/Max plan. Runs even on the break/
-            # continue above (finally always does), just not on the
-            # cap_hit check itself, which never called out at all.
-            record_cli_call(db, project.credential_owner_id)
 
-        # Imported here, not at module level: both pull in app.models
-        # (Span, PageText, ...) and app.services.pages_review pulls in
-        # app.models.OcrRun -- fine as ordinary top-level imports from
-        # most callers, but batch_submit is itself imported very early
-        # (the batches router, the worker, the CLI), so keeping these
-        # two lazy avoids having to reason about exact import order.
-        from app.services.pages_review import ensure_review_cache
-        from app.services.transcription_results import attach_transcription
-
-        run = Run(page_id=page.id, engine="cli", model=model or "default", raw_json=result)
-        db.add(run)
-        db.flush()
-        attach_transcription(db, page, run, result)
         done += 1
-        db.commit()
+        if failures_in_a_row:
+            failures_in_a_row = 0
+            _set_cli_failures_in_a_row(owner_id, 0)
         # Only safe once the transcription is actually committed -- see
         # app/services/pages_review.py's module docstring.
+        from app.services.pages_review import ensure_review_cache
+
         ensure_review_cache(db, page)
 
     return {
@@ -423,7 +440,89 @@ def submit_ready_pages_via_cli(
         "skipped": skipped,
         "usage_limit_hit": usage_limit_hit,
         "credential_error": credential_error,
+        "unreachable": unreachable,
+        "last_failure": last_failure,
         "cap_hit": cap_hit,
         "truncated": truncated,
         "missing_scan_ids": missing_scan_ids,
     }
+
+
+# claude -p calls that may each have used plan usage, failing one after
+# another with no page working in between: past this many, auto-submit
+# pauses (cli_credential_error) instead of trying page after page. A
+# failed page also goes to the back of the line (_gather_submittable_pages),
+# so one bad page alone doesn't trip this.
+MAX_CLI_FAILURES_IN_A_ROW = 3
+# A paid answer that fails to save (a busy database) gets this many tries,
+# this far apart, before it counts as a failed call.
+SAVE_ATTEMPTS = 2
+SAVE_RETRY_SECONDS = 5
+
+
+def _cli_failure_reason(exc: Exception) -> str:
+    if isinstance(exc, CliCallError):
+        return str(exc)
+    if isinstance(exc, (json.JSONDecodeError, KeyError)):
+        return f"claude -p response wasn't valid JSON: {exc}"
+    return f"claude -p call failed: {exc!r}"
+
+
+def _rollback(db: Session) -> None:
+    try:
+        db.rollback()
+    except Exception:
+        log.exception("rollback failed")
+
+
+def _set_cli_failures_in_a_row(owner_id: str | None, count: int) -> None:
+    if not owner_id:  # a legacy project with no owner has nowhere to keep it
+        return
+    from app.config import write_overrides
+
+    try:
+        write_overrides({"cli_failures_in_a_row": count}, owner_id)
+    except Exception:
+        log.exception("couldn't store the claude -p failures-in-a-row count for %s", owner_id)
+
+
+def _save_cli_transcription(db: Session, page: Page, owner_id: str | None, model: str | None, result: dict) -> None:
+    """Saves a claude -p answer and logs its call in one commit. The answer
+    has been paid for, so a busy database gets another try after a pause
+    rather than losing it and paying for the page again later."""
+    # Lazy: batch_submit is imported very early (the batches router, the
+    # worker, the CLI), and this pulls in more of app.models.
+    from app.services.transcription_results import attach_transcription
+
+    for attempt in range(1, SAVE_ATTEMPTS + 1):
+        try:
+            db.add(CliCallLog(owner_id=owner_id, called_at=datetime.utcnow()))
+            run = Run(page_id=page.id, engine="cli", model=model or "default", raw_json=result)
+            db.add(run)
+            db.flush()
+            attach_transcription(db, page, run, result)
+            db.commit()
+            return
+        except OperationalError:
+            db.rollback()
+            if attempt == SAVE_ATTEMPTS:
+                raise
+            log.warning("saving page %s's transcription failed; trying again in %d s", page.id, SAVE_RETRY_SECONDS)
+            time.sleep(SAVE_RETRY_SECONDS)
+
+
+def _cli_call_failed(db: Session, page: Page, owner_id: str | None, failures_in_a_row: int, reason: str) -> int:
+    """Counts a failed call: in a row first, in the settings file, so it
+    still counts when the database is what's failing; then against the
+    page, which parks it at "errored" after MAX_TRANSCRIPTION_ATTEMPTS."""
+    failures_in_a_row += 1
+    _set_cli_failures_in_a_row(owner_id, failures_in_a_row)
+    log.warning("claude -p failed on page %s (%d in a row): %s", page.id, failures_in_a_row, reason)
+    try:
+        db.add(CliCallLog(owner_id=owner_id, called_at=datetime.utcnow()))
+        record_transcription_failure(page, reason)
+        db.commit()
+    except Exception:
+        _rollback(db)
+        log.exception("couldn't record the failed claude -p call on page %s", page.id)
+    return failures_in_a_row

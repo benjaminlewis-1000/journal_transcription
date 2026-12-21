@@ -63,22 +63,25 @@ def check_setup(db: Session, user_id: str | None = None) -> list[SetupIssue]:
     if needs_google_credentials:
         issues.extend(_check_drive_credentials(settings, vision_enabled=settings.google_vision_enabled))
 
-    # Written by the worker (heartbeat phase and/or a real cli
-    # auto-submit attempt) the moment claude -p actually says this
-    # credential doesn't work -- surfaced here rather than only in
-    # worker logs, since a dead credential otherwise fails silently
-    # until an admin happens to notice nothing's transcribing. Cleared
-    # automatically the next time either check succeeds.
+    # Written by the worker when the heartbeat fails or several real
+    # transcriptions fail in a row (batch_submit.MAX_CLI_FAILURES_IN_A_ROW),
+    # which pauses cli auto-submit -- surfaced here rather than only in
+    # worker logs, since otherwise nothing transcribes and nobody knows
+    # why. Cleared the next time the heartbeat or "Check it works"
+    # succeeds. A bad login is only one cause (audit #9), so the steps
+    # cover both rather than guess from the message.
     if settings.cli_credential_error:
         issues.append(
             SetupIssue(
                 id="claude_cli_credential_inactive",
                 severity="error",
-                title="claude -p credential looks inactive",
+                title="claude -p transcription is paused",
                 detail=settings.cli_credential_error,
                 steps=[
-                    "Run `claude login` again on a real terminal (any machine).",
-                    "Upload the fresh ~/.claude/.credentials.json from Admin → Settings.",
+                    "If it says you're not logged in or the credential is invalid: run `claude login` again "
+                    "on a real terminal and upload the fresh ~/.claude/.credentials.json in Admin → Settings.",
+                    "Otherwise, fix what the message describes, then click \"Check it works\" in Admin → Settings "
+                    "(the daily check also lifts the pause). Until a page succeeds, one more failure pauses it again.",
                 ],
                 action={"label": "Open Settings", "to": "/admin/settings"},
             )

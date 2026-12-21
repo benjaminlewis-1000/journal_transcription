@@ -157,8 +157,10 @@ def submit(
                 elif result["pages"] == 0:
                     typer.echo("No pages ready to submit")
                 else:
-                    suffix = f", {result['skipped']} skipped (malformed response -- retry later)" if result["skipped"] else ""
-                    if result["usage_limit_hit"]:
+                    suffix = f", {result['skipped']} failed (each is retried, up to 3 tries; last error: {result['last_failure']})" if result["skipped"] else ""
+                    if result.get("unreachable"):
+                        typer.echo(f"Transcribed {result['done']}/{result['pages']} pages via claude -p{suffix} -- then: {result['unreachable']}")
+                    elif result["usage_limit_hit"]:
                         typer.echo(f"Transcribed {result['done']}/{result['pages']} pages via claude -p{suffix} -- hit Pro usage limit, resume later with the same command")
                     elif result.get("credential_error"):
                         typer.echo(f"Transcribed {result['done']}/{result['pages']} pages via claude -p{suffix} -- then: {result['credential_error']}")

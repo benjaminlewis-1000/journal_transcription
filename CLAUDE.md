@@ -474,7 +474,17 @@ least 2.1.197). So read every result through `transcribe.py`'s
 `cli_failure` / `is_usage_limit`, and record a check through
 `record_cli_check`, never with a substring test of your own. A usage limit
 must never land in `cli_credential_error`: that pauses cli auto-submit
-until someone clicks "Check it works". `claude_cli`'s Dockerfile doesn't
+until someone clicks "Check it works".
+
+**No claude -p failure may use calls over and over** (audit #9).
+`submit_ready_pages_via_cli` sorts every failure: `CliUnreachableError`
+(nothing was sent: no attempt counted, stop until the next tick), a usage
+limit, or anything else, which counts an attempt against the page and
+toward `MAX_CLI_FAILURES_IN_A_ROW`. Reaching that pauses auto-submit.
+A new failure path there must land in one of those, never escape the loop
+(an escape sends the same page again every tick). The in-a-row count
+lives in the settings file, not the database, so it still counts when the
+database is what's failing. `claude_cli`'s Dockerfile doesn't
 pin the `claude` version, so a rebuild can upgrade it (2.1.197 to 2.1.353
 on 2026-12-19). After one, check the limit wording again.
 

@@ -314,20 +314,32 @@ class CliEngine:
         lang_note = f" Expected languages: {', '.join(page.languages)}." if page.languages else ""
         prompt = TRANSCRIPTION_PROMPT + lang_note
 
+        # Which way a call fails decides whether it may have cost anything
+        # (audit #9): CliUnreachableError means nothing was sent;
+        # CliCallError means a call went out, or may have, and failed.
         with _shared_picture_file(page) as image_path:
-            resp = httpx.post(
-                f"{self._base_url}/transcribe",
-                json={"owner_id": self._owner_id, "prompt": prompt, "image_path": image_path, "model": model},
-                timeout=130,
-            )
-        resp.raise_for_status()
+            try:
+                resp = httpx.post(
+                    f"{self._base_url}/transcribe",
+                    json={"owner_id": self._owner_id, "prompt": prompt, "image_path": image_path, "model": model},
+                    timeout=130,
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+                raise CliUnreachableError(f"couldn't reach claude_cli: {exc!r}") from exc
+            except httpx.HTTPError as exc:
+                # Sent, but no answer came back (a read timeout, a dropped
+                # connection): claude may well have run.
+                raise CliCallError(f"claude -p call for {page.page_id} didn't finish: {exc!r}") from exc
+        if resp.status_code != 200:
+            # claude_cli answers 500 when claude runs past its own 120 s limit.
+            raise CliCallError(f"claude_cli answered {resp.status_code} for {page.page_id}: {resp.text[:300]}")
         result = resp.json()
 
         failure = cli_failure(result)
         if failure is not None:
             if is_usage_limit(failure):
                 raise UsageLimitError(failure)
-            raise RuntimeError(f"claude -p failed for {page.page_id}: {failure}")
+            raise CliCallError(f"claude -p failed for {page.page_id}: {failure}")
 
         # `--output-format json` wraps the actual response in a CLI
         # metadata envelope ({"result": "...", "usage": {...}, "total_cost_usd": ...,
@@ -435,3 +447,16 @@ class UsageLimitError(RuntimeError):
     Callers should stop the chunk cleanly and resume later without losing
     progress on pages already processed.
     """
+
+
+class CliUnreachableError(Exception):
+    """CliEngine couldn't reach the claude_cli service, so no claude -p
+    call was made and nothing was used up. Not the page's fault: callers
+    stop and try again later without counting it against the page."""
+
+
+class CliCallError(RuntimeError):
+    """A claude -p call went out (or may have) and failed: claude reported
+    an error, it timed out, or claude_cli broke mid-call. It may have used
+    plan usage, so callers count it against the page and stop after a few
+    in a row (see batch_submit.MAX_CLI_FAILURES_IN_A_ROW)."""

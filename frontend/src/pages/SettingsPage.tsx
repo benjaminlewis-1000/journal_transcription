@@ -374,9 +374,9 @@ export default function SettingsPage() {
         )}
         {settings.cli_credential_error && (
           <Text size="sm" c="red">
-            Inactive as of the last check: {settings.cli_credential_error}. Auto-submit is paused for any project
-            using this engine until it's fixed by re-uploading the credential below -- it does not fall back to the
-            Batch API (that only ever runs when explicitly chosen).
+            Paused: {settings.cli_credential_error}. Auto-submit for projects using this engine waits until "Check
+            it works" (or the daily check) succeeds -- re-upload the credential below if it's a login problem. It
+            never falls back to the Batch API (that only ever runs when explicitly chosen).
           </Text>
         )}
         {settings.claude_credentials_present && (

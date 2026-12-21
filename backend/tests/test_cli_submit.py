@@ -266,12 +266,13 @@ def test_submit_cli_engine_stops_cleanly_on_credential_error_instead_of_crashing
     which isn't UsageLimitError or a JSON/KeyError -- it used to escape
     this loop entirely and crash the whole submit call (and, in the
     worker's auto-submit tick, the same page every 60s forever, with the
-    rest of the backlog never getting a turn). It should instead stop
-    cleanly, same shape as a usage-limit hit, leaving every untried page
-    `ready` for the next attempt.
+    rest of the backlog never getting a turn). Since audit #9 each failed
+    call counts one attempt against its page, which stays `ready` until
+    it has used them all, and the reason is shown.
     """
     import cli
 
+    monkeypatch.setattr("app.config.write_overrides", lambda *a, **k: None)
     project, page1 = _make_project_with_ready_page(db_session, tmp_path)
     notebook_id = page1.notebook_id
     img_path2 = tmp_path / "p1.jpg"
@@ -305,8 +306,8 @@ def test_submit_cli_engine_stops_cleanly_on_credential_error_instead_of_crashing
 
     db_session.refresh(page1)
     db_session.refresh(page2)
-    assert page1.status == "ready"
-    assert page2.status == "ready"
+    assert (page1.status, page1.transcription_attempts) == ("ready", 1)
+    assert (page2.status, page2.transcription_attempts) == ("ready", 1)
     assert "Not logged in" in capsys.readouterr().out
 
 

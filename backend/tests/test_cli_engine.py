@@ -23,7 +23,7 @@ from app.services.transcribe import CliEngine, PageInput, UsageLimitError
 
 def _fake_resp(stdout="", stderr="", returncode=0):
     body = {"stdout": stdout, "stderr": stderr, "returncode": returncode}
-    return SimpleNamespace(json=lambda: body, raise_for_status=lambda: None)
+    return SimpleNamespace(status_code=200, json=lambda: body, text="")
 
 
 def _engine(monkeypatch, tmp_path):

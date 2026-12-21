@@ -266,14 +266,18 @@ def run_batch_auto_submit(db) -> None:
                         result["skipped"],
                         result["usage_limit_hit"],
                     )
+                if result.get("unreachable"):
+                    # Nothing was sent, so it cost nothing: just try again next tick.
+                    log.warning("claude_cli unreachable for project %s, trying again next tick: %s", project.name, result["unreachable"])
                 if result.get("credential_error"):
-                    # Logged once per tick, not raised -- a bad/expired
-                    # credential is an admin-fixable config problem, not a
-                    # worker crash, and every page behind it will fail the
-                    # same way until it's re-uploaded, so there's nothing
-                    # to gain by retrying sooner than the next tick.
+                    # Several claude -p calls failed in a row (see
+                    # batch_submit.MAX_CLI_FAILURES_IN_A_ROW): a broken
+                    # credential, or something else every page is hitting.
+                    # Pause until the heartbeat or "Check it works" says
+                    # claude -p works, rather than spend a call on every
+                    # page; the admin banner shows the reason.
                     log.warning(
-                        "claude -p credential error for project %s, pausing this project's cli auto-submit until fixed: %s",
+                        "pausing claude -p auto-submit for project %s until a check succeeds: %s",
                         project.name,
                         result["credential_error"],
                     )

@@ -116,6 +116,14 @@ class Settings(BaseSettings):
     # since been cleared by a successful probe. See
     # run_batch_auto_submit's cooldown/probe logic in worker.py.
     cli_usage_limit_hit_at: str | None = None
+    # Written by submit_ready_pages_via_cli, never by an admin: how many
+    # claude -p calls in a row have failed since the last page that
+    # worked. At batch_submit.MAX_CLI_FAILURES_IN_A_ROW it sets
+    # cli_credential_error, pausing auto-submit (audit #9). Only a page
+    # that works resets it, not "Check it works", so after a pause is
+    # lifted one more failure pauses again. Kept here rather than in the
+    # database so it still counts when the database is what's failing.
+    cli_failures_in_a_row: int = 0
 
     # Reuses whichever Drive credential is configured above (service
     # account or OAuth) -- see drive_client.get_shared_credentials -- not
@@ -173,6 +181,7 @@ PER_ADMIN_FIELDS = {
     "cli_usage_limit_hit_at",
     "cli_last_heartbeat_at",
     "cli_credential_error",
+    "cli_failures_in_a_row",
 }
 
 # Combined whitelist, kept for anything that just wants to validate a key
