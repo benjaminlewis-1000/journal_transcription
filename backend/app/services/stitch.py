@@ -28,6 +28,15 @@ retired. A page with one or more `DateMarker`s splits at each marker's
 single page can close out one entry and open one or more others, as many
 times as it has markers (the old "one date per page" assumption doesn't
 hold once a date change can land mid-page or recur several times on it).
+
+Where an entry runs onto the next page, the two are joined the same way
+lines are within a page: by the paragraph mark on the next page's first
+non-blank line (the mark the review screen shows and edits). "Continues"
+joins with a space; "new paragraph" with a paragraph break (a blank line).
+This used to follow the transcription's own `starts_mid_sentence` guess,
+which a reviewer can't edit and which disagreed with the mark on about 1
+page break in 10 (measured 2026-12-21): a line break inside a paragraph,
+or two paragraphs glued into one. Blank lines are skipped everywhere.
 """
 from __future__ import annotations
 
@@ -53,9 +62,10 @@ class _OpenEntry:
     # Each tuple is one page's contribution: (page_id, start_line,
     # end_line, text, joined_without_break) -- start_line/end_line are
     # None for a page (or the part of one) this entry covers in full.
-    # joined_without_break means this page's text picks up mid-sentence
-    # from the previous segment's (glued with a single space, not a
-    # line break) -- every page still gets its own tuple/EntryPage row
+    # joined_without_break means this page's text carries on the previous
+    # segment's paragraph (its first line isn't marked as starting a new
+    # one), so it's glued on with a single space, not a paragraph break
+    # -- every page still gets its own tuple/EntryPage row
     # and its own page_breaks entry regardless; only how the two texts
     # are visually joined differs. (Previously these got collapsed into
     # the *previous* segment's tuple, silently losing this page's own
@@ -111,11 +121,13 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
 
     def flush(entry: _OpenEntry) -> Entry:
         # Builds the joined text and assessment-only page-break offsets
-        # (see Entry.page_breaks) together, since a mid-sentence join
-        # (joined_without_break) changes both the same way: glued with
-        # a single space after stripping the boundary whitespace, not a
-        # "\n" -- the break still lands exactly where the new page's
-        # (lstripped) text begins either way.
+        # (see Entry.page_breaks) together, since how a page is joined
+        # (joined_without_break) changes both the same way: a page that
+        # carries on the paragraph is glued on with a single space after
+        # stripping the boundary whitespace; one that starts a new
+        # paragraph gets a paragraph break, the same "\n\n" as between
+        # paragraphs within a page. The break still lands exactly where
+        # the new page's text begins either way.
         text_so_far = entry.segments[0][3] if entry.segments else ""
         page_breaks = []
         for page_id, _start, _end, seg_text, joined in entry.segments[1:]:
@@ -124,9 +136,9 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
                 sep = " "
                 addition = seg_text.lstrip()
             else:
-                base = text_so_far
-                sep = "\n"
-                addition = seg_text
+                base = text_so_far.rstrip()
+                sep = "\n\n"
+                addition = seg_text.lstrip()
             page = pages_by_id.get(page_id)
             page_breaks.append({"offset": len(base) + len(sep), "page_seq": seq_by_id.get(page_id) if page else None})
             text_so_far = base + sep + addition
@@ -157,12 +169,12 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
             date_source="inferred",
         )
 
-    def merge_or_append(entry: _OpenEntry, page_id: str, start: float | None, end: float | None, text: str, mid_sentence: bool) -> None:
+    def merge_or_append(entry: _OpenEntry, page_id: str, start: float | None, end: float | None, text: str, continues: bool) -> None:
         # Always its own segment (and later its own EntryPage row/page-
-        # break) -- `joined` (mid_sentence here) only changes how flush()
+        # break) -- `joined` (continues here) only changes how flush()
         # joins this page's text to the previous segment's, not whether
         # this page gets tracked at all.
-        joined = bool(entry.segments and mid_sentence and start is None)
+        joined = bool(entry.segments and continues and start is None)
         entry.segments.append((page_id, start, end, text, joined))
 
     prev_seq: int | None = None
@@ -197,14 +209,13 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
             continue
         lines = effective_lines(page)
         markers = sorted(page.date_markers, key=lambda m: m.line_n)
-        page_json = _latest_page_json(page)
 
         if not markers:
             if open_entry is None:
                 open_entry = open_new(None)
                 open_entry.follows_gap = gap_pending
                 gap_pending = False
-            merge_or_append(open_entry, page.id, None, None, page_text.text, bool(page_json.get("starts_mid_sentence")))
+            merge_or_append(open_entry, page.id, None, None, page_text.text, _continues_paragraph(lines))
             continue
 
         # One or more markers on this page: slice the page's lines at
@@ -228,7 +239,7 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
                     open_entry.follows_gap = gap_pending
                     gap_pending = False
                 if text:
-                    merge_or_append(open_entry, page.id, start, end, text, bool(page_json.get("starts_mid_sentence")))
+                    merge_or_append(open_entry, page.id, start, end, text, _continues_paragraph(seg_lines))
             else:
                 marker = markers[i - 1]
                 open_entry = open_new(marker.date.isoformat())
@@ -290,11 +301,9 @@ def restitch_in_background(bind: Engine | Connection, notebook_ids: list[str]) -
                 logger.exception("re-stitching notebook %s after a review failed", notebook_id)
 
 
-def _latest_page_json(page: Page) -> dict:
-    """The run backing the accepted page_text, or {} if somehow missing."""
-    if page.text is None:
-        return {}
-    for run in page.runs:
-        if run.id == page.text.run_id:
-            return run.raw_json
-    return {}
+def _continues_paragraph(lines: list[dict]) -> bool:
+    """Whether these lines carry on the paragraph before them: their first
+    non-blank line isn't marked as starting a new paragraph (see the module
+    docstring)."""
+    first = next((line for line in lines if line["text"].strip()), None)
+    return first is not None and not first.get("new_paragraph")

@@ -82,7 +82,7 @@ def test_stitch_splits_a_single_page_into_multiple_entries(db_session):
 
     entries = stitch_notebook(db_session, notebook)
     assert [e.date.isoformat() for e in entries] == ["2010-03-25", "2010-03-26", "2010-03-27"]
-    assert entries[0].text == "Tail of yesterday.\nStill the 25th."
+    assert entries[0].text == "Tail of yesterday. Still the 25th."
     assert entries[1].text == "Now the 26th starts."
     assert entries[2].text == "And the 27th starts here."
 
@@ -156,8 +156,8 @@ def test_stitch_records_page_breaks_for_assessment(db_session):
 
     entries = stitch_notebook(db_session, notebook)
     assert len(entries) == 1
-    assert entries[0].text == "First page text.\nSecond page text."
-    assert entries[0].page_breaks == [{"offset": 17, "page_seq": 1}]  # right after "First page text.\n"
+    assert entries[0].text == "First page text. Second page text."
+    assert entries[0].page_breaks == [{"offset": 17, "page_seq": 1}]  # right after "First page text. "
 
 
 def test_stitch_page_breaks_are_empty_for_a_single_page_entry(db_session):
@@ -224,7 +224,7 @@ def test_stitch_does_not_split_consecutive_pages_with_no_gap(db_session):
     _add_page(db_session, notebook, 1, {"lines": [{"n": 1, "text": "Second page."}]}, "Second page.")
 
     entries = stitch_notebook(db_session, notebook)
-    assert [e.text for e in entries] == ["First page.\nSecond page."]
+    assert [e.text for e in entries] == ["First page. Second page."]
 
 
 def test_stitch_does_not_forward_fill_a_date_across_a_gap(db_session):
@@ -266,7 +266,7 @@ def test_stitch_resumes_forward_fill_once_a_real_marker_appears_again(db_session
     # still-open entry (same as any no-gap continuation) rather than
     # becoming a separate entry.
     assert [e.date for e in entries] == [date(2009, 6, 26), date(2009, 7, 2)]
-    assert entries[1].text == "New marker.\nContinues normally."
+    assert entries[1].text == "New marker. Continues normally."
 
 
 def test_stitch_forward_fills_normally_with_no_gap_involved(db_session):
@@ -279,7 +279,7 @@ def test_stitch_forward_fills_normally_with_no_gap_involved(db_session):
     entries = stitch_notebook(db_session, notebook)
     # No marker on page 1, no gap either -- just extends page 0's entry.
     assert [e.date for e in entries] == [date(2009, 6, 26)]
-    assert entries[0].text == "Dated.\nNo marker, right after."
+    assert entries[0].text == "Dated. No marker, right after."
 
 
 def test_stitch_is_idempotent_and_rebuilds_from_scratch(db_session):
@@ -374,7 +374,7 @@ def test_stitch_carries_an_entry_and_its_date_across_a_deferred_page(db_session)
     entries = stitch_notebook(db_session, notebook)
 
     assert len(entries) == 1
-    assert entries[0].text == "Before the doodle.\nAfter it."
+    assert entries[0].text == "Before the doodle. After it."
     assert entries[0].date == date(2010, 3, 25)
     assert {doodle.id, doodle2.id}.isdisjoint(ep.page_id for ep in entries[0].entry_pages)
     assert entries[0].page_breaks == [{"offset": 19, "page_seq": 3}]
@@ -392,3 +392,47 @@ def test_stitch_never_includes_a_deferred_page_even_if_it_was_reviewed(db_sessio
     entries = stitch_notebook(db_session, notebook)
 
     assert [e.text for e in entries] == ["Real text."]
+
+
+# Audit-era fix (2026-12-21): a page break is joined by the paragraph mark
+# on the next page's first non-blank line, the mark the review screen
+# shows and edits -- not the transcription's own starts_mid_sentence.
+def _two_page_entry(db, second_page_lines, starts_mid_sentence, edited_lines=None):
+    notebook = _setup_notebook(db)
+    p0 = _add_page(db, notebook, 0, {"lines": [{"n": 1, "text": "Church was pretty good."}]}, "Church was pretty good.")
+    _add_marker(db, p0, 1, "2009-06-26")
+    from app.services.pages_review import assemble_paragraph_text
+
+    p1 = _add_page(
+        db, notebook, 1, {"lines": second_page_lines, "starts_mid_sentence": starts_mid_sentence}, assemble_paragraph_text(second_page_lines)
+    )
+    if edited_lines is not None:
+        db.get(PageText, p1.id).lines_json = edited_lines
+        db.get(PageText, p1.id).text = assemble_paragraph_text(edited_lines)
+        db.flush()
+    (entry,) = stitch_notebook(db, notebook)
+    return entry
+
+
+def test_a_page_marked_as_continuing_the_paragraph_is_joined_with_a_space_whatever_the_transcription_guessed(db_session):
+    entry = _two_page_entry(db_session, [{"n": 1, "text": "So, down here...", "new_paragraph": False}], starts_mid_sentence=False)
+    assert entry.text == "Church was pretty good. So, down here..."  # was: a line break inside the paragraph
+
+
+def test_a_page_marked_as_a_new_paragraph_gets_a_paragraph_break_whatever_the_transcription_guessed(db_session):
+    entry = _two_page_entry(db_session, [{"n": 1, "text": "Literally a request.", "new_paragraph": True}], starts_mid_sentence=True)
+    assert entry.text == "Church was pretty good.\n\nLiterally a request."  # was: glued on with a space
+    assert entry.page_breaks == [{"offset": 25, "page_seq": 1}]  # right after the blank line
+
+
+def test_blank_lines_at_the_top_of_a_page_are_skipped_when_deciding(db_session):
+    lines = [{"n": 1, "text": "   ", "new_paragraph": True}, {"n": 2, "text": "the Spirit.", "new_paragraph": False}]
+    entry = _two_page_entry(db_session, lines, starts_mid_sentence=False)
+    assert entry.text == "Church was pretty good. the Spirit."
+
+
+def test_a_reviewers_edit_to_the_first_lines_mark_is_what_counts(db_session):
+    transcribed = [{"n": 1, "text": "Literally a request.", "new_paragraph": True}]
+    edited = [{"n": 1, "text": "Literally a request.", "new_paragraph": False}]
+    entry = _two_page_entry(db_session, transcribed, starts_mid_sentence=True, edited_lines=edited)
+    assert entry.text == "Church was pretty good. Literally a request."

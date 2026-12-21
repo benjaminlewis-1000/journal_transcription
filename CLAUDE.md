@@ -397,7 +397,11 @@ table list itself:
   an older one finishing last; keep that order. Only `reviewed` pages are stitched; any other
   page is skipped as a gap (the entry before it ends there and no date
   carries across), while a deferred page is left out without being one.
-  It never joins text across notebooks.
+  It never joins text across notebooks. Where an entry runs onto the
+  next page, the join follows the paragraph mark on that page's first
+  non-blank line (the mark the review screen edits): "continues" joins
+  with a space, "new paragraph" with a blank line -- never the
+  transcription's own `starts_mid_sentence`, which a reviewer can't edit.
 - Entries are shown and exported in reading order (each one's first page,
   then the line it starts on), never by date: undated entries belong
   where they were written. `notebook_entries` (`app/services/
