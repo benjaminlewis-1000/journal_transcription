@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_project_role
 from app.db import get_db
-from app.models import DateMarker, Notebook, Page, PageText, Run, Span, User
+from app.models import DateMarker, Notebook, OcrRun, Page, PageText, Run, Span, User
 from app.schemas import (
     DateMarkerIn,
     DateMarkerOut,
@@ -309,30 +309,38 @@ def failed_pages(
 ):
     """Every page that exhausted its transcription retries (see
     batch_submit.MAX_TRANSCRIPTION_ATTEMPTS) and is parked at
-    status="errored" -- surfaced here (and in the admin setup-status
-    banner, see setup_check.py) instead of silently never showing up
-    anywhere again.
+    status="errored", and every page Vision OCR gave up on
+    (vision_ocr.MAX_VISION_ATTEMPTS, audit #10) -- surfaced here (and in
+    the admin setup-status banner, see setup_check.py) instead of
+    silently never showing up anywhere again. `kind` says which; a page
+    can be listed once for each.
     """
-    query = (
-        db.query(Page)
-        .join(Notebook, Page.notebook_id == Notebook.id)
-        .filter(project_membership_clause(db, project_id), Page.status == "errored")
-    )
-    if notebook_id:
-        query = query.filter(notebook_membership_clause(db, notebook_id))
-    pages = query.all()
-    resolved = [(page, *resolve_display_notebook(db, page, project_id, notebook_id)) for page in pages]
-    resolved.sort(key=lambda t: (t[2], t[3]))
+    from app.services.vision_ocr import MAX_VISION_ATTEMPTS
+
+    def in_scope(query):
+        query = query.join(Notebook, Page.notebook_id == Notebook.id).filter(project_membership_clause(db, project_id))
+        return query.filter(notebook_membership_clause(db, notebook_id)) if notebook_id else query
+
+    failed = [(page, "transcription") for page in in_scope(db.query(Page)).filter(Page.status == "errored")]
+    failed += [
+        (page, "vision")
+        for page in in_scope(db.query(Page))
+        .outerjoin(OcrRun, OcrRun.page_id == Page.id)
+        .filter(OcrRun.id.is_(None), Page.ocr_attempts >= MAX_VISION_ATTEMPTS)
+    ]
+    resolved = [(page, kind, *resolve_display_notebook(db, page, project_id, notebook_id)) for page, kind in failed]
+    resolved.sort(key=lambda t: (t[3], t[4], t[1]))
     return [
         {
             "page_id": page.id,
+            "kind": kind,
             "notebook_id": nb_id,
             "notebook_label": nb_label,
             "seq": seq,
-            "attempts": page.transcription_attempts,
-            "last_error": page.last_transcription_error,
+            "attempts": page.transcription_attempts if kind == "transcription" else page.ocr_attempts,
+            "last_error": page.last_transcription_error if kind == "transcription" else page.last_ocr_error,
         }
-        for page, nb_id, nb_label, seq in resolved
+        for page, kind, nb_id, nb_label, seq in resolved
     ]
 
 
@@ -355,6 +363,26 @@ def retry_transcription(
     page.status = "ready"
     page.transcription_attempts = 0
     page.last_transcription_error = None
+    db.commit()
+    return {"ok": True}
+
+
+@router.post("/{page_id}/retry-vision-ocr")
+def retry_vision_ocr(
+    project_id: str,
+    page_id: str,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    db: Session = Depends(get_db),
+):
+    """Gives a page Vision OCR gave up on (audit #10) its tries back, so
+    the worker picks it up again -- for after whatever was wrong is fixed."""
+    from app.services.vision_ocr import MAX_VISION_ATTEMPTS
+
+    page = _get_page_in_project(db, project_id, page_id)
+    if page.ocr_attempts < MAX_VISION_ATTEMPTS or db.query(OcrRun).filter_by(page_id=page.id).first() is not None:
+        raise HTTPException(status_code=400, detail="Vision OCR hasn't given up on this page -- nothing to retry")
+    page.ocr_attempts = 0
+    page.last_ocr_error = None
     db.commit()
     return {"ok": True}
 

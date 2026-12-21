@@ -484,7 +484,13 @@ toward `MAX_CLI_FAILURES_IN_A_ROW`. Reaching that pauses auto-submit.
 A new failure path there must land in one of those, never escape the loop
 (an escape sends the same page again every tick). The in-a-row count
 lives in the settings file, not the database, so it still counts when the
-database is what's failing. `claude_cli`'s Dockerfile doesn't
+database is what's failing. Vision OCR follows the same rule (audit #10):
+`VisionAccountError` (Google turned the request away) isn't counted
+against the page, anything else is (`pages.ocr_attempts`, given up at
+`MAX_VISION_ATTEMPTS`), and `MAX_VISION_FAILURES_IN_A_ROW` pauses that
+admin's Vision for `VISION_PAUSE_HOURS`. Any new paid call should get the
+same three things: a per-page limit, a stop after failures in a row, and
+every call counted against the per-tick cap. `claude_cli`'s Dockerfile doesn't
 pin the `claude` version, so a rebuild can upgrade it (2.1.197 to 2.1.353
 on 2026-12-19). After one, check the limit wording again.
 

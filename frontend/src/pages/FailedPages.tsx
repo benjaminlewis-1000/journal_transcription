@@ -27,7 +27,8 @@ export default function FailedPages() {
 
   const retry = (item: FailedPageItem) => {
     if (!projectId) return;
-    api.retryTranscription(projectId, item.page_id).then(() => {
+    const send = item.kind === "vision" ? api.retryVisionOcr : api.retryTranscription;
+    send(projectId, item.page_id).then(() => {
       notifications.show({ message: `${item.notebook_label}, page ${item.seq} queued for another attempt`, color: "green" });
       reload();
     });
@@ -37,8 +38,8 @@ export default function FailedPages() {
     <Stack gap="md" p="md">
       <Title order={3}>Failed pages</Title>
       <Text size="sm" c="dimmed">
-        Pages that failed transcription 3 times in a row and won't be retried automatically anymore. Fix whatever
-        caused it (if anything's fixable) and retry, or leave it -- it won't block anything else.
+        Pages whose transcription or Vision OCR failed 3 times and won't be retried automatically anymore. Fix
+        whatever caused it (if anything's fixable) and retry, or leave it -- it won't block anything else.
       </Text>
       {loaded && items.length === 0 && (
         <Text size="sm" c="dimmed">
@@ -47,7 +48,7 @@ export default function FailedPages() {
       )}
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }}>
         {items.map((item) => (
-          <Card key={item.page_id} withBorder padding="xs">
+          <Card key={`${item.kind}-${item.page_id}`} withBorder padding="xs">
             <Card.Section>
               {missingImages.has(item.page_id) ? (
                 <Stack align="center" justify="center" gap={2} style={{ width: "100%", height: 160, background: "#eee" }}>
@@ -69,7 +70,8 @@ export default function FailedPages() {
                 {item.notebook_label} · page {item.seq}
               </Text>
               <Badge size="xs" color="red" variant="light" w="fit-content">
-                {item.attempts} attempt{item.attempts !== 1 ? "s" : ""}
+                {item.kind === "vision" ? "Vision OCR" : "Transcription"} · {item.attempts} attempt
+                {item.attempts !== 1 ? "s" : ""}
               </Badge>
               <Text size="xs" c="red">
                 {item.last_error ?? "(no error detail recorded)"}

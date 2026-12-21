@@ -54,6 +54,7 @@ def check_setup(db: Session, user_id: str | None = None) -> list[SetupIssue]:
     issues.extend(_check_backup(settings))
     issues.extend(_check_originals(db, projects))
     issues.extend(_check_transcription_failures(db, projects))
+    issues.extend(_check_vision_failures(db, projects, settings))
     issues.extend(_check_ingest_failures(projects))
 
     # Same credential backs both Drive access and Vision OCR (see
@@ -310,6 +311,55 @@ def _check_ingest_failures(projects: list[Project]) -> list[SetupIssue]:
                         "background sync tick succeeds, no action needed.",
                         "If it keeps failing, check the Drive credential and the folder's sharing permissions.",
                     ],
+                )
+            )
+    return issues
+
+
+def _check_vision_failures(db: Session, projects: list[Project], settings) -> list[SetupIssue]:
+    """Vision OCR paused after failures in a row, and pages it gave up on
+    (audit #10) -- otherwise both would only be in the worker's log."""
+    from app.models import OcrRun
+    from app.services.vision_ocr import MAX_VISION_ATTEMPTS
+
+    issues: list[SetupIssue] = []
+    if settings.google_vision_enabled and settings.google_vision_paused_until:
+        until = datetime.fromisoformat(settings.google_vision_paused_until)
+        when = (
+            f"It tries one page again after {until:%Y-%m-%d %H:%M} UTC"
+            if until > datetime.utcnow()
+            else "It tries one page again the next time a page needs OCR"
+        )
+        issues.append(
+            SetupIssue(
+                id="vision_ocr_paused",
+                severity="error",
+                title="Vision OCR is paused after several failures in a row",
+                detail=settings.google_vision_pause_reason or "",
+                steps=[
+                    f"{when}; if that fails too, it pauses again.",
+                    "Fix what the message describes. Uploading a Google credential in Admin → Settings retries right away.",
+                ],
+                action={"label": "Open Settings", "to": "/admin/settings"},
+            )
+        )
+    for project in projects:
+        count = (
+            db.query(Page)
+            .join(Notebook, Page.notebook_id == Notebook.id)
+            .outerjoin(OcrRun, OcrRun.page_id == Page.id)
+            .filter(project_membership_clause(db, project.id), OcrRun.id.is_(None), Page.ocr_attempts >= MAX_VISION_ATTEMPTS)
+            .count()
+        )
+        if count:
+            issues.append(
+                SetupIssue(
+                    id=f"vision_failures_{project.id}",
+                    severity="error",
+                    title=f"Vision OCR gave up on {count} page{'s' if count != 1 else ''} in '{project.name}'",
+                    detail=f"Each failed {MAX_VISION_ATTEMPTS} times and won't be tried again automatically.",
+                    steps=["Open the project's Failed Pages screen to see why, and retry once it's fixed."],
+                    action={"label": "View failed pages", "to": f"/projects/{project.id}/failed"},
                 )
             )
     return issues

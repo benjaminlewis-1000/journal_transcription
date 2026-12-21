@@ -277,6 +277,12 @@ class Page(Base):
     # forever, and surfaces in the admin setup-status banner.
     transcription_attempts: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
     last_transcription_error: Mapped[str | None] = mapped_column(String, nullable=True)
+    # The same for Vision OCR (audit #10): failed tries that may have been
+    # billed (not ones Google refused for an account problem). At
+    # vision_ocr.MAX_VISION_ATTEMPTS the worker stops trying the page, and
+    # it shows on the Failed Pages screen until someone retries it.
+    ocr_attempts: Mapped[int] = mapped_column(Integer, default=0, server_default="0", nullable=False)
+    last_ocr_error: Mapped[str | None] = mapped_column(String, nullable=True)
     # Who currently has this page open on the review screen, and when
     # their lease was last refreshed -- lets the review queue hide/grey a
     # page someone else is actively working so two reviewers never edit

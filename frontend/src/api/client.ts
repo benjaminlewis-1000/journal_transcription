@@ -226,6 +226,9 @@ export interface Entry {
 
 export interface FailedPageItem {
   page_id: string;
+  // Which step gave up on the page: its transcription, or Vision OCR
+  // (audit #10). A page can be listed once for each.
+  kind: "transcription" | "vision";
   notebook_id: string;
   notebook_label: string;
   seq: number;
@@ -308,6 +311,8 @@ export const api = {
   failedPages: (projectId: string) => request<FailedPageItem[]>(`/projects/${projectId}/pages/failed`),
   retryTranscription: (projectId: string, pageId: string) =>
     request<{ ok: boolean }>(`/projects/${projectId}/pages/${pageId}/retry-transcription`, { method: "POST" }),
+  retryVisionOcr: (projectId: string, pageId: string) =>
+    request<{ ok: boolean }>(`/projects/${projectId}/pages/${pageId}/retry-vision-ocr`, { method: "POST" }),
   approveRow: (projectId: string, scanIds: string[]) =>
     request(`/projects/${projectId}/scans/approve-row`, { method: "POST", body: JSON.stringify(scanIds) }),
   unapproveSplit: (projectId: string, scanId: string) =>

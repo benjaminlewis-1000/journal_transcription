@@ -537,6 +537,7 @@ def test_failed_pages_lists_errored_pages_and_retry_resets_them(client, db_sessi
     assert resp.json() == [
         {
             "page_id": page.id,
+            "kind": "transcription",
             "notebook_id": page.notebook_id,
             "notebook_label": page.notebook.label,
             "seq": page.seq,

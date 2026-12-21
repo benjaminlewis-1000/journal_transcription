@@ -16,6 +16,8 @@ from app.config import get_settings
 from app.db import SessionLocal
 from app.models import Batch, Notebook, NotebookPage, OcrRun, Page, Project, Scan
 from app.routers.scans import score_pending_scans
+from app.services.originals_check import mark_missing
+from app.services.page_image import OriginalMissingError
 
 logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("journal.worker")
@@ -396,16 +398,18 @@ def run_vision_ocr_pending(db) -> None:
     still only fetched once per distinct owner per tick, not once per
     page.
     """
-    from app.services.vision_ocr import run_vision_ocr
+    from app.services import vision_ocr
 
     # A page whose original is missing or changed waits until it's
     # restored (see app/services/originals_check.py) instead of failing
-    # here every tick.
+    # here every tick. One that has failed MAX_VISION_ATTEMPTS times is
+    # left alone until someone retries it from Failed Pages (audit #10).
     base_filter = (
         OcrRun.id.is_(None),
         Page.status != "split_pending",
         Page.deferred.is_(False),
         Scan.original_problem.is_(None),
+        Page.ocr_attempts < vision_ocr.MAX_VISION_ATTEMPTS,
     )
     # A page pointed into another project (see
     # app/services/notebook_pages.py) needs OCR run exactly once, but
@@ -430,10 +434,16 @@ def run_vision_ocr_pending(db) -> None:
         .outerjoin(OcrRun, OcrRun.page_id == Page.id)
         .filter(*base_filter)
     )
-    pages = primary_pages.all() + pointer_pages.all()
+    # A page that has failed before goes to the back of the line, so it
+    # can't hold up the pages behind it while it uses up its tries.
+    pages = sorted(primary_pages.all() + pointer_pages.all(), key=lambda pair: pair[0].ocr_attempts)
 
-    settings_by_owner: dict[str | None, "object"] = {}
-    processed = 0
+    now = datetime.utcnow()
+    owners: dict[str | None, _VisionOwner] = {}
+    # Every call counts toward VISION_OCR_BATCH_SIZE, failed or not:
+    # counting only successes let a broken credential try every pending
+    # page every tick (audit #10).
+    calls = 0
     # A page visible to two projects appears twice above -- attempted
     # at most once per tick regardless of how many projects could pay
     # for it, so a shared page never gets OCR'd (and billed) twice back
@@ -441,22 +451,107 @@ def run_vision_ocr_pending(db) -> None:
     # after the first succeeded or failed.
     attempted_page_ids: set[str] = set()
     for page, project in pages:
-        if processed >= VISION_OCR_BATCH_SIZE:
+        if calls >= VISION_OCR_BATCH_SIZE:
             break
         if page.id in attempted_page_ids:
             continue
         owner_id = project.credential_owner_id
-        if owner_id not in settings_by_owner:
-            settings_by_owner[owner_id] = get_settings(owner_id)
-        if not settings_by_owner[owner_id].google_vision_enabled:
+        if owner_id not in owners:
+            owners[owner_id] = _VisionOwner(owner_id, get_settings(owner_id), now)
+        owner = owners[owner_id]
+        if not owner.enabled or owner.paused:
             continue
         attempted_page_ids.add(page.id)
+        page_id = page.id
         try:
-            run_vision_ocr(db, page, owner_id)
-            processed += 1
+            vision_ocr.run_vision_ocr(db, page, owner_id)
+        except OriginalMissingError as exc:
+            # Nothing was sent: the picture couldn't be made. Held back
+            # like any other missing original.
+            _rollback(db)
+            log.error("page %s held back from Vision OCR: %s", page_id, exc)
+            _commit_or_log(db, lambda: mark_missing(page.scan), f"marking page {page_id}'s original missing")
+            continue
+        except Exception as exc:
+            _rollback(db)
+            calls += 1
+            reason = str(exc) or repr(exc)
+            account = isinstance(exc, vision_ocr.VisionAccountError)
+            log.warning("Vision OCR failed for page %s (%s): %s", page_id, "account problem" if account else "page's failure", reason, exc_info=not account)
+            owner.failed(reason)
+            if not account:
+
+                def strike(page=page, reason=reason):
+                    page.ocr_attempts += 1
+                    page.last_ocr_error = reason
+
+                _commit_or_log(db, strike, f"recording page {page_id}'s failed Vision OCR")
+            continue
+        calls += 1
+        owner.worked()
+
+
+class _VisionOwner:
+    """One admin's Vision state for one tick: whether it's on and paused,
+    and the failures-in-a-row count, written back to their settings file
+    as it changes (see Settings.google_vision_failures_in_a_row)."""
+
+    def __init__(self, owner_id, settings, now: datetime):
+        from app.services.vision_ocr import MAX_VISION_FAILURES_IN_A_ROW, VISION_PAUSE_HOURS
+
+        self.owner_id = owner_id
+        self.enabled = settings.google_vision_enabled
+        self.now = now
+        self.max_in_a_row = MAX_VISION_FAILURES_IN_A_ROW
+        self.pause = timedelta(hours=VISION_PAUSE_HOURS)
+        until = settings.google_vision_paused_until
+        self.paused = bool(until) and now < datetime.fromisoformat(until)
+        self.in_a_row = settings.google_vision_failures_in_a_row or 0
+        self.needs_clearing = bool(self.in_a_row or until or settings.google_vision_pause_reason)
+
+    def failed(self, reason: str) -> None:
+        self.in_a_row += 1
+        updates = {"google_vision_failures_in_a_row": self.in_a_row}
+        if self.in_a_row >= self.max_in_a_row:
+            # After a pause runs out the count is still at the limit, so a
+            # single further failure pauses again: one call per pause.
+            self.paused = True
+            updates["google_vision_paused_until"] = (self.now + self.pause).isoformat()
+            updates["google_vision_pause_reason"] = reason
+            log.warning(
+                "pausing Vision OCR for owner %s for %s after %d failures in a row: %s", self.owner_id, self.pause, self.in_a_row, reason
+            )
+        self.needs_clearing = True
+        self._write(updates)
+
+    def worked(self) -> None:
+        if self.needs_clearing:
+            if self.in_a_row:
+                log.info("Vision OCR worked again for owner %s", self.owner_id)
+            self.in_a_row = 0
+            self.needs_clearing = False
+            self._write({"google_vision_failures_in_a_row": 0, "google_vision_paused_until": None, "google_vision_pause_reason": None})
+
+    def _write(self, updates: dict) -> None:
+        if not self.owner_id:  # a legacy project with no owner has nowhere to keep it
+            return
+        from app.config import write_overrides
+
+        try:
+            write_overrides(updates, self.owner_id)
         except Exception:
-            _rollback(db)  # first: reading page.id needs a usable session
-            log.exception("vision OCR failed for page %s", page.id)
+            log.exception("couldn't store Vision OCR's failure count for %s", self.owner_id)
+
+
+def _commit_or_log(db, change, what: str) -> None:
+    """Applies `change` and commits it; a failure (a busy database) is
+    logged rather than raised, so the run carries on."""
+    try:
+        change()
+        db.commit()
+    except Exception:
+        _rollback(db)
+        log.exception("%s failed", what)
 
 
 def run_originals_check(db) -> None:

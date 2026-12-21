@@ -231,7 +231,6 @@ def test_partial_multi_chunk_submit_still_records_submitted_batches(db_session, 
     assert db_session.query(Batch).filter_by(api_batch_id="api-batch-1").count() == 1
 
 
-@audit("#10")
 def test_vision_ocr_failures_are_bounded_per_tick(db_session, monkeypatch):
     from app.worker import worker
 

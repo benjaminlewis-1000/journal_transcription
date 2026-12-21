@@ -130,6 +130,16 @@ class Settings(BaseSettings):
     # a separate file, since in practice Vision and Drive access share one
     # Google Cloud project/credential more often than not.
     google_vision_enabled: bool = False
+    # Written by the worker's Vision OCR phase, never by an admin (audit
+    # #10), for the same reason as cli_failures_in_a_row: Vision calls
+    # that failed one after another since the last page that worked. At
+    # vision_ocr.MAX_VISION_FAILURES_IN_A_ROW, Vision pauses until
+    # google_vision_paused_until, then tries one page; only a page that
+    # works resets the count. Uploading a Google credential lifts the
+    # pause (not the count). The reason is shown on the admin banner.
+    google_vision_failures_in_a_row: int = 0
+    google_vision_paused_until: str | None = None
+    google_vision_pause_reason: str | None = None
 
     @property
     def database_url(self) -> str:
@@ -182,6 +192,9 @@ PER_ADMIN_FIELDS = {
     "cli_last_heartbeat_at",
     "cli_credential_error",
     "cli_failures_in_a_row",
+    "google_vision_failures_in_a_row",
+    "google_vision_paused_until",
+    "google_vision_pause_reason",
 }
 
 # Combined whitelist, kept for anything that just wants to validate a key

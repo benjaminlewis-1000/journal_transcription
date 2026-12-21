@@ -168,6 +168,10 @@ async def upload_google_credential(
     target = _own_secrets_target(getattr(get_settings(current.user.id), field), current.user.id)
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(contents)
+    # A new credential is worth trying at once rather than after a Vision
+    # pause runs out (audit #10). The failure count stays, so if it still
+    # doesn't work, one more failure pauses again.
+    write_overrides({"google_vision_paused_until": None, "google_vision_pause_reason": None}, current.user.id)
     return {"ok": True, "path": str(target)}
 
 

@@ -23,8 +23,8 @@ function renderFailedPages() {
 }
 
 const ITEMS: FailedPageItem[] = [
-  { page_id: "pg1", notebook_id: "nb1", notebook_label: "Journal 1", seq: 3, attempts: 3, last_error: "model response wasn't valid JSON" },
-  { page_id: "pg2", notebook_id: "nb1", notebook_label: "Journal 1", seq: 9, attempts: 3, last_error: null },
+  { page_id: "pg1", kind: "transcription", notebook_id: "nb1", notebook_label: "Journal 1", seq: 3, attempts: 3, last_error: "model response wasn't valid JSON" },
+  { page_id: "pg2", kind: "transcription", notebook_id: "nb1", notebook_label: "Journal 1", seq: 9, attempts: 3, last_error: null },
 ];
 
 describe("FailedPages", () => {
@@ -76,5 +76,22 @@ describe("FailedPages", () => {
 
     expect(api.retryTranscription).toHaveBeenCalledWith("p1", "pg1");
     await waitFor(() => expect(api.failedPages).toHaveBeenCalledTimes(2));
+  });
+
+  it("says which step gave up, and retries a Vision OCR failure as one", async () => {
+    const vision: FailedPageItem = { ...ITEMS[0], kind: "vision", last_error: "Vision API error: bad image" };
+    vi.mocked(api.failedPages).mockResolvedValue([vision, ITEMS[0]]);
+    vi.mocked(api.retryVisionOcr).mockResolvedValue({ ok: true });
+    vi.mocked(api.retryTranscription).mockClear();
+    const user = userEvent.setup();
+
+    renderFailedPages();
+    await waitFor(() => expect(screen.getByText(/Vision OCR · 3 attempts/)).toBeInTheDocument());
+    expect(screen.getByText(/Transcription · 3 attempts/)).toBeInTheDocument();
+
+    await user.click(screen.getAllByRole("button", { name: /retry/i })[0]);
+
+    expect(api.retryVisionOcr).toHaveBeenCalledWith("p1", "pg1");
+    expect(api.retryTranscription).not.toHaveBeenCalled();
   });
 });
