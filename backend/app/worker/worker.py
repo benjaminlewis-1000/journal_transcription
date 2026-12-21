@@ -36,6 +36,17 @@ USAGE_LIMIT_PROBE_COOLDOWN_SECONDS = 5 * 60 * 60
 _last_original_problems: tuple[int, int] | None = None
 
 
+def _rollback(db) -> None:
+    """Make the session usable again after a failure. A rollback that
+    itself fails (the connection is gone) is logged, not raised: the
+    caller is already handling an error, and the next phase or tick
+    tries again."""
+    try:
+        db.rollback()
+    except Exception:
+        log.exception("rolling back the worker's session failed")
+
+
 def _fail_batch(db, batch: Batch, reason: str) -> None:
     from app.services.batch_submit import record_transcription_failure
 
@@ -123,8 +134,8 @@ def run_auto_discovery(db) -> None:
                 project.last_ingest_error_at = None
                 db.commit()
         except Exception as exc:
+            db.rollback()  # first: reading project.id needs a usable session
             log.exception("auto-discovery failed for project %s", project.id)
-            db.rollback()
             project.last_ingest_error = str(exc)
             project.last_ingest_error_at = datetime.utcnow()
             db.commit()
@@ -298,6 +309,11 @@ def run_batch_auto_submit(db) -> None:
         except TranscriptionDisabledError:
             continue
         except Exception:
+            # Without this, a database error leaves the session unusable
+            # and every project after this one fails too (audit #12). It
+            # comes first: even reading project.id for the log needs a
+            # usable session.
+            _rollback(db)
             log.exception("auto-submit failed for project %s", project.id)
 
 
@@ -435,6 +451,7 @@ def run_vision_ocr_pending(db) -> None:
             run_vision_ocr(db, page, owner_id)
             processed += 1
         except Exception:
+            _rollback(db)  # first: reading page.id needs a usable session
             log.exception("vision OCR failed for page %s", page.id)
 
 
@@ -484,6 +501,9 @@ def tick() -> None:
                 phase(db)
             except Exception:
                 log.exception("worker tick phase %s failed", phase.__name__)
+                # A database error leaves the session unusable until it's
+                # rolled back, so every later phase would fail too (audit #12).
+                _rollback(db)
     finally:
         db.close()
 

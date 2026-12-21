@@ -19,7 +19,9 @@ def _make_page(db, seq, owner_id=ADMIN_A, status="transcribed", deferred=False):
     db.flush()
     page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, crop=TEST_CROP, status=status, deferred=deferred)
     db.add(page)
-    db.flush()
+    # Committed, as the worker only ever sees committed rows: a failed
+    # page's rollback (audit #12) would otherwise throw these away.
+    db.commit()
     return page
 
 
