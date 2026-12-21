@@ -1759,8 +1759,7 @@ export default function TranscriptionReview() {
           return;
         }
         if (code === "not_awaiting_review") {
-          // Reviewed in another window (or bulk-approved) since this
-          // queue was loaded.
+          // Reviewed in another window since this queue was loaded.
           setQueue((prev) => prev.filter((item) => item.page_id !== pageId));
           pageCacheRef.current.delete(pageId);
         }

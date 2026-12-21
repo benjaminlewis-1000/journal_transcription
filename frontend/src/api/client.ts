@@ -465,8 +465,6 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ line, text, lang }),
     }),
-  bulkApprove: (projectId: string, pageIds: string[]) =>
-    request(`/projects/${projectId}/pages/bulk-approve`, { method: "POST", body: JSON.stringify(pageIds) }),
 
   listEntries: (projectId: string, notebookId: string) =>
     request<Entry[]>(`/projects/${projectId}/notebooks/${notebookId}/entries`),

@@ -156,9 +156,8 @@ def acquire_lease(
     or hasn't answered). It never takes a page from another reviewer.
 
     Refused for a page that isn't waiting for review any more (marked
-    reviewed in another window, bulk-approved, sent back for
-    re-transcription) -- a queue that hasn't caught up yet must not
-    reopen it. Returns the page's current text version, so the screen
+    reviewed in another window, or sent back for re-transcription) -- a
+    queue that hasn't caught up yet must not reopen it. Returns the page's current text version, so the screen
     can tell whether its copy of the page is still current.
     """
     page = _get_page_in_project(db, project_id, page_id)
@@ -417,7 +416,7 @@ def review_queue(
     """Every page not yet explicitly marked reviewed, for the transcription
     review screen -- not just pages with open flags. A page must stay
     visible here until the human explicitly marks it reviewed (via
-    `mark_reviewed` on the text-update route, or bulk-approve); it must
+    `mark_reviewed` on the text-update route); it must
     never silently drop out just because its flag count happened to hit
     zero, since that count can reach zero without the page's text
     actually having been looked over (e.g. a flag resolved in a stale
@@ -779,19 +778,3 @@ def delete_date_marker(project_id: str, page_id: str, marker_id: str, current: C
     db.commit()
     return {"ok": True}
 
-
-@router.post("/bulk-approve")
-def bulk_approve(project_id: str, page_ids: list[str], current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
-    """Pages with no flags can be approved in bulk."""
-    approved = 0
-    for page_id in page_ids:
-        page = db.get(Page, page_id)
-        if page is None or not page_belongs_to_project(db, page, project_id):
-            continue
-        open_flags = [s for run in page.runs for s in run.spans if s.review_status == "open"]
-        if open_flags:
-            continue
-        page.status = "reviewed"
-        approved += 1
-    db.commit()
-    return {"approved": approved}
