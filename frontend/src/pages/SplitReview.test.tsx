@@ -542,3 +542,107 @@ describe("SplitReview", () => {
     }
   });
 });
+
+// Audit 2026-12-15 #18: moving the split line, and what has to wait for it.
+describe("SplitReview split-line saves", () => {
+  // A fixSplit call the test resolves (or rejects) by hand, to control
+  // what's in flight when.
+  function heldFixSplit() {
+    const calls: { args: unknown[]; resolve: () => void; reject: (err: Error) => void }[] = [];
+    vi.mocked(api.fixSplit).mockReset();
+    vi.mocked(api.fixSplit).mockImplementation(
+      (...args: unknown[]) =>
+        new Promise((resolve, reject) => {
+          calls.push({ args, resolve: () => resolve(undefined), reject });
+        })
+    );
+    return calls;
+  }
+
+  const press = (key: string) => window.dispatchEvent(new KeyboardEvent("keydown", { key }));
+
+  async function openQueue() {
+    vi.mocked(api.splitQueue).mockReset();
+    vi.mocked(api.splitQueue).mockResolvedValue(ITEMS);
+    vi.mocked(api.approveSplit).mockReset();
+    vi.mocked(api.approveSplit).mockResolvedValue(undefined);
+    renderSplitReview();
+    await waitFor(() => expect(screen.getByText(/page_0001.jpg/)).toBeInTheDocument());
+  }
+
+  it("adds up quick presses, one save at a time, and ends on the newest line", async () => {
+    const calls = heldFixSplit();
+    await openQueue();
+
+    press("ArrowRight");
+    press("ArrowRight");
+    press("ArrowRight");
+
+    expect(calls.map((c) => c.args)).toEqual([["p1", "s1", 1005, null]]); // one in flight
+    await act(async () => calls[0].resolve());
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].args).toEqual(["p1", "s1", 1015, null]); // straight to the newest, skipping 1010
+    await act(async () => calls[1].resolve());
+    expect(calls).toHaveLength(2);
+  });
+
+  it("waits for the line to be saved before approving, so the pages are cut where it's shown", async () => {
+    const calls = heldFixSplit();
+    await openQueue();
+
+    press("ArrowRight");
+    press("a");
+    await act(async () => undefined);
+    expect(api.approveSplit).not.toHaveBeenCalled();
+
+    await act(async () => calls[0].resolve());
+    await waitFor(() => expect(api.approveSplit).toHaveBeenCalledWith("p1", "s1", false, false));
+  });
+
+  it("never lets a reply for one scan change the scan that slid into its place", async () => {
+    const calls = heldFixSplit();
+    await openQueue();
+
+    press("ArrowRight"); // s1
+    press("a"); // s1 leaves; s2 takes its place
+    await act(async () => calls[0].resolve());
+    await waitFor(() => expect(api.approveSplit).toHaveBeenCalled());
+    press("ArrowRight"); // now s2
+
+    await waitFor(() => expect(calls).toHaveLength(2));
+    expect(calls[1].args).toEqual(["p1", "s2", 955, null]);
+  });
+
+  it("waits for the line to be saved before rotating, since rotating re-scores it", async () => {
+    const calls = heldFixSplit();
+    vi.mocked(api.fixRotation).mockReset();
+    vi.mocked(api.fixRotation).mockResolvedValue({ ok: true, split_x: 1000, score: 0.9, is_spread: true });
+    await openQueue();
+    const user = userEvent.setup();
+    await user.dblClick(screen.getByAltText("page_0001.jpg"));
+    const dialog = await screen.findByRole("dialog");
+
+    press("ArrowRight");
+    await user.click(within(dialog).getByRole("button", { name: /⟳ rotate/i }));
+    expect(api.fixRotation).not.toHaveBeenCalled();
+
+    await act(async () => calls[0].resolve());
+    await waitFor(() => expect(api.fixRotation).toHaveBeenCalledWith("p1", "s1", 90));
+  });
+
+  it("says so when a line can't be saved, puts the scan back as the server has it, and doesn't approve it", async () => {
+    const calls = heldFixSplit();
+    await openQueue();
+    vi.mocked(notifications.show).mockClear();
+
+    press("ArrowRight");
+    press("a");
+    await act(async () => calls[0].reject(Object.assign(new Error("This scan has already been approved."), { status: 409 })));
+
+    await waitFor(() =>
+      expect(notifications.show).toHaveBeenCalledWith(expect.objectContaining({ color: "red", message: expect.stringContaining("page_0001.jpg") }))
+    );
+    expect(api.approveSplit).not.toHaveBeenCalled();
+    await waitFor(() => expect(api.splitQueue).toHaveBeenCalledTimes(2)); // reloaded
+  });
+});

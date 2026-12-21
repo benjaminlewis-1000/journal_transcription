@@ -977,3 +977,33 @@ def test_rotation_is_refused_once_a_page_has_transcription(client, db_session, t
     db_session.expire_all()
     assert scan.rotation == 0
     assert db_session.query(Page).filter_by(scan_id=scan.id).one().crop == crop_before
+
+
+def test_moving_the_split_line_of_an_already_approved_scan_is_refused(client, db_session, tmp_path, monkeypatch):
+    """Audit #18: a nudge that lands after its scan's approval (requests go
+    to different api workers) would change the line on a scan whose pages
+    were already cut at the old one, with nothing to show it hadn't taken."""
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+    img_path = tmp_path / "spread_late.jpg"
+    _spread_image(img_path)
+    scan = Scan(notebook_id=notebook.id, filename="spread_late.jpg", source_ref=str(img_path), file_hash="h-late")
+    db_session.add(scan)
+    db_session.commit()
+    score_pending_scans(db_session, notebook.id)
+    db_session.refresh(scan)
+    approved_at = scan.split_x
+    assert client.post(f"/projects/{project_id}/scans/{scan.id}/approve-split", headers=headers).status_code == 200
+
+    resp = client.post(
+        f"/projects/{project_id}/scans/fix-split",
+        json={"scan_id": scan.id, "split_x": approved_at + 40, "split_x_bottom": None},
+        headers=headers,
+    )
+
+    assert resp.status_code == 409
+    db_session.refresh(scan)
+    assert scan.split_x == approved_at

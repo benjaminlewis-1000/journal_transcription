@@ -317,6 +317,11 @@ def unapprove_split(project_id: str, scan_id: str, current: CurrentUser = Depend
 @router.post("/fix-split")
 def fix_split(project_id: str, body: SplitFix, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
     scan = _get_scan_in_project(db, project_id, body.scan_id)
+    if scan.human_reviewed:
+        # Its pages are already cut at the old line; a late nudge (requests
+        # go to different api workers) would change the line with nothing
+        # to show it hadn't taken (audit #18). Undo the approval first.
+        raise HTTPException(status_code=409, detail="This scan has already been approved.")
     scan.split_x = body.split_x
     scan.split_x_bottom = body.split_x_bottom
     scan.notebook.project.last_split_activity_at = datetime.utcnow()

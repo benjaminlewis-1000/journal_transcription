@@ -8,6 +8,7 @@ import { useParams } from "react-router-dom";
 import { api, SplitQueueItem } from "../api/client";
 import { originalProblemLabel } from "../components/OriginalProblemAlert";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
+import { LatestValueSender } from "../utils/latestValueSender";
 
 // A spine tilted more than this fraction of the image's width between
 // its top and bottom handle is almost certainly a bad drag, not a
@@ -320,10 +321,54 @@ export default function SplitReview() {
   const cols = isLg ? 5 : isMd ? 4 : isSm ? 3 : 2;
   useActivityHeartbeat(projectId ?? null);
 
+  // Split lines (audit #18). A move shows at once and is saved through
+  // splitSaver: one save at a time per scan, newest line wins, so quick
+  // presses add up and a slow reply can't put an older line back.
+  // lineRef holds each scan's newest line, so a press builds on the one
+  // before even if the screen hasn't redrawn in between. Anything the
+  // server does with the line (approving cuts the pages there; rotating
+  // or changing the layout re-scores it) waits until it's saved.
+  const lineRef = useRef(new Map<string, { top: number; bottom: number | null }>());
+  const filenameRef = useRef(new Map<string, string>());
+  const projectIdRef = useRef(projectId);
+  projectIdRef.current = projectId;
+  const reloadRef = useRef<() => void>(() => undefined);
+  const splitSaverRef = useRef<LatestValueSender<{ top: number; bottom: number | null }> | null>(null);
+  if (splitSaverRef.current === null) {
+    splitSaverRef.current = new LatestValueSender(
+      (scanId, line) => api.fixSplit(projectIdRef.current as string, scanId, line.top, line.bottom),
+      (scanId, err) => {
+        lineRef.current.delete(scanId);
+        notifications.show({
+          message: `Couldn't save the split line for ${filenameRef.current.get(scanId) ?? "a scan"}: ${(err as Error).message}. It's back as the server has it.`,
+          color: "red",
+        });
+        reloadRef.current();
+      }
+    );
+  }
+  const splitSaver = splitSaverRef.current;
+
+  // Fresh items from the server, except a line still being saved: the
+  // server doesn't have that one yet, and the screen shows what's coming.
+  const withUnsavedLines = useCallback(
+    (fresh: SplitQueueItem[]) => {
+      for (const scanId of [...lineRef.current.keys()]) {
+        if (!splitSaver.busy(scanId)) lineRef.current.delete(scanId);
+      }
+      return fresh.map((it) => {
+        const line = lineRef.current.get(it.scan_id);
+        return line ? { ...it, split_x: line.top, split_x_bottom: line.bottom } : it;
+      });
+    },
+    [splitSaver]
+  );
+
   const reload = useCallback(() => {
     if (!projectId) return;
-    api.splitQueue(projectId).then(setItems);
-  }, [projectId]);
+    api.splitQueue(projectId).then((fresh) => setItems(withUnsavedLines(fresh)));
+  }, [projectId, withUnsavedLines]);
+  reloadRef.current = reload;
 
   // Keeps the modal pinned to the same scan across a reload (rotation
   // changes the scan's score/position in the sorted queue) instead of
@@ -331,32 +376,35 @@ export default function SplitReview() {
   const reloadKeepingSelection = useCallback((scanId: string) => {
     if (!projectId) return;
     api.splitQueue(projectId).then((fresh) => {
-      setItems(fresh);
+      setItems(withUnsavedLines(fresh));
       const idx = fresh.findIndex((it) => it.scan_id === scanId);
       if (idx === -1) setExpanded(false);
       else setSelected(idx);
     });
-  }, [projectId]);
+  }, [projectId, withUnsavedLines]);
 
   useEffect(reload, [reload]);
+
+  // Updates the scan by id, never by its place in the list: approving the
+  // one before it moves every scan up a place while a save is in flight.
+  const moveLine = (item: SplitQueueItem, top: number, bottom: number | null) => {
+    lineRef.current.set(item.scan_id, { top, bottom });
+    filenameRef.current.set(item.scan_id, item.filename);
+    setItems((prev) => prev.map((it) => (it.scan_id === item.scan_id ? { ...it, split_x: top, split_x_bottom: bottom } : it)));
+    splitSaver.set(item.scan_id, { top, bottom });
+  };
 
   const nudge = (delta: number) => {
     const item = items[selected];
     if (!item || item.split_x === null || !projectId) return;
-    const newTop = item.split_x + delta;
-    const newBottom = (item.split_x_bottom ?? item.split_x) + delta;
-    api.fixSplit(projectId, item.scan_id, newTop, newBottom).then(() => {
-      setItems((prev) => prev.map((it, i) => (i === selected ? { ...it, split_x: newTop, split_x_bottom: newBottom } : it)));
-    });
+    const line = lineRef.current.get(item.scan_id) ?? { top: item.split_x, bottom: item.split_x_bottom };
+    moveLine(item, line.top + delta, line.bottom === null ? null : line.bottom + delta);
   };
 
   const setSpine = (splitX: number, splitXBottom: number) => {
     const item = items[selected];
     if (!item || !projectId) return;
-    const normalizedBottom = splitXBottom === splitX ? null : splitXBottom;
-    api.fixSplit(projectId, item.scan_id, splitX, normalizedBottom).then(() => {
-      setItems((prev) => prev.map((it, i) => (i === selected ? { ...it, split_x: splitX, split_x_bottom: normalizedBottom } : it)));
-    });
+    moveLine(item, splitX, splitXBottom === splitX ? null : splitXBottom);
   };
 
   const rotate = (delta: number) => {
@@ -364,12 +412,15 @@ export default function SplitReview() {
     if (!item || !projectId || rotating) return;
     const newRotation = (item.rotation + delta + 360) % 360;
     setRotating(true);
-    api
-      .fixRotation(projectId, item.scan_id, newRotation)
-      .then(() => reloadKeepingSelection(item.scan_id))
-      // Refused once a page has transcription or review work on it.
-      .catch((err: Error) => notifications.show({ message: `Couldn't rotate ${item.filename}: ${err.message}`, color: "red" }))
-      .finally(() => setRotating(false));
+    splitSaver.settled(item.scan_id).then((saved) => {
+      if (!saved) return setRotating(false); // the error says why; the scan is reloaded
+      api
+        .fixRotation(projectId, item.scan_id, newRotation)
+        .then(() => reloadKeepingSelection(item.scan_id))
+        // Refused once a page has transcription or review work on it.
+        .catch((err: Error) => notifications.show({ message: `Couldn't rotate ${item.filename}: ${err.message}`, color: "red" }))
+        .finally(() => setRotating(false));
+    });
   };
 
   const undoApproval = (scanId: string, filename: string) => {
@@ -417,6 +468,21 @@ export default function SplitReview() {
     // the item locally, right here, is also exactly what lets the next
     // item slide into the same `selected` index with zero wait.
     setItems((prev) => prev.filter((it) => it.scan_id !== item.scan_id));
+    // The approval cuts the pages at the line the server has, so it waits
+    // for this scan's line to be saved (audit #18); if that failed, the
+    // error says so and the scan comes back instead.
+    if (!splitSaver.busy(item.scan_id)) {
+      sendApproval(item); // nothing to wait for: sent at once, as before
+      return;
+    }
+    splitSaver.settled(item.scan_id).then((saved) => {
+      if (saved) sendApproval(item);
+      else approvingScanIdsRef.current.delete(item.scan_id);
+    });
+  };
+
+  const sendApproval = (item: SplitQueueItem) => {
+    if (!projectId) return;
     setRecentApprovals((prev) => [{ scanId: item.scan_id, filename: item.filename }, ...prev].slice(0, 10));
     notifications.show({
       message: (
@@ -472,23 +538,21 @@ export default function SplitReview() {
     });
   };
 
-  const markNotASpread = () => {
+  // Changing the layout re-scores the split, so a line still being saved
+  // would land on top of the new one: it waits.
+  const fixLayout = (isSpread: boolean) => {
     const item = items[selected];
     if (!item || !projectId) return;
-    api.fixLayout(projectId, item.scan_id, false).then(() => {
-      setExpanded(false);
-      reload();
+    splitSaver.settled(item.scan_id).then((saved) => {
+      if (!saved) return;
+      api.fixLayout(projectId, item.scan_id, isSpread).then(() => {
+        setExpanded(false);
+        reload();
+      });
     });
   };
-
-  const markIsASpread = () => {
-    const item = items[selected];
-    if (!item || !projectId) return;
-    api.fixLayout(projectId, item.scan_id, true).then(() => {
-      setExpanded(false);
-      reload();
-    });
-  };
+  const markNotASpread = () => fixLayout(false);
+  const markIsASpread = () => fixLayout(true);
 
   // Replaced every render, so a key press always acts on the list as it's
   // drawn right now. The listener itself is attached once: re-attaching

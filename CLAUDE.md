@@ -160,6 +160,14 @@ version bump is automatic), but a new *editor* of page text should send
 version, flags and date markers, computed per request), not
 `text_version`, which misses flag/date changes.
 
+**Split Review's line moves go through `moveLine`** (`SplitReview.tsx`,
+audit #18): the move shows at once and updates the scan by `scan_id`,
+never by its place in the list (approving shifts every scan up a place
+while a save is in flight). `utils/latestValueSender.ts` saves it one at
+a time per scan, newest wins. Anything the server does with a scan's line
+(approve, rotate, fix layout) waits for `splitSaver.settled(scanId)`
+first, so the pages are cut where the line is shown.
+
 Whenever a field has a sensible way to enumerate its valid options (a
 fixed list, or one derivable at runtime like the IANA timezone database
 via `Intl.supportedValuesOf`), use a searchable Mantine `Select`/
