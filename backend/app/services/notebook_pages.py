@@ -6,7 +6,7 @@ that model's own docstring for why it exists).
 """
 from __future__ import annotations
 
-from sqlalchemy import or_, update
+from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session
 
 from app.models import Notebook, NotebookPage, Page, Scan
@@ -60,13 +60,20 @@ def insert_seq_for_scan(db: Session, scan: Scan, count: int) -> int:
     """
     from app.services.naming import natural_sort_key
 
-    all_scans = db.query(Scan).filter_by(notebook_id=scan.notebook_id).all()
+    all_scans = db.query(Scan.id, Scan.filename, Scan.discovered_at).filter_by(notebook_id=scan.notebook_id).all()
     ranked = sorted(all_scans, key=lambda s: (natural_sort_key(s.filename), s.discovered_at, s.id))
     rank_index = next(i for i, s in enumerate(ranked) if s.id == scan.id)
 
-    insert_at = 0
-    for earlier in ranked[:rank_index]:
-        insert_at += db.query(Page).filter_by(scan_id=earlier.id).count()
+    # Every scan's page count in one query, not one query per earlier scan:
+    # the per-scan version made placing 100 new pages run 5,050 queries,
+    # inside score_pending_scans' locked write (audit #11, 2026-12-21).
+    pages_per_scan = dict(
+        db.query(Page.scan_id, func.count(Page.id))
+        .join(Scan, Scan.id == Page.scan_id)
+        .filter(Scan.notebook_id == scan.notebook_id)
+        .group_by(Page.scan_id)
+    )
+    insert_at = sum(pages_per_scan.get(earlier.id, 0) for earlier in ranked[:rank_index])
 
     _shift_seqs(db, scan.notebook_id, insert_at, count)
     return insert_at

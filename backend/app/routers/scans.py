@@ -5,6 +5,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import FileResponse, StreamingResponse
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_project_role
@@ -482,10 +483,18 @@ def score_pending_scans(db: Session, notebook_id: str, on_progress=None) -> int:
     `on_progress(i, total)` is optional, called after each scan --
     purely for a live progress display, callers that don't need one
     (worker, CLI) just omit it.
+
+    Scores with no database writes, then writes SCORE_WRITE_BATCH scans'
+    results at a time in one short transaction (audit #11): a new page
+    that lands before existing ones renumbers them, which used to hold
+    the write lock while every remaining scan was scored (measured
+    2026-12-21: 100 such scans blocked saves for about 7 s).
     """
     scored = 0
-    scans = (
-        db.query(Scan)
+    # Read as plain values with what each scan looked like, so a write can
+    # tell whether a human changed the scan while it was being scored.
+    rows = (
+        db.query(Scan.id, Scan.source_ref, Scan.rotation, Scan.split_status, Scan.human_reviewed, Scan.split_algorithm_version)
         .filter(Scan.notebook_id == notebook_id)
         .filter(
             (Scan.split_score.is_(None))
@@ -493,17 +502,54 @@ def score_pending_scans(db: Session, notebook_id: str, on_progress=None) -> int:
         )
         .all()
     )
-    total = len(scans)
-    for i, scan in enumerate(scans, start=1):
+    total = len(rows)
+    results: list = []
+    for i, row in enumerate(rows, start=1):
         try:
-            image = open_original(scan.source_ref)
+            results.append((row, score_split(open_original(row.source_ref), rotation=row.rotation)))
         except OriginalMissingError:
             # Skipped, not fatal: one missing original mustn't stop every
             # scan after it from being scored. Scored once it's back.
-            log.error("can't score scan %s: its original %s is missing", scan.id, scan.source_ref)
+            log.error("can't score scan %s: its original %s is missing", row.id, row.source_ref)
+            results.append((row, None))
+        if on_progress:
+            on_progress(i, total)
+        if len(results) >= SCORE_WRITE_BATCH:
+            scored += _write_scores(db, results)
+            results = []
+    scored += _write_scores(db, results)
+    return scored
+
+
+# Scans scored before each write; see score_pending_scans.
+SCORE_WRITE_BATCH = 10
+
+
+def _write_scores(db: Session, results: list) -> int:
+    """One short transaction for a batch of score_pending_scans results."""
+    if not results:
+        return 0
+    # A write first, so SQLite takes its write lock now and the reads below
+    # see the current database (as stitch does).
+    db.execute(
+        update(Scan)
+        .where(Scan.id.in_([row.id for row, _ in results]))
+        .values(split_status=Scan.split_status)
+        .execution_options(synchronize_session=False)
+    )
+    scored = 0
+    for row, result in results:
+        scan = db.get(Scan, row.id, populate_existing=True)  # as it is now, not as this session last saw it
+        if scan is None or (scan.rotation, scan.split_status, scan.human_reviewed, scan.split_algorithm_version) != (
+            row.rotation,
+            row.split_status,
+            row.human_reviewed,
+            row.split_algorithm_version,
+        ):
+            continue  # changed while it was being scored (a human fixed or approved it): leave it be
+        if result is None:
             mark_missing(scan)
             continue
-        result = score_split(image, rotation=scan.rotation)
         scan.split_x = result.split_x
         scan.split_x_bottom = None
         scan.split_score = result.score
@@ -515,7 +561,5 @@ def score_pending_scans(db: Session, notebook_id: str, on_progress=None) -> int:
                 _create_single_page(db, scan)
             scan.split_status = "auto"
         scored += 1
-        if on_progress:
-            on_progress(i, total)
     db.commit()
     return scored

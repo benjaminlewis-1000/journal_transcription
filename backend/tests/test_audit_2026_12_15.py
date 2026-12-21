@@ -156,7 +156,6 @@ def test_undo_then_reapprove_keeps_seq_dense(client, db_session, tmp_path, monke
     assert seqs == list(range(6)), seqs
 
 
-@audit("#4")
 def test_same_filename_in_two_drive_subfolders_gets_two_distinct_images(db_session, monkeypatch, tmp_path):
     from app.services.ingest import ingest_drive_folder
 

@@ -401,6 +401,18 @@ table list itself:
   Fixing a header date must call `reflow_inferred_dates`
   (`app/services/dates.py`) to re-propagate dates after it.
 
+**Never do slow work while holding SQLite's write lock** (audit #11).
+The first flush or write of a transaction takes the database's one write
+lock until commit, and every other write (a review-screen save) waits 5 s
+and then fails. Measured: an ingest downloading 30 Drive files inside one
+transaction failed half the saves made meanwhile. So ingest and
+`score_pending_scans` download, hash and score with reads only, then write
+in short batches that take the lock first and re-check under it (the
+`_Writer` in `ingest.py`, `_write_scores` in `routers/scans.py`). Follow
+the same shape for anything new that downloads, decodes images or calls
+an API in the worker, and keep each batch write well under a second
+(they measure about 0.1 s now).
+
 **Phase boundary**: this comment used to say nothing calls into `ocr_runs`/
 `ocr_words`/`vision_ocr.py` yet — confirmed stale (2026-12-15, while
 investigating an unrelated duplicate-pages bug): `vision_ocr.py` is
