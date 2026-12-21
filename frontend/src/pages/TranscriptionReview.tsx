@@ -1180,37 +1180,73 @@ function SaveStatusIndicator({
   }
 }
 
+// Where the neighbouring pages' words go (see NeighborLine): one line-gap
+// above the first line and below the last, as if they were two more
+// lines. If the first line sits too close to the top of the scan for
+// that, `shift` moves the scan and every line down by the difference,
+// keeping the lines level with the scan. `before`/`after` are null when
+// the lines aren't positioned against the scan (no OCR): then the words
+// simply flow before and after them.
+export function neighborPlacement(
+  lineTops: (number | null)[],
+  pitch: number,
+  hasBefore: boolean
+): { shift: number; before: number | null; after: number | null } {
+  const placed = lineTops.filter((top): top is number => top !== null);
+  if (placed.length === 0) return { shift: 0, before: null, after: null };
+  const first = Math.min(...placed);
+  const last = Math.max(...placed);
+  const shift = hasBefore ? Math.max(0, Math.ceil(pitch - first)) : 0;
+  return { shift, before: first + shift - pitch, after: last + shift + pitch };
+}
+
 // The last words of the page before ("before", above the first line) or
-// the first words of the page after ("after", below the last line):
-// read-only context for whether the first line carries on the previous
-// page's sentence -- the paragraph mark that decides how stitch joins
-// pages. `undefined` while loading.
-function NeighborBand({ neighbor, where, height }: { neighbor: PageNeighbor | null | undefined; where: "before" | "after"; height: number }) {
-  let text: string | null = null;
-  if (neighbor === null) {
-    text = where === "before" ? "(first page of this notebook)" : "(last page of this notebook)";
-  } else if (neighbor !== undefined) {
-    if (neighbor.source === "none" || neighbor.text === null) {
-      text = `page ${neighbor.page_seq}: not transcribed yet`;
-    } else {
-      const note = neighbor.source === "transcribed" ? " (not reviewed)" : neighbor.source === "ocr" ? " (rough reading by Vision OCR)" : "";
-      text =
-        where === "before"
-          ? `page ${neighbor.page_seq} ends: ${neighbor.cut ? "…" : ""}${neighbor.text}${note}`
-          : `page ${neighbor.page_seq} begins: ${neighbor.text}${neighbor.cut ? "…" : ""}${note}`;
-    }
-  }
+// the first words of the page after ("after", below the last line), laid
+// out like a line but read-only: context for whether the first line
+// carries on the previous page's sentence -- the paragraph mark that
+// decides how stitch joins pages. Just the words; which page they're from
+// and whether it's reviewed is in the tooltip. Nothing at all when there's
+// no neighbour or it has no words yet.
+function NeighborLine({
+  neighbor,
+  where,
+  top,
+  fontSizePx,
+}: {
+  neighbor: PageNeighbor | null | undefined;
+  where: "before" | "after";
+  top: number | null;
+  fontSizePx: number;
+}) {
+  if (!neighbor || neighbor.source === "none" || !neighbor.text) return null;
+  const words = where === "before" ? `${neighbor.cut ? "…" : ""}${neighbor.text}` : `${neighbor.text}${neighbor.cut ? "…" : ""}`;
+  const note =
+    neighbor.source === "transcribed" ? ", not reviewed yet" : neighbor.source === "ocr" ? ", a rough reading by Vision OCR (not transcribed yet)" : "";
   return (
     <Box
-      h={height}
+      pos={top !== null ? "absolute" : "static"}
+      style={{ top: top ?? undefined, width: "max-content", minWidth: "100%" }}
       data-testid={`neighbor-${where}`}
-      style={{ display: "flex", alignItems: where === "before" ? "flex-end" : "flex-start" }}
     >
-      {text !== null && (
-        <Text size="xs" c="dimmed" fs="italic" style={{ whiteSpace: "nowrap" }}>
-          {text}
+      <Group gap={2} wrap="nowrap" align="flex-start">
+        {/* Where a line's +↑ and ¶ buttons sit, so the words start where the lines' text does. */}
+        <Box w={18} />
+        <Box w={18} />
+        <Text
+          c="dimmed"
+          fs="italic"
+          title={`${where === "before" ? "End" : "Start"} of page ${neighbor.page_seq}${note} -- shown for context, not part of this page`}
+          style={{
+            fontFamily: "monospace",
+            fontSize: fontSizePx,
+            lineHeight: LINE_HEIGHT_RATIO,
+            paddingBlock: LINE_PADDING_BLOCK,
+            whiteSpace: "nowrap",
+          }}
+        >
+          {words}
         </Text>
-      )}
+      </Group>
     </Box>
   );
 }
@@ -1562,7 +1598,7 @@ export default function TranscriptionReview() {
   }, [projectId]);
 
   // The words just before and after this page (read-only context, see
-  // NeighborBand). Fetched once any saves still on their way have landed
+  // NeighborLine). Fetched once any saves still on their way have landed
   // -- most often the page just left, whose last line may have just been
   // edited (a removed page number, say) -- so it shows as it is now.
   const [neighbors, setNeighbors] = useState<{ pageId: string; around: PageNeighbors } | null>(null);
@@ -2426,9 +2462,12 @@ export default function TranscriptionReview() {
     renderedPitch !== null
       ? Math.min(MAX_FONT_PX, Math.max(MIN_FONT_PX, Math.floor((renderedPitch - LINE_PADDING_BLOCK * 2) / LINE_HEIGHT_RATIO)))
       : MAX_FONT_PX;
-  // One line's worth of room above and below both the scan and the lines,
-  // the same on both sides so the lines stay level with the scan.
-  const bandHeight = Math.max(24, Math.round(renderedPitch ?? 0));
+  const pitch = renderedPitch ?? fontSizePx * LINE_HEIGHT_RATIO + LINE_PADDING_BLOCK * 2;
+  const placement = neighborPlacement(
+    lines.map((l) => (l.y !== null && scale !== null ? l.y * scale : null)),
+    pitch,
+    Boolean(around?.previous?.text)
+  );
 
   if (!projectId) return null;
 
@@ -2608,7 +2647,7 @@ export default function TranscriptionReview() {
                 were both basically on the right word, just not flush with
                 it the way they should have been. */}
             <OriginalProblemAlert page={current} imageFailed={imgFailedFor === current.page_id} />
-            <Box h={bandHeight} />
+            {placement.shift > 0 && <Box h={placement.shift} />}
             <Box pos="relative">
               <img
                 ref={imgRef}
@@ -2658,7 +2697,6 @@ export default function TranscriptionReview() {
                   ) : null
                 )}
             </Box>
-            <Box h={bandHeight} />
           </Box>
 
           {/* Scrolls horizontally, not wrapping -- a line's text never
@@ -2675,12 +2713,17 @@ export default function TranscriptionReview() {
               settings), which made the fact that a line could be
               scrolled at all easy to miss entirely. */}
           <ScrollArea type="always" scrollbars="x" style={{ flex: 1 }}>
-          <NeighborBand neighbor={around === undefined ? undefined : around.previous} where="before" height={bandHeight} />
           <Box
             pos="relative"
-            style={{ minHeight: imgRenderedSize?.h ?? undefined }}
+            style={{
+              minHeight:
+                imgRenderedSize || placement.after !== null
+                  ? Math.max((imgRenderedSize?.h ?? 0) + placement.shift, (placement.after ?? 0) + pitch)
+                  : undefined,
+            }}
             data-testid="review-lines"
           >
+            <NeighborLine neighbor={around?.previous} where="before" top={placement.before} fontSizePx={fontSizePx} />
             {lines.map((line) => {
               // Exactly the scaled anchor, nothing else added -- the
               // backend already guarantees every gap between lines is
@@ -2691,7 +2734,7 @@ export default function TranscriptionReview() {
               // room than its slot just overflows past it visually
               // rather than shifting its own (or any other line's)
               // position off the uniform grid.
-              const top = line.y !== null && scale !== null ? line.y * scale : null;
+              const top = line.y !== null && scale !== null ? line.y * scale + placement.shift : null;
               const isEditing = editingLineN === line.n;
               const lineMarker = dateMarkers.find((m) => m.line_n === line.n) ?? null;
               const lineCandidate =
@@ -2738,8 +2781,8 @@ export default function TranscriptionReview() {
                 />
               );
             })}
+            <NeighborLine neighbor={around?.next} where="after" top={placement.after} fontSizePx={fontSizePx} />
           </Box>
-          <NeighborBand neighbor={around === undefined ? undefined : around.next} where="after" height={bandHeight} />
           </ScrollArea>
           </Group>
           </Stack>

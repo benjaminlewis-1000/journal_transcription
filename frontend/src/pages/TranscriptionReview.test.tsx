@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import TranscriptionReview, { IDLE_RELEASE_MS } from "./TranscriptionReview";
+import TranscriptionReview, { IDLE_RELEASE_MS, neighborPlacement } from "./TranscriptionReview";
 import { api, ReviewFlag, ReviewPage } from "../api/client";
 import { theme } from "../theme";
 
@@ -342,12 +342,15 @@ describe("TranscriptionReview", () => {
     renderReview();
     await openQueuePage(/pg1/);
 
-    expect(await screen.findByText("page 38 ends: …so I had to get it removed. When")).toBeInTheDocument();
-    expect(screen.getByText("page 40 begins: the Spirit. I had such… (rough reading by Vision OCR)")).toBeInTheDocument();
+    // Just the words; which page, and how far to trust them, is in the tooltip.
+    const before = await screen.findByText("…so I had to get it removed. When");
+    expect(before).toHaveAttribute("title", expect.stringContaining("End of page 38"));
+    const after = screen.getByText("the Spirit. I had such…");
+    expect(after).toHaveAttribute("title", expect.stringContaining("Start of page 40, a rough reading by Vision OCR"));
     expect(within(screen.getByTestId("neighbor-before")).queryByRole("button")).toBeNull(); // nothing to click or edit
   });
 
-  it("says when there's no page before, or the next one isn't transcribed yet", async () => {
+  it("shows nothing when there's no page before, or the next one has no words yet", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
     vi.mocked(api.pageNeighbors).mockResolvedValue({
@@ -358,8 +361,22 @@ describe("TranscriptionReview", () => {
     renderReview();
     await openQueuePage(/pg1/);
 
-    expect(await screen.findByText("(first page of this notebook)")).toBeInTheDocument();
-    expect(screen.getByText("page 2: not transcribed yet")).toBeInTheDocument();
+    await screen.findByText("second line");
+    await waitFor(() => expect(api.pageNeighbors).toHaveBeenCalledWith("p1", "pg1"));
+    expect(screen.queryByTestId("neighbor-before")).toBeNull();
+    expect(screen.queryByTestId("neighbor-after")).toBeNull();
+  });
+
+  it("puts the neighbouring words one line-gap above the first line and below the last", () => {
+    // Lines at 100, 130, 160 px with a 30 px gap: the words go at 70 and 190.
+    expect(neighborPlacement([100, 130, 160], 30, true)).toEqual({ shift: 0, before: 70, after: 190 });
+    // First line only 10 px from the top of the scan: the scan and every
+    // line move down 20 px so there's a full gap above it.
+    expect(neighborPlacement([10, 40], 30, true)).toEqual({ shift: 20, before: 0, after: 90 });
+    // No page before: nothing moves.
+    expect(neighborPlacement([10, 40], 30, false)).toEqual({ shift: 0, before: -20, after: 70 });
+    // Lines not positioned against the scan: the words just flow before and after them.
+    expect(neighborPlacement([null, null], 30, true)).toEqual({ shift: 0, before: null, after: null });
   });
 
   it("fetches the neighbouring words only once the page just left has finished saving", async () => {
