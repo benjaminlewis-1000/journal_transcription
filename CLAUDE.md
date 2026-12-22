@@ -26,6 +26,12 @@ as strict-xfail tests. A fix makes its test start passing, which fails
 the suite until that test's `@audit(...)` marker is removed and the box
 in the doc is ticked.
 
+## Planned features
+
+`docs/PLANNED_FEATURES.md` lists features we still want (first: a people
+index), with what already exists for each and what to decide before
+building it. Add to it rather than leaving scaffolding in the code.
+
 ## Anything that sends pages out goes through `submit_lease`
 
 One submission (Batch API or claude -p) at a time per project, enforced in
