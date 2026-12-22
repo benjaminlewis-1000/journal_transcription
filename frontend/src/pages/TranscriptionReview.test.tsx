@@ -54,6 +54,8 @@ describe("TranscriptionReview", () => {
     vi.mocked(api.updatePageText).mockResolvedValue({ ok: true });
     vi.mocked(api.pageNeighbors).mockReset();
     vi.mocked(api.pageNeighbors).mockResolvedValue({ previous: null, next: null });
+    vi.mocked(api.listPictures).mockReset();
+    vi.mocked(api.listPictures).mockResolvedValue([]);
   });
 
   it("opens a queued page and shows its lines with the flagged word highlighted", async () => {
@@ -405,6 +407,20 @@ describe("TranscriptionReview", () => {
     expect(api.pageNeighbors).not.toHaveBeenCalledWith("p1", "pg2");
     finishSave();
     await waitFor(() => expect(api.pageNeighbors).toHaveBeenCalledWith("p1", "pg2"));
+  });
+
+  it("has a Pictures button that says how many boxes the page has and opens the drawing window", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    vi.mocked(api.listPictures).mockResolvedValue([{ id: "b1", x0: 1, y0: 1, x1: 100, y1: 100 }]);
+    const user = userEvent.setup();
+
+    renderReview();
+    await openQueuePage(/pg1/);
+
+    await user.click(await screen.findByRole("button", { name: "Pictures (1)" }));
+    expect(await screen.findByText("Pictures on this page")).toBeInTheDocument();
+    expect(api.listPictures).toHaveBeenCalledWith("p1", "pg1");
   });
 
   it("auto-saves an edited line on unmount, when navigating away from the Review route entirely", async () => {

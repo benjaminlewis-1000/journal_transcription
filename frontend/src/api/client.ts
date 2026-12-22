@@ -225,6 +225,28 @@ export interface EntrySegment {
   text_version?: string | null;
 }
 
+// A box drawn on a page's picture (backend PagePicture), in the
+// picture's own pixels -- that part of the page is shown alongside the
+// text in the reader and every export.
+export interface PictureBox {
+  id: string;
+  x0: number;
+  y0: number;
+  x1: number;
+  y1: number;
+}
+
+export interface EntryPicture {
+  offset: number; // char index into Entry.text
+  picture_id: string;
+  page_id: string;
+  page_seq: number | null;
+}
+
+export function pictureImageUrl(projectId: string, pageId: string, pictureId: string): string {
+  return `${BASE}/projects/${projectId}/pages/${pageId}/pictures/${pictureId}/image`;
+}
+
 export interface Entry {
   id: string;
   date: string | null; // ISO yyyy-mm-dd
@@ -234,6 +256,9 @@ export interface Entry {
   // contribution ends and the next begins, for an optional visual
   // marker in the reader. Never affects any exported output.
   page_breaks: PageBreak[] | null;
+  // Where each boxed picture goes in `text` (backend Entry.pictures):
+  // part of the output, shown alongside the text, never instead of it.
+  pictures: EntryPicture[];
   // One per page this entry draws from, each with that page's own
   // resolved text -- edit one in isolation via updateLineRange instead
   // of editing the entry's combined, derived `text` directly.
@@ -389,6 +414,17 @@ export const api = {
       }[]
     >(`/projects/${projectId}/pages/review-queue${notebookId ? `?notebook_id=${notebookId}` : ""}`),
   getPage: (projectId: string, pageId: string) => request<ReviewPage>(`/projects/${projectId}/pages/${pageId}`),
+  listPictures: (projectId: string, pageId: string) => request<PictureBox[]>(`/projects/${projectId}/pages/${pageId}/pictures`),
+  // `box.id` is made by the browser, so sending the same create twice makes one box.
+  createPicture: (projectId: string, pageId: string, box: PictureBox) =>
+    request<PictureBox>(`/projects/${projectId}/pages/${pageId}/pictures`, { method: "POST", body: JSON.stringify(box) }),
+  updatePicture: (projectId: string, pageId: string, box: PictureBox) =>
+    request<PictureBox>(`/projects/${projectId}/pages/${pageId}/pictures/${box.id}`, {
+      method: "PUT",
+      body: JSON.stringify({ x0: box.x0, y0: box.y0, x1: box.x1, y1: box.y1 }),
+    }),
+  deletePicture: (projectId: string, pageId: string, pictureId: string) =>
+    request<{ ok: boolean }>(`/projects/${projectId}/pages/${pageId}/pictures/${pictureId}`, { method: "DELETE" }),
   pageNeighbors: (projectId: string, pageId: string) =>
     request<PageNeighbors>(`/projects/${projectId}/pages/${pageId}/neighbors`),
   // Acquires the review-screen lease on a page for this window, or

@@ -3,42 +3,61 @@ import { notifications } from "@mantine/notifications";
 import { IconRefresh } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, Entry, EntrySegment } from "../api/client";
+import { api, Entry, EntrySegment, pictureImageUrl } from "../api/client";
+import PictureBoxEditor from "../components/PictureBoxEditor";
 
 function entryAnchorId(entryId: string): string {
   return `entry-${entryId}`;
 }
 
-// Assessment-only: a colored "|" at each page boundary within an
-// entry's text (see Entry.page_breaks), so a human can tell which page
-// an inferred/undated stretch actually came from -- e.g. to sanity-
-// check a date that got propagated forward across several pages.
-// Toggled off by default; never affects export, which reads page_text
-// directly and knows nothing about this.
-function renderEntryText(entry: Entry, showBreaks: boolean): React.ReactNode {
-  if (!showBreaks || !entry.page_breaks || entry.page_breaks.length === 0) {
-    return entry.text;
-  }
-  const sorted = [...entry.page_breaks].sort((a, b) => a.offset - b.offset);
+// An entry's text with its boxed pictures where stitch put them (see
+// Entry.pictures) -- alongside the text, the same spot as every export --
+// and, if asked for, a colored "|" at each page boundary (see
+// Entry.page_breaks): assessment-only, so a human can tell which page an
+// inferred/undated stretch actually came from. Off by default; never in
+// any export.
+function renderEntryText(projectId: string, entry: Entry, showBreaks: boolean): React.ReactNode {
+  type Mark = { offset: number; picture?: Entry["pictures"][number]; pageSeq?: number | null };
+  const marks: Mark[] = [
+    ...(entry.pictures ?? []).map((picture) => ({ offset: picture.offset, picture })),
+    ...(showBreaks ? (entry.page_breaks ?? []).map((brk) => ({ offset: brk.offset, pageSeq: brk.page_seq })) : []),
+  ].sort((a, b) => a.offset - b.offset);
+  if (marks.length === 0) return entry.text;
   const parts: React.ReactNode[] = [];
   let cursor = 0;
-  sorted.forEach((brk, i) => {
-    parts.push(entry.text.slice(cursor, brk.offset));
-    parts.push(
-      <Text
-        key={i}
-        span
-        c="red"
-        fw={700}
-        title={brk.page_seq !== null ? `New page here (page ${brk.page_seq})` : "New page here"}
-        style={{ cursor: "help" }}
-      >
-        {" | "}
-      </Text>
-    );
-    cursor = brk.offset;
+  marks.forEach((mark, i) => {
+    let slice = entry.text.slice(cursor, mark.offset);
+    if (mark.picture) slice = slice.trimEnd(); // a picture stands on its own line
+    if (i > 0 && marks[i - 1].picture) slice = slice.trimStart();
+    parts.push(slice);
+    if (mark.picture) {
+      parts.push(
+        <img
+          key={`picture-${mark.picture.picture_id}`}
+          src={pictureImageUrl(projectId, mark.picture.page_id, mark.picture.picture_id)}
+          alt={`A picture from page ${mark.picture.page_seq}`}
+          style={{ display: "block", maxWidth: "100%", margin: "8px 0" }}
+        />
+      );
+    } else {
+      parts.push(
+        <Text
+          key={`break-${i}`}
+          span
+          c="red"
+          fw={700}
+          title={mark.pageSeq !== null ? `New page here (page ${mark.pageSeq})` : "New page here"}
+          style={{ cursor: "help" }}
+        >
+          {" | "}
+        </Text>
+      );
+    }
+    cursor = mark.offset;
   });
-  parts.push(entry.text.slice(cursor));
+  let rest = entry.text.slice(cursor);
+  if (marks[marks.length - 1].picture) rest = rest.trimStart();
+  parts.push(rest);
   return parts;
 }
 
@@ -53,13 +72,16 @@ function EditableSegment({
   projectId,
   segment,
   onSaved,
+  onPicturesChanged,
 }: {
   projectId: string;
   segment: EntrySegment;
   onSaved: () => void;
+  onPicturesChanged: () => void;
 }) {
   const [draft, setDraft] = useState(segment.text);
   const [saving, setSaving] = useState(false);
+  const [boxing, setBoxing] = useState(false);
   const dirty = draft !== segment.text;
 
   // Sends the page text version this segment was loaded with: if the page
@@ -101,7 +123,21 @@ function EditableSegment({
         <Button size="compact-xs" variant="default" onClick={() => setDraft(segment.text)} disabled={!dirty}>
           Revert
         </Button>
+        <Button size="compact-xs" variant="light" color="grape" onClick={() => setBoxing(true)}>
+          Pictures
+        </Button>
       </Group>
+      {boxing && (
+        <PictureBoxEditor
+          projectId={projectId}
+          pageId={segment.page_id}
+          opened={boxing}
+          onClose={() => {
+            setBoxing(false);
+            onPicturesChanged();
+          }}
+        />
+      )}
     </Stack>
   );
 }
@@ -130,6 +166,13 @@ export default function EntryReader() {
         reload();
       })
       .finally(() => setStitching(false));
+  };
+
+  // After pictures are drawn or changed: the server re-stitches on its own,
+  // after answering; this does it now, so the reload shows them.
+  const restitchQuietly = () => {
+    if (!projectId || !notebookId) return;
+    api.stitch(projectId, notebookId).finally(reload);
   };
 
   if (!projectId || !notebookId) return null;
@@ -167,11 +210,19 @@ export default function EntryReader() {
                 {isEditing ? (
                   <Stack gap="md">
                     {entry.segments.map((segment) => (
-                      <EditableSegment key={segment.page_id} projectId={projectId} segment={segment} onSaved={reload} />
+                      <EditableSegment
+                        key={segment.page_id}
+                        projectId={projectId}
+                        segment={segment}
+                        onSaved={reload}
+                        onPicturesChanged={restitchQuietly}
+                      />
                     ))}
                   </Stack>
                 ) : (
-                  <Text style={{ whiteSpace: "pre-wrap" }}>{renderEntryText(entry, showBreaks)}</Text>
+                  <Text component="div" style={{ whiteSpace: "pre-wrap" }}>
+                    {renderEntryText(projectId, entry, showBreaks)}
+                  </Text>
                 )}
                 <Divider mt="md" />
               </Stack>

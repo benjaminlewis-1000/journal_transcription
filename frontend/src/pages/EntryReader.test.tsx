@@ -8,7 +8,10 @@ import EntryReader from "./EntryReader";
 import { api, Entry } from "../api/client";
 import { theme } from "../theme";
 
-vi.mock("../api/client");
+vi.mock("../api/client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../api/client")>();
+  return { ...actual, api: Object.fromEntries(Object.keys(actual.api).map((k) => [k, vi.fn()])) };
+});
 vi.mock("@mantine/notifications", () => ({ notifications: { show: vi.fn() } }));
 
 function renderEntryReader() {
@@ -26,8 +29,8 @@ function renderEntryReader() {
 describe("EntryReader", () => {
   it("renders each entry's date and text", async () => {
     vi.mocked(api.listEntries).mockResolvedValue([
-      { id: "e1", date: "2010-06-12", date_source: "header", text: "Dear journal...", page_breaks: null, segments: [] },
-      { id: "e2", date: null, date_source: "inferred", text: "No date here", page_breaks: null, segments: [] },
+      { id: "e1", date: "2010-06-12", date_source: "header", text: "Dear journal...", page_breaks: null, pictures: [], segments: [] },
+      { id: "e2", date: null, date_source: "inferred", text: "No date here", page_breaks: null, pictures: [], segments: [] },
     ]);
 
     renderEntryReader();
@@ -55,9 +58,9 @@ describe("EntryReader", () => {
 
   it("lists every entry's date in a sidebar, jumping to it via an anchor link", async () => {
     const entries: Entry[] = [
-      { id: "e1", date: "2010-06-12", date_source: "header", text: "First.", page_breaks: null, segments: [] },
-      { id: "e2", date: null, date_source: "inferred", text: "Undated aside.", page_breaks: null, segments: [] },
-      { id: "e3", date: "2010-06-14", date_source: "manual", text: "Last.", page_breaks: null, segments: [] },
+      { id: "e1", date: "2010-06-12", date_source: "header", text: "First.", page_breaks: null, pictures: [], segments: [] },
+      { id: "e2", date: null, date_source: "inferred", text: "Undated aside.", page_breaks: null, pictures: [], segments: [] },
+      { id: "e3", date: "2010-06-14", date_source: "manual", text: "Last.", page_breaks: null, pictures: [], segments: [] },
     ];
     vi.mocked(api.listEntries).mockResolvedValue(entries);
 
@@ -76,7 +79,7 @@ describe("EntryReader", () => {
         date: "2010-06-12",
         date_source: "header",
         text: "First page.\nSecond page.",
-        page_breaks: [{ offset: 12, page_seq: 5 }],
+        page_breaks: [{ offset: 12, page_seq: 5 }], pictures: [],
         segments: [],
       },
     ]);
@@ -102,7 +105,7 @@ describe("EntryReader", () => {
         date: "2010-06-12",
         date_source: "header",
         text: "First page.\nSecond page.",
-        page_breaks: [{ offset: 12, page_seq: 6 }],
+        page_breaks: [{ offset: 12, page_seq: 6 }], pictures: [],
         segments: [
           { page_id: "pg5", page_seq: 5, start_line: 2, end_line: null, text: "First page." },
           { page_id: "pg6", page_seq: 6, start_line: null, end_line: null, text: "Second page.", text_version: "v6" },
@@ -132,6 +135,55 @@ describe("EntryReader", () => {
     await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(2));
   });
 
+  it("shows a boxed picture where it goes in the entry, alongside the text", async () => {
+    vi.mocked(api.listEntries).mockResolvedValue([
+      {
+        id: "e1",
+        date: "2008-11-01",
+        date_source: "manual",
+        text: 'in "Nerd" alphabet: J/m |2.718.. Physics, math.',
+        page_breaks: [],
+        pictures: [{ offset: 'in "Nerd" alphabet: J/m |2.718..'.length, picture_id: "pic1", page_id: "pg9", page_seq: 9 }],
+        segments: [],
+      },
+    ]);
+
+    renderEntryReader();
+
+    const img = await screen.findByAltText("A picture from page 9");
+    expect(img).toHaveAttribute("src", "/api/projects/p1/pages/pg9/pictures/pic1/image");
+    const body = img.parentElement!;
+    expect(body.textContent).toBe('in "Nerd" alphabet: J/m |2.718..Physics, math.'); // text all there, picture in between
+    expect(body.childNodes[0].textContent).toBe('in "Nerd" alphabet: J/m |2.718..');
+  });
+
+  it("opens the picture window for a page from Edit, and re-stitches when it closes", async () => {
+    const entries: Entry[] = [
+      {
+        id: "e1",
+        date: "2010-06-12",
+        date_source: "header",
+        text: "One page.",
+        page_breaks: [],
+        pictures: [],
+        segments: [{ page_id: "pg5", page_seq: 5, start_line: null, end_line: null, text: "One page.", text_version: "v5" }],
+      },
+    ];
+    vi.mocked(api.listEntries).mockResolvedValue(entries);
+    vi.mocked(api.listPictures).mockResolvedValue([]);
+    vi.mocked(api.stitch).mockResolvedValue({ entries: 1, dry_run: false });
+    const user = userEvent.setup();
+
+    renderEntryReader();
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Pictures" }));
+
+    expect(await screen.findByText("Pictures on this page")).toBeInTheDocument();
+    await waitFor(() => expect(api.listPictures).toHaveBeenCalledWith("p1", "pg5"));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(api.stitch).toHaveBeenCalledWith("p1", "nb1"));
+  });
+
   it("keeps the draft and says so when the page changed since it was loaded", async () => {
     const entries: Entry[] = [
       {
@@ -139,7 +191,7 @@ describe("EntryReader", () => {
         date: "2010-06-12",
         date_source: "header",
         text: "Only page.",
-        page_breaks: [],
+        page_breaks: [], pictures: [],
         segments: [{ page_id: "pg5", page_seq: 5, start_line: null, end_line: null, text: "Only page.", text_version: "v5" }],
       },
     ];

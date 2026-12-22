@@ -14,6 +14,7 @@ import {
   ReviewPage,
 } from "../api/client";
 import { OriginalProblemAlert } from "../components/OriginalProblemAlert";
+import PictureBoxEditor from "../components/PictureBoxEditor";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
 import { conflictCode, isLeaseConflict, PageTextSaver, SaveStatus } from "../utils/pageTextSaver";
 import { ReviewChannel, ReviewMessage } from "../utils/reviewChannel";
@@ -1620,6 +1621,22 @@ export default function TranscriptionReview() {
   }, [projectId, current?.page_id]);
   const around = neighbors && current && neighbors.pageId === current.page_id ? neighbors.around : undefined;
 
+  // Boxed pictures on this page (see PictureBoxEditor): how many, for the
+  // button, and whether the drawing window is open.
+  const [pictureCount, setPictureCount] = useState<{ pageId: string; n: number } | null>(null);
+  const [boxing, setBoxing] = useState(false);
+  useEffect(() => {
+    if (!projectId || !current) return;
+    const pageId = current.page_id;
+    setBoxing(false);
+    api
+      .listPictures(projectId, pageId)
+      .then((list) => setPictureCount({ pageId, n: list.length }))
+      .catch(() => undefined);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId, current?.page_id]);
+  const picturesHere = pictureCount && current && pictureCount.pageId === current.page_id ? pictureCount.n : 0;
+
   // A one-shot measurement in onLoad used to set imgRenderedSize --
   // confirmed wrong in practice: a dynamically-sized flex layout isn't
   // always done settling by that instant, silently offsetting every
@@ -2792,6 +2809,26 @@ export default function TranscriptionReview() {
       {(current || saveState.status === "retrying" || saveState.status === "failed") && (
         <Group gap="sm" pos="fixed" bottom={24} right={24} wrap="nowrap">
           <SaveStatusIndicator state={saveState} onRetry={() => saver.retryNow()} />
+          {current && (
+            <Button
+              variant="light"
+              color="grape"
+              onClick={() => setBoxing(true)}
+              disabled={pageLost}
+              title="Box a picture on this page, to show alongside its text in the reader and exports"
+            >
+              Pictures{picturesHere ? ` (${picturesHere})` : ""}
+            </Button>
+          )}
+          {current && boxing && (
+            <PictureBoxEditor
+              projectId={projectId}
+              pageId={current.page_id}
+              opened={boxing}
+              onClose={() => setBoxing(false)}
+              onChanged={(list) => setPictureCount({ pageId: current.page_id, n: list.length })}
+            />
+          )}
           {current && (
             <Tooltip
               label={
