@@ -238,12 +238,6 @@ class PageLineRangeUpdate(BaseModel):
     base_version: str | None = None
 
 
-class PersonIn(BaseModel):
-    canonical_name: str
-    role: str | None = None
-    notes: str | None = None
-
-
 class HeartbeatIn(BaseModel):
     project_id: str | None = None  # None = time spent on admin tasks, not inside a project
 

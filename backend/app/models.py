@@ -629,6 +629,12 @@ class EntryPage(Base):
 
 
 class Person(Base):
+    """People mentioned in the journal (with Mention, below) -- a planned
+    feature, not built yet: nothing creates either, and their unused
+    routes were removed on 2026-12-22 (they let a double-click make two
+    of the same person). When it's built, decide what counts as the same
+    person first: two different people can share a name."""
+
     __tablename__ = "people"
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)

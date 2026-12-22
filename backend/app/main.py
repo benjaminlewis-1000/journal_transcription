@@ -3,7 +3,7 @@ from pathlib import Path
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from app.routers import activity, admin, batches, drive, entries, me, notebooks, pages, people, projects, scans, settings
+from app.routers import activity, admin, batches, drive, entries, me, notebooks, pages, projects, scans, settings
 from app.services.page_image import OriginalMissingError
 
 # No auto-generated docs pages (/docs, /redoc, /openapi.json): the API is
@@ -20,7 +20,6 @@ app.include_router(scans.router)
 app.include_router(pages.router)
 app.include_router(batches.router)
 app.include_router(entries.router)
-app.include_router(people.router)
 app.include_router(admin.router)
 app.include_router(activity.router)
 app.include_router(drive.router)
