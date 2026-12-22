@@ -26,6 +26,23 @@ as strict-xfail tests. A fix makes its test start passing, which fails
 the suite until that test's `@audit(...)` marker is removed and the box
 in the doc is ticked.
 
+## Anything that sends pages out goes through `submit_lease`
+
+One submission (Batch API or claude -p) at a time per project, enforced in
+the database (audit #26: two overlapping ones each sent the same pages, so
+each was paid for twice). The mark is an expiry pushed forward before each
+step, owned by a ticket: a crash frees it, a stalled holder stops when it
+wakes. A new way to submit must take it too, re-read what's ready once it
+has it, and give every outside call a timeout shorter than its lease.
+Never let a client library retry a paid request by itself (BatchEngine
+sets `max_retries=0`). And make any new "already running?" or "already
+there?" check take the write lock before it reads (`_lock_page_for_writing`,
+the ingest route) or two requests at the same instant both get "no".
+
+The worker writes `worker_heartbeat.json` after each pass; the admin
+banner flags it after 15 minutes without one. A new background job should
+fail into the banner the same way, not only into a log.
+
 ## Batch API spend is explicit-opt-in-only
 
 A Batch API call (real per-token Anthropic spend) must never be triggered

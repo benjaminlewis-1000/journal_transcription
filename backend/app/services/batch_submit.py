@@ -24,8 +24,11 @@ import json
 import logging
 import os
 import time
+import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 
+from sqlalchemy import case, or_, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
@@ -111,6 +114,95 @@ BATCH_AUTO_SUBMIT_ARM_DELAY_SECONDS = 60
 # own cache-write cost, right as more pages are about to become eligible
 # anyway.
 BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_COOLDOWN_SECONDS = 300
+
+
+# One submission at a time per project (audit #26: two overlapping ones --
+# a double-click, two tabs, a click during the worker's own tick -- each
+# sent the same ready pages, so every page was paid for twice). The mark
+# on the project is an expiry, pushed forward before each step by a bit
+# more than that step can take, so nothing can hold it forever: a crash
+# or a hang stops the pushing, and once it runs out the next submission
+# takes over (and the admin banner says one was interrupted). Every step
+# has a timeout shorter than its lease: claude -p 130 s; a Batch API upload
+# 10 minutes, never retried (see BatchEngine.submit).
+CLI_STEP_LEASE = timedelta(minutes=5)
+BATCH_STEP_LEASE = timedelta(minutes=15)
+
+
+class SubmitBusy(RuntimeError):
+    """Another submission for this project holds its mark right now."""
+
+
+class _SubmitLease:
+    def __init__(self, db: Session, project_id: str):
+        self.db = db
+        self.project_id = project_id
+        self.token = uuid.uuid4().hex  # this submission's ticket
+
+    def acquire(self, step: timedelta) -> None:
+        now = datetime.utcnow()
+        result = self.db.execute(
+            update(Project)
+            .where(Project.id == self.project_id, or_(Project.submit_lease_until.is_(None), Project.submit_lease_until < now))
+            .values(
+                submit_lease_token=self.token,
+                submit_lease_until=now + step,
+                # Run out without being cleared: the one before stopped partway.
+                submit_interrupted_at=case((Project.submit_lease_until.is_not(None), now), else_=Project.submit_interrupted_at),
+            )
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            self.db.rollback()
+            until = self.db.query(Project.submit_lease_until).filter(Project.id == self.project_id).scalar()
+            raise SubmitBusy(
+                "A submission for this project is already running"
+                + (f" (it frees up by {until:%H:%M} UTC at the latest if it has stopped)" if until else "")
+                + " -- try again once it's done."
+            )
+        self.db.commit()
+
+    def renew(self, step: timedelta) -> bool:
+        """Pushes the mark forward before the next step. False: it was
+        taken over (this submission stalled past its lease), so stop rather
+        than send pages the other one is sending."""
+        result = self.db.execute(
+            update(Project)
+            .where(Project.id == self.project_id, Project.submit_lease_token == self.token)
+            .values(submit_lease_until=datetime.utcnow() + step)
+            .execution_options(synchronize_session=False)
+        )
+        if result.rowcount != 1:
+            self.db.rollback()
+            log.error("submission for project %s lost its lease (taken over after stalling) -- stopping", self.project_id)
+            return False
+        self.db.commit()
+        return True
+
+    def release(self) -> None:
+        try:
+            self.db.rollback()  # anything a failed step left half-done
+            self.db.execute(
+                update(Project)
+                .where(Project.id == self.project_id, Project.submit_lease_token == self.token)
+                .values(submit_lease_token=None, submit_lease_until=None)
+                .execution_options(synchronize_session=False)
+            )
+            self.db.commit()
+        except Exception:
+            log.exception("couldn't clear the submit mark for project %s -- it runs out by itself", self.project_id)
+
+
+@contextmanager
+def submit_lease(db: Session, project: Project, step: timedelta):
+    """Holds the project's submit mark for the `with` block (see above).
+    Raises SubmitBusy if another submission holds it."""
+    lease = _SubmitLease(db, project.id)
+    lease.acquire(step)
+    try:
+        yield lease
+    finally:
+        lease.release()
 
 
 def cancel_in_flight_batches(db: Session, user_id: str) -> list[str]:
@@ -256,10 +348,19 @@ def submit_ready_pages(
     require_transcription_enabled(project.credential_owner_id)
     model = model or settings.journal_default_model
 
-    pages, held, _ = _gather_submittable_pages(db, project, settings, notebook_id=notebook_id, force=force)
+    # A look first, reading only, so an idle tick writes nothing.
+    _pages, held, _ = _gather_submittable_pages(db, project, settings, notebook_id=notebook_id, force=force)
     if held is not None:
         return {"batches": [], **held}
+    with submit_lease(db, project, BATCH_STEP_LEASE) as lease:
+        # Again under the mark: another submission may have sent some meanwhile.
+        pages, held, _ = _gather_submittable_pages(db, project, settings, notebook_id=notebook_id, force=force)
+        if held is not None:
+            return {"batches": [], **held}
+        return _submit_batches(db, project, settings, pages, model, force, lease)
 
+
+def _submit_batches(db: Session, project: Project, settings, pages: list[Page], model: str, force: bool, lease: _SubmitLease) -> dict:
     oldest_age = datetime.utcnow() - min(p.created_at for p in pages)
     aged_past_hold = oldest_age >= timedelta(hours=MAX_HOLD_HOURS)
     below_threshold = len(pages) < settings.batch_min_pages
@@ -275,6 +376,8 @@ def submit_ready_pages(
     engine = BatchEngine(project.credential_owner_id)
     created = []
     for chunk in split_into_batches(page_inputs, model):
+        if not lease.renew(BATCH_STEP_LEASE):
+            break  # taken over after stalling: the other submission carries on
         api_batch_id = engine.submit(chunk, model)
         batch = Batch(
             project_id=project.id, api_batch_id=api_batch_id, model=model, status="submitted", submitted_at=datetime.utcnow()
@@ -347,12 +450,24 @@ def submit_ready_pages_via_cli(
         require_transcription_enabled(project.credential_owner_id)
     model = model or settings.journal_default_model
 
-    pages, held, missing_scan_ids = _gather_submittable_pages(
-        db, project, settings, notebook_id=notebook_id, scan_ids=scan_ids, force=force, enforce_min_pages=False
-    )
+    def gather():
+        return _gather_submittable_pages(db, project, settings, notebook_id=notebook_id, scan_ids=scan_ids, force=force, enforce_min_pages=False)
+
+    # A look first, reading only, so an idle tick writes nothing.
+    _pages, held, missing_scan_ids = gather()
     if held is not None:
         return {"done": 0, "skipped": 0, "missing_scan_ids": missing_scan_ids, **held}
+    with submit_lease(db, project, CLI_STEP_LEASE) as lease:
+        # Again under the mark: another submission may have done some meanwhile.
+        pages, held, missing_scan_ids = gather()
+        if held is not None:
+            return {"done": 0, "skipped": 0, "missing_scan_ids": missing_scan_ids, **held}
+        return _transcribe_via_cli(db, project, settings, pages, model, max_pages, missing_scan_ids, lease)
 
+
+def _transcribe_via_cli(
+    db: Session, project: Project, settings, pages: list[Page], model: str | None, max_pages: int | None, missing_scan_ids: list[str], lease: _SubmitLease
+) -> dict:
     truncated = max_pages is not None and len(pages) > max_pages
     if max_pages is not None:
         pages = pages[:max_pages]
@@ -367,7 +482,11 @@ def submit_ready_pages_via_cli(
     unreachable = None
     last_failure = None
     cap_hit = None
+    taken_over = False
     for page in pages:
+        if not lease.renew(CLI_STEP_LEASE):
+            taken_over = True  # stalled past its lease; the other submission carries on
+            break
         cap_hit = check_cli_usage_caps(db, owner_id, settings)
         if cap_hit:
             break
@@ -442,6 +561,7 @@ def submit_ready_pages_via_cli(
         "credential_error": credential_error,
         "unreachable": unreachable,
         "last_failure": last_failure,
+        "taken_over": taken_over,
         "cap_hit": cap_hit,
         "truncated": truncated,
         "missing_scan_ids": missing_scan_ids,

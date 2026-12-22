@@ -629,6 +629,14 @@ def get_picture_image(
     return Response(picture_jpeg(page, picture), media_type="image/jpeg", headers=headers)
 
 
+def _lock_page_for_writing(db: Session, page: Page) -> None:
+    """A write first, so SQLite takes its write lock now and the reads that
+    follow see what any other request just committed -- the way to make
+    "is it already there?" checks hold against two requests at the same
+    instant (a double-click). Changes nothing."""
+    db.execute(update(Page).where(Page.id == page.id).values(seq=Page.seq).execution_options(synchronize_session=False))
+
+
 def _get_picture_on_page(db: Session, page: Page, picture_id: str) -> PagePicture:
     picture = db.get(PagePicture, picture_id)
     if picture is None or picture.page_id != page.id:
@@ -837,23 +845,35 @@ def create_non_english_flag(project_id: str, page_id: str, body: NonEnglishFlagC
     if accepted_run is None:
         raise HTTPException(status_code=400, detail="page has no accepted transcription yet")
 
-    span = Span(
-        run_id=accepted_run.id,
-        line=body.line,
-        text=body.text,
-        reason=f"marked non-English ({body.lang})",
-        kind="non_english",
-        lang=body.lang,
-        source="human",
-        review_status="accepted",
+    # The same tag twice (a double-click) is one flag, not two (audit #26).
+    # Locked first, so two at the same instant can't both find none.
+    _lock_page_for_writing(db, page)
+    span = (
+        db.query(Span)
+        .filter_by(run_id=accepted_run.id, line=body.line, text=body.text, kind="non_english", source="human")
+        .first()
     )
-    db.add(span)
-    db.flush()
-    # Forces ensure_review_cache to actually recompute (it otherwise
-    # no-ops whenever the OCR run id already matches) so this new span's
-    # bbox gets located immediately, not just on some future unrelated
-    # cache invalidation.
-    accepted_run.cached_ocr_run_id = None
+    if span is None:
+        span = Span(
+            run_id=accepted_run.id,
+            line=body.line,
+            text=body.text,
+            reason=f"marked non-English ({body.lang})",
+            kind="non_english",
+            lang=body.lang,
+            source="human",
+            review_status="accepted",
+        )
+        db.add(span)
+        db.flush()
+        # Forces ensure_review_cache to actually recompute (it otherwise
+        # no-ops whenever the OCR run id already matches) so this new span's
+        # bbox gets located immediately, not just on some future unrelated
+        # cache invalidation.
+        accepted_run.cached_ocr_run_id = None
+    elif span.lang != body.lang:  # the same text tagged again, as another language
+        span.lang = body.lang
+        span.reason = f"marked non-English ({body.lang})"
     db.commit()
     ensure_review_cache(db, page)
     db.refresh(span)
@@ -883,6 +903,9 @@ def create_date_marker(project_id: str, page_id: str, body: DateMarkerIn, curren
     """
     page = _get_page_in_project(db, project_id, page_id)
     _assert_lease_free(db, page, current, window)
+    # Locked first, so the same confirm twice at the same instant updates
+    # one marker instead of the second failing on the one-per-line rule (audit #26).
+    _lock_page_for_writing(db, page)
     existing = db.query(DateMarker).filter_by(page_id=page_id, line_n=body.line_n).one_or_none()
     if existing is not None:
         existing.date = body.date

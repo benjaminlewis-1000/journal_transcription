@@ -5,6 +5,7 @@ remember to trigger collection by hand.
 """
 from __future__ import annotations
 
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from app.models import Batch, Page, Project, Run
@@ -23,8 +24,14 @@ def _awaiting(page: Page | None, run: Run) -> bool:
     happened since -- a human's review included (audit 2026-12-15 #1)."""
     if page is None or page.status != "submitted":
         return False
-    newest = max(page.runs, key=lambda r: r.created_at)
-    return newest.id == run.id
+    newest = db_newest_run(page)
+    return newest is not None and newest.id == run.id
+
+
+def db_newest_run(page: Page) -> Run | None:
+    from sqlalchemy.orm import object_session
+
+    return object_session(page).query(Run).filter_by(page_id=page.id).order_by(Run.created_at.desc()).first()
 
 
 def collect_batch_results(db: Session, batch: Batch) -> dict:
@@ -50,6 +57,15 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
         return {"status": status, "collected": 0, "skipped": 0}
 
     results = engine.collect(batch.api_batch_id)
+    # Under the write lock, read as it is now: another collect -- the
+    # worker's, or a click on Collect -- may have applied these results
+    # while this one was downloading them (audit #26). Applying them twice
+    # would add every flag twice.
+    db.execute(update(Batch).where(Batch.id == batch.id).values(status=Batch.status).execution_options(synchronize_session=False))
+    db.refresh(batch)
+    if batch.status != "submitted":
+        db.rollback()
+        return {"status": batch.status, "collected": 0, "skipped": 0}
     collected = 0
     skipped = 0
     transcribed_pages = []
@@ -58,7 +74,7 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
         run = db.query(Run).filter_by(page_id=page_id, batch_id=batch.id).one_or_none()
         if run is None:
             continue
-        page = db.get(Page, page_id)
+        page = db.get(Page, page_id, populate_existing=True)
         if not _awaiting(page, run):
             skipped += 1
             continue

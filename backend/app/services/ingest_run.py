@@ -11,11 +11,47 @@ actually runs.
 """
 from __future__ import annotations
 
-from datetime import datetime
+import logging
+from datetime import datetime, timedelta
+
+from sqlalchemy.orm import Session
 
 from app.db import SessionLocal
 from app.models import IngestRun, Project
 from app.services.ingest import IngestProgress, ingest_project
+
+log = logging.getLogger("journal.ingest_run")
+
+# A running ingest moves last_progress_at at every step (a Drive download
+# takes about 0.6 s; listing even a big folder well under this). One still
+# marked "running" that hasn't moved for this long has stopped -- the api
+# restarted under it -- and is marked failed instead of showing as running
+# forever (audit #26). The worker's own auto-discovery picks the files up
+# either way.
+STALLED_AFTER = timedelta(minutes=10)
+
+
+def running_ingest(db: Session, project_id: str) -> IngestRun | None:
+    """The project's ingest that's really still running, if any. One that
+    has stalled (see STALLED_AFTER) is marked failed, with the reason,
+    and isn't returned."""
+    run = (
+        db.query(IngestRun)
+        .filter_by(project_id=project_id, status="running")
+        .order_by(IngestRun.started_at.desc())
+        .first()
+    )
+    if run is None:
+        return None
+    last = run.last_progress_at or run.started_at
+    if datetime.utcnow() - last < STALLED_AFTER:
+        return run
+    run.status = "failed"
+    run.error = f"Stopped partway: no progress since {last:%Y-%m-%d %H:%M} UTC (the server probably restarted). Start it again."
+    run.finished_at = datetime.utcnow()
+    db.commit()
+    log.warning("ingest run %s for project %s stalled: %s", run.id, project_id, run.error)
+    return None
 
 
 def run_ingest_tracked(project_id: str, run_id: str) -> None:
@@ -30,6 +66,7 @@ def run_ingest_tracked(project_id: str, run_id: str) -> None:
             run.phase = progress.phase
             run.total_files = progress.total_files
             run.processed_files = progress.processed_files
+            run.last_progress_at = datetime.utcnow()
             db.commit()
 
         try:
@@ -55,6 +92,7 @@ def run_ingest_tracked(project_id: str, run_id: str) -> None:
                 nonlocal scored_so_far
                 scored_so_far += 1
                 run.processed_files = scored_so_far
+                run.last_progress_at = datetime.utcnow()
                 db.commit()
 
             for notebook_id in notebook_ids:

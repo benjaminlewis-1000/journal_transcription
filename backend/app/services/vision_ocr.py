@@ -44,6 +44,7 @@ MAX_VISION_ATTEMPTS = 3
 # if that fails too.
 MAX_VISION_FAILURES_IN_A_ROW = 3
 VISION_PAUSE_HOURS = 6
+VISION_TIMEOUT_SECONDS = 120
 # A paid result that fails to save (a busy database) gets this many tries,
 # this far apart, before it counts as a failure.
 SAVE_ATTEMPTS = 2
@@ -101,7 +102,8 @@ def run_vision_ocr(db, page: Page, owner_id: str | None) -> OcrRun | None:
         raise VisionAccountError(f"couldn't load the Google credential: {exc}") from exc
     image = vision.Image(content=page_jpeg(page))
     try:
-        response = client.document_text_detection(image=image)
+        # 2 minutes, not the library's 10: a stuck call fails (and is counted) sooner.
+        response = client.document_text_detection(image=image, timeout=VISION_TIMEOUT_SECONDS)
     except _ACCOUNT_ERRORS as exc:
         raise VisionAccountError(f"Google turned the request away: {exc}") from exc
     if response.error.message:

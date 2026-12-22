@@ -1,14 +1,15 @@
 import logging
+from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from sqlalchemy import case, func, or_
+from sqlalchemy import case, func, or_, update
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, get_current_user, require_admin, require_credential_owner, require_project_role, visible_project_ids
 from app.db import get_db
 from app.models import IngestRun, Notebook, Page, Project, ProjectMember
 from app.schemas import ProjectCreate, ProjectOut, ProjectUpdate
-from app.services.ingest_run import run_ingest_tracked
+from app.services.ingest_run import run_ingest_tracked, running_ingest
 from app.services.notebook_pages import project_membership_clause
 from app.services.project_delete import delete_project as delete_project_cascade
 from app.services.project_delete import remove_unused_originals
@@ -141,7 +142,15 @@ def trigger_ingest(
     project = db.get(Project, project_id)
     if project is None:
         raise HTTPException(status_code=404)
-    run = IngestRun(project_id=project_id)
+    # One at a time (audit #26: a double-click started two, downloading
+    # everything twice). Locked first, so two clicks at the same instant
+    # can't both find none running.
+    db.execute(update(Project).where(Project.id == project_id).values(name=Project.name).execution_options(synchronize_session=False))
+    running = running_ingest(db, project_id)
+    if running is not None:
+        db.commit()
+        return {"ingest_run_id": running.id, "already_running": True}
+    run = IngestRun(project_id=project_id, last_progress_at=datetime.utcnow())
     db.add(run)
     db.commit()
     background_tasks.add_task(run_ingest_tracked, project_id, run.id)
@@ -155,6 +164,7 @@ def ingest_status(project_id: str, current: CurrentUser = Depends(require_projec
     triggered (manually or by the worker's auto-discovery) for this
     project yet.
     """
+    running_ingest(db, project_id)  # a stalled one shows as failed, not running forever
     run = db.query(IngestRun).filter_by(project_id=project_id).order_by(IngestRun.started_at.desc()).first()
     if run is None:
         return None

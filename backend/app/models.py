@@ -75,6 +75,21 @@ class Project(Base):
     # (see run_auto_discovery's own docstring).
     last_ingest_error: Mapped[str | None] = mapped_column(String, nullable=True)
     last_ingest_error_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # One submission (Batch API or claude -p) at a time per project (audit
+    # #26: two overlapping ones each sent the same ready pages). The mark is
+    # an expiry, pushed forward before each step by the submission holding
+    # it (submit_lease_token), so a crash or hang frees it by itself; see
+    # batch_submit.submit_lease. Cleared (both None) when a submission ends.
+    submit_lease_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    submit_lease_token: Mapped[str | None] = mapped_column(String, nullable=True)
+    # When a submission last found the mark run out without being cleared --
+    # the one before it stopped partway (crash or hang). Shown on the admin
+    # banner for a day.
+    submit_interrupted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # The worker's last automatic submission that failed (Batch API side),
+    # for the admin banner; cleared by the next one that works.
+    last_submit_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    last_submit_error_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
     notebooks: Mapped[list["Notebook"]] = relationship(back_populates="project")
     members: Mapped[list["ProjectMember"]] = relationship(back_populates="project")
@@ -712,3 +727,7 @@ class IngestRun(Base):
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
     started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Moved on every step; a "running" run that hasn't moved for
+    # ingest_run.STALLED_AFTER has stopped (the api restarted under it) and
+    # is marked failed rather than shown as running forever.
+    last_progress_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

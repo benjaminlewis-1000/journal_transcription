@@ -210,9 +210,18 @@ def test_fully_configured_project_has_no_issues(db_session, monkeypatch, tmp_pat
     db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=ADMIN_ID))
     db_session.commit()
     _write_backup_status(tmp_path, ok=True, hours_ago=3)
+    _write_worker_heartbeat(tmp_path, minutes_ago=1)
     _mock_settings(monkeypatch, google_service_account_file=str(key_file), journal_data_dir=str(tmp_path))
 
     assert check_setup(db_session, ADMIN_ID) == []
+
+
+def _write_worker_heartbeat(data_dir, minutes_ago):
+    import json
+    from datetime import datetime, timedelta, timezone
+
+    at = (datetime.now(timezone.utc) - timedelta(minutes=minutes_ago)).isoformat()
+    (data_dir / "worker_heartbeat.json").write_text(json.dumps({"finished_at": at}))
 
 
 def _write_backup_status(data_dir, ok, hours_ago, errors=None):

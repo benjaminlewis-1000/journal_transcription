@@ -6,7 +6,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import Batch, Notebook, Page, Project, Scan
 from app.services.batch_collect import collect_batch_results
-from app.services.batch_submit import submit_ready_pages, submit_ready_pages_via_cli
+from app.services.batch_submit import SubmitBusy, submit_ready_pages, submit_ready_pages_via_cli
 from app.services.notebook_pages import notebook_membership_clause, project_membership_clause
 from app.services.transcribe import TranscriptionDisabledError
 
@@ -87,6 +87,8 @@ def submit_batch(
         return submit_ready_pages(db, project, notebook_id=notebook_id, model=model, force=force)
     except TranscriptionDisabledError as exc:
         raise HTTPException(status_code=403, detail=str(exc))
+    except SubmitBusy as exc:  # a double-click, another tab, or the worker's own tick (audit #26)
+        raise HTTPException(status_code=409, detail=str(exc))
 
 
 @router.post("/{batch_id}/collect")

@@ -160,7 +160,7 @@ def test_a_paid_result_gets_a_second_try_when_the_database_is_busy(db_session, m
     monkeypatch.setattr(vision_ocr, "SAVE_RETRY_SECONDS", 0)
     response = SimpleNamespace(error=SimpleNamespace(message=""), full_text_annotation=SimpleNamespace(pages=[]))
     sent = []
-    monkeypatch.setattr(vision_ocr, "_vision_client", lambda owner_id: SimpleNamespace(document_text_detection=lambda image: sent.append(1) or response))
+    monkeypatch.setattr(vision_ocr, "_vision_client", lambda owner_id: SimpleNamespace(document_text_detection=lambda image, timeout=None: sent.append(1) or response))
     real_commit = db_session.commit
     commits = []
 
@@ -188,7 +188,7 @@ def test_account_failures_are_told_apart_from_page_failures(db_session, monkeypa
         monkeypatch.setattr(vision_ocr, "get_shared_credentials", lambda owner_id: (_ for _ in ()).throw(FileNotFoundError("no file")))
     else:
 
-        def refuse(image):
+        def refuse(image, timeout=None):
             raise google_errors.PermissionDenied("Cloud Vision API has not been used in project")
 
         monkeypatch.setattr(vision_ocr, "_vision_client", lambda owner_id: SimpleNamespace(document_text_detection=refuse))

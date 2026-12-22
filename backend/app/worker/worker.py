@@ -167,6 +167,7 @@ def run_batch_auto_submit(db) -> None:
 
     from app.config import get_settings, write_overrides
     from app.services.batch_submit import (
+        SubmitBusy,
         BATCH_AUTO_SUBMIT_ARM_DELAY_SECONDS,
         BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_COOLDOWN_SECONDS,
         CLI_AUTO_SUBMIT_MAX_PAGES_PER_TICK,
@@ -262,6 +263,7 @@ def run_batch_auto_submit(db) -> None:
                         result = {**rest, "done": result["done"] + rest["done"], "skipped": result["skipped"] + rest["skipped"]}
 
                 if result.get("done"):
+                    _submitted_cleanly(db, project)
                     log.info(
                         "auto-submitted %d page(s) via claude -p for project %s (%d skipped, usage_limit_hit=%s)",
                         result["done"],
@@ -312,16 +314,40 @@ def run_batch_auto_submit(db) -> None:
                         continue
                 result = submit_ready_pages(db, project)
                 if result["pages"] and not result.get("held"):
+                    if result.get("batches"):
+                        _submitted_cleanly(db, project)
                     log.info("auto-submitted %d pages for project %s (batches=%s)", result["pages"], project.name, result["batches"])
         except TranscriptionDisabledError:
             continue
-        except Exception:
+        except SubmitBusy:
+            # Someone clicked Submit, or a submission is still running: it
+            # has the project; this tries again next tick (audit #26).
+            _rollback(db)
+            log.info("a submission for project %s is already running -- trying again next tick", project.name)
+            continue
+        except Exception as exc:
             # Without this, a database error leaves the session unusable
             # and every project after this one fails too (audit #12). It
             # comes first: even reading project.id for the log needs a
             # usable session.
             _rollback(db)
             log.exception("auto-submit failed for project %s", project.id)
+            # On the admin banner too, not only in this log (audit #26).
+            try:
+                project.last_submit_error = (str(exc) or repr(exc))[:1000]
+                project.last_submit_error_at = datetime.utcnow()
+                db.commit()
+            except Exception:
+                _rollback(db)
+                log.exception("couldn't record the submit error for project %s", project.id)
+
+
+def _submitted_cleanly(db, project) -> None:
+    """A submission went through: clear an earlier one's error off the banner."""
+    if project.last_submit_error is not None:
+        project.last_submit_error = None
+        project.last_submit_error_at = None
+        db.commit()
 
 
 def run_cli_credential_heartbeat(db) -> None:
@@ -604,8 +630,30 @@ def tick() -> None:
                 # A database error leaves the session unusable until it's
                 # rolled back, so every later phase would fail too (audit #12).
                 _rollback(db)
+        _record_heartbeat()
     finally:
         db.close()
+
+
+# A finished pass, for the admin banner (setup_check._check_worker): a
+# worker that hangs or dies anywhere stops writing it, so it can't stall
+# silently (audit #26). Written even when a phase failed -- the loop is alive.
+HEARTBEAT_FILE = "worker_heartbeat.json"
+
+
+def _record_heartbeat() -> None:
+    import json
+    import os
+    from datetime import timezone
+    from pathlib import Path
+
+    try:
+        path = Path(get_settings().journal_data_dir) / HEARTBEAT_FILE
+        tmp = path.with_name(path.name + ".tmp")
+        tmp.write_text(json.dumps({"finished_at": datetime.now(timezone.utc).isoformat()}))
+        os.replace(tmp, path)
+    except Exception:
+        log.exception("couldn't record the worker's heartbeat")
 
 
 def main() -> None:

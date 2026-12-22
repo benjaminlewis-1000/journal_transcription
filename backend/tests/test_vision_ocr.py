@@ -94,7 +94,7 @@ class _FakeClient:
     def __init__(self, response):
         self._response = response
 
-    def document_text_detection(self, image):
+    def document_text_detection(self, image, timeout=None):
         return self._response
 
 

@@ -52,6 +52,8 @@ def check_setup(db: Session, user_id: str | None = None) -> list[SetupIssue]:
         )
 
     issues.extend(_check_backup(settings))
+    issues.extend(_check_worker(settings))
+    issues.extend(_check_submissions(projects))
     issues.extend(_check_originals(db, projects))
     issues.extend(_check_transcription_failures(db, projects))
     issues.extend(_check_vision_failures(db, projects, settings))
@@ -164,6 +166,85 @@ def _check_drive_credentials(settings, vision_enabled: bool = False) -> list[Set
 BACKUP_STATUS_FILE = "backup_status.json"
 # The backup runs nightly; past this, a night was missed.
 BACKUP_STALE_HOURS = 36
+
+
+# The worker finishes a pass every minute; this long without one means it
+# has hung or died (see worker._record_heartbeat).
+WORKER_STALLED_AFTER = timedelta(minutes=15)
+WORKER_HEARTBEAT_FILE = "worker_heartbeat.json"
+# How long an interrupted submission stays on the banner.
+SUBMIT_INTERRUPTED_SHOWN_FOR = timedelta(hours=24)
+
+
+def _check_worker(settings, now: datetime | None = None) -> list[SetupIssue]:
+    """Whether the background worker is still finishing its passes -- a
+    hang or crash anywhere in it shows here rather than only as things
+    quietly not happening (audit #26). App-wide, so every admin sees it."""
+    now = now or datetime.now(timezone.utc)
+    path = Path(settings.journal_data_dir) / WORKER_HEARTBEAT_FILE
+    try:
+        finished = datetime.fromisoformat(json.loads(path.read_text())["finished_at"])
+    except FileNotFoundError:
+        finished = None
+    except (OSError, ValueError, KeyError) as exc:
+        return [SetupIssue(id="worker_heartbeat_unreadable", severity="error", title="Can't tell whether the background worker is running", detail=str(exc))]
+    if finished is not None and now - finished < WORKER_STALLED_AFTER:
+        return []
+    detail = (
+        f"It last finished a pass {_ago(now - finished)}; it normally runs one every minute."
+        if finished is not None
+        else "It hasn't reported finishing a pass yet; it normally runs one every minute."
+    )
+    return [
+        SetupIssue(
+            id="worker_stalled",
+            severity="error",
+            title="The background worker has stalled",
+            detail=detail + " Until it's running again, nothing new is picked up from Drive, transcribed, read by Vision OCR or checked.",
+            steps=[
+                "Restart it on the server: docker compose restart worker",
+                "If it stalls again, its log shows where: docker compose logs --tail 200 worker",
+            ],
+        )
+    ]
+
+
+def _check_submissions(projects: list[Project], now: datetime | None = None) -> list[SetupIssue]:
+    """Submissions that failed or stopped partway (audit #26), which
+    otherwise only reach the worker's log."""
+    now = now or datetime.utcnow()
+    issues: list[SetupIssue] = []
+    for project in projects:
+        if project.last_submit_error:
+            issues.append(
+                SetupIssue(
+                    id=f"submit_error_{project.id}",
+                    severity="error",
+                    title=f"Automatic submission for '{project.name}' is failing",
+                    detail=project.last_submit_error,
+                    steps=[
+                        "It tries again every minute; the pages wait, ready, in the meantime.",
+                        "If it's the Anthropic key or its credit, fix it in Admin → Settings.",
+                    ],
+                    action={"label": "Open Settings", "to": "/admin/settings"},
+                )
+            )
+        at = project.submit_interrupted_at
+        if at is not None and now - at < SUBMIT_INTERRUPTED_SHOWN_FOR:
+            issues.append(
+                SetupIssue(
+                    id=f"submit_interrupted_{project.id}",
+                    severity="warning",
+                    title=f"A submission for '{project.name}' stopped partway",
+                    detail=(
+                        f"It was cut off (a crash or a hang) and was found {at:%Y-%m-%d %H:%M} UTC. The next submission "
+                        "picked up the pages it hadn't sent. If it stopped right after sending a Batch API batch, "
+                        "that batch may have been sent twice -- check the Anthropic console."
+                    ),
+                    steps=["Nothing to do if transcriptions are coming in; this note clears after a day."],
+                )
+            )
+    return issues
 
 
 def _check_backup(settings, now: datetime | None = None) -> list[SetupIssue]:

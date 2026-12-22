@@ -190,9 +190,17 @@ class BatchEngine:
         settings = get_settings(owner_id)
         self._client = anthropic.Anthropic(api_key=settings.anthropic_api_key)
 
+    # Never retried, and never waited on longer than this: the client
+    # library retries a timed-out request twice by default, and an upload
+    # that timed out after Anthropic had accepted it would come back as a
+    # second batch -- every page paid for twice (audit #26). A failure is
+    # raised instead; the pages stay `ready` for a later submit.
+    SUBMIT_TIMEOUT_SECONDS = 600
+
     def submit(self, pages: list[PageInput], model: str) -> str:
         requests = [_build_request(p, model) for p in pages]
-        batch = self._client.messages.batches.create(requests=requests)
+        client = self._client.with_options(max_retries=0, timeout=self.SUBMIT_TIMEOUT_SECONDS)
+        batch = client.messages.batches.create(requests=requests)
         return batch.id
 
     def poll(self, api_batch_id: str) -> str:
