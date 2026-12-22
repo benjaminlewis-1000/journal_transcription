@@ -72,8 +72,7 @@ There are two independent choices:
 - **Which Google Cloud project** the credentials live under — a **new**
   dedicated one, or an **existing** one you already have.
 - **Which auth mode** the app uses — a **service account** (recommended) or
-  **OAuth** (a one-time browser consent, same pattern as `solar_dashboard`'s
-  `google_drive_calculator.py`).
+  **OAuth** (a one-time browser consent).
 
 Pick one row from each table below; the rest of this section walks through
 whichever combination you picked.
@@ -83,7 +82,7 @@ whichever combination you picked.
 | Case | What it means |
 |---|---|
 | **New project** | Clean isolation — journal data (real names, private family history) doesn't share quota, audit logs, or blast radius with anything else. Recommended if you're not sure. |
-| **Existing project** | Faster. You already have at least one Google Cloud project with the Drive API enabled — e.g. `eq-email`, used by `solar_dashboard`'s Drive/Sheets integration (`~/git_repos/solar_dashboard/app/bill_calculator/`). You can add a new credential (service account or OAuth client) to that same project without affecting what's already using it. |
+| **Existing project** | Faster. You already have a Google Cloud project with the Drive API enabled for another app. You can add a new credential (service account or OAuth client) to that same project without affecting what's already using it. |
 
 **New project:**
 1. Go to the [Google Cloud Console](https://console.cloud.google.com/projectcreate) and create a project (e.g. `journal-transcription`).
@@ -91,8 +90,8 @@ whichever combination you picked.
 3. Continue to 2b.
 
 **Existing project:**
-1. Go to the [Google Cloud Console](https://console.cloud.google.com/), switch to the existing project (e.g. `eq-email`).
-2. In **APIs & Services → Library**, confirm the **Google Drive API** is enabled (it already is for `eq-email`, since `solar_dashboard` uses it). If reusing a different project, enable it if it isn't.
+1. Go to the [Google Cloud Console](https://console.cloud.google.com/) and switch to the existing project.
+2. In **APIs & Services → Library**, confirm the **Google Drive API** is enabled; enable it if it isn't.
 3. Continue to 2b. You'll create a *new* credential inside this project — don't reuse another app's credential file directly; a shared service account or OAuth client means a bug or leak in one app affects the other's Drive access too.
 
 ### 2b. Auth mode
@@ -112,7 +111,7 @@ whichever combination you picked.
 
 **OAuth:**
 1. In the Cloud project, go to **APIs & Services → Credentials → Create Credentials → OAuth client ID**.
-2. Application type: **Desktop app** (same as the existing `solar_dashboard`/`eq-email` client — this lets you run the consent flow once from a terminal/browser on the server rather than needing a public redirect URI).
+2. Application type: **Desktop app** — this lets you run the consent flow once from a terminal/browser on the server rather than needing a public redirect URI.
 3. Download the client secret JSON, save it as `secrets/google_client_secret.json`.
 4. Add the scope `https://www.googleapis.com/auth/drive.readonly` (or `drive` if you'll ever want the app to write) when prompted during the OAuth consent screen setup, if asked.
 5. Set `GOOGLE_AUTH_MODE=oauth` and `GOOGLE_OAUTH_CLIENT_SECRET_FILE=/secrets/google_client_secret.json` in `.env`.
@@ -122,45 +121,22 @@ whichever combination you picked.
    ```
    This opens a URL to sign in with the Google account that owns (or can see) the Drive folders you want. The resulting token is cached at `GOOGLE_OAUTH_TOKEN_CACHE` (`secrets/google_token.json`) and refreshed automatically after that.
 
-### Reusing `eq-email` specifically
+### Reusing another app's OAuth client or Drive token
 
-If you pick **existing project** + **OAuth**, note that `eq-email`'s current
-client (`~/git_repos/solar_dashboard/app/bill_calculator/client_secret.json`)
-already requests `drive` and `spreadsheets` scopes and is a Desktop-app
-client — structurally exactly what this app needs. You still shouldn't point
-`GOOGLE_OAUTH_CLIENT_SECRET_FILE` straight at that file, though: its cached
-token (`token.json`) is tied to whatever Google account ran its consent flow
-for solar_dashboard, and reusing the same client ID across two apps makes the
-two harder to reason about (unclear whose token is whose, and revoking one
-app's access revokes both). Instead, create a second OAuth client inside the
-`eq-email` project (step 1 above) — same project, same enabled APIs, but its
-own client ID and its own token cache for this app.
+If you pick **existing project** + **OAuth** and another app already has a
+Desktop-app OAuth client (or a Drive token, e.g. for the `gdrive` CLI) in
+that project, don't point `GOOGLE_OAUTH_CLIENT_SECRET_FILE` or the token
+cache straight at its files. A cached token is a single refresh token tied
+to one OAuth client and whichever Google account ran that app's consent
+flow: sharing it means revoking or rotating access for either app breaks
+both, and Drive's own audit log can't tell which app made a given call.
+Mint a second, independent OAuth client in that same project instead:
 
-### Reusing `location_track`'s Drive access
-
-`location_track` also talks to Drive, but not through the Python Drive
-library this app uses — it shells out to the third-party `gdrive` CLI
-(`/usr/local/bin/gdrive` inside that container; see
-`~/docker_via_tunnels/location_track/sync_gdrive_gps.py`), authorized as
-`speedyswimmer1000@gmail.com`, with its token stored at
-`/mnt/fast_storage/appdata/location_tracks/gdrive_home/.config/gdrive3/`
-(root-owned on the host).
-
-**Don't point this app at that exact token.** `gdrive` v3 requires its own
-self-registered OAuth client (the `secret.json` next to the token is proof
-of that — modern Google policy killed the old shared default client), so
-the Cloud project behind it is already yours and already has Drive enabled.
-But the token itself is a single refresh token tied to one OAuth client;
-sharing it means revoking or rotating access for either app breaks both,
-and Drive's own audit log can't tell which app made a given call. Mint a
-second, independent OAuth client in that same project instead — same
-one-time cost as the eq-email path, none of the coupling:
-
-1. Find the project: open the [Google Cloud Console](https://console.cloud.google.com/), and in the project switcher look for whichever project has an OAuth client associated with Drive access as `speedyswimmer1000@gmail.com` (check **APIs & Services → Credentials** in each candidate project — `eq-email` is one candidate already confirmed to have Drive enabled, but `location_track`'s client may live in a different project). If you have root on the server and want to confirm from the other end instead: `sudo cat /mnt/fast_storage/appdata/location_tracks/gdrive_home/.config/gdrive3/speedyswimmer1000@gmail.com/secret.json` shows the `client_id`, which you can paste into Cloud Console's credential search to find its project directly.
+1. Find the project that owns the other app's client: **APIs & Services → Credentials** in each candidate project. (A token's `client_id`, pasted into Cloud Console's credential search, finds its project directly.)
 2. In that project, confirm the **Google Drive API** is enabled (**APIs & Services → Library**).
-3. Create a new OAuth client for this app: **APIs & Services → Credentials → Create Credentials → OAuth client ID**, type **Desktop app**. This is a separate client from both `eq-email`'s and `gdrive`'s — same project, own identity.
+3. Create a new OAuth client for this app: **APIs & Services → Credentials → Create Credentials → OAuth client ID**, type **Desktop app** — same project, its own identity.
 4. Download it as `secrets/google_client_secret.json`, set `GOOGLE_AUTH_MODE=oauth` and `GOOGLE_OAUTH_CLIENT_SECRET_FILE=/secrets/google_client_secret.json` in `.env`.
-5. Run the one-time consent flow as the same Google account: `docker compose run --rm api python -m cli auth google`.
+5. Run the one-time consent flow as the Google account that can see the folders: `docker compose run --rm api python -m cli auth google`.
 
 ### Per-project config
 
@@ -199,15 +175,15 @@ admin panel; everything else is controlled per-project in that panel.
 
 ## 6. Expose via Cloudflare Tunnel + Authelia
 
-This matches the pattern your other multi-user apps already use (Grafana,
-InfluxDB, Heimdall): the shared `cloudflared-tunnel` container runs in
+This assumes the usual shared setup for multi-user apps: a shared
+`cloudflared-tunnel` container runs in
 **token mode**, so its public hostnames are managed remotely in the
 Cloudflare Zero Trust dashboard, not a local `config.yml`. A shared
 `nginx-proxy` container in front of it does the Authelia `auth_request`
 dance and injects the `Remote-User` / `Remote-Groups` headers this app's
-`auth.py` reads. `location_track`'s direct-to-container pattern (no app-level
-auth) is **not** the right model here, since this app has real per-project
-access control to enforce.
+`auth.py` reads. Exposing a container directly with no app-level auth is
+**not** the right model here, since this app has real per-project access
+control to enforce.
 
 Only the `frontend` container is exposed this way — it's a small nginx that
 serves the built React app and reverse-proxies `/api/*` to the `api`
@@ -218,16 +194,14 @@ need to touch the shared network at all.
    already lists `traefik_proxy` (external) alongside `default`, and sets a
    stable `container_name: journal_frontend` — on a shared network, relying
    on Compose's default service-name DNS risks colliding with another
-   project's same-named service, which is why every container your other
-   apps put on this network (`location_track`, `authelia`, `proxy`,
-   `cloudflared-tunnel`) pins an explicit, unique `container_name` too.
+   project's same-named service, which is why every container on this
+   network (e.g. `authelia`, `proxy`, `cloudflared-tunnel`) should pin an
+   explicit, unique `container_name` too.
    `docker compose up -d --build` is enough; nothing else to configure here.
 
-2. **Add a server block to the shared nginx-proxy.** This is
-   `~/docker_via_tunnels/cloudflared/nginx/redirects.conf` — a file shared
-   with your other live apps, so I won't edit it without you saying so.
-   Pick a hostname (e.g. `journal.example.com`) and add a block
-   matching the existing `solar.example.com` one:
+2. **Add a server block to the shared nginx-proxy's config** — a file
+   shared with your other live apps, so edit it with care. Pick a hostname
+   (e.g. `journal.example.com`) and add a block like your other apps' ones:
 
    ```nginx
    server {

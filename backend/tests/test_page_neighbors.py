@@ -43,7 +43,7 @@ def test_the_last_and_first_ten_words_across_lines(db_session):
     nb = _notebook(db_session)
     _page(db_session, nb, 0, ["one two three four five six", "seven eight nine ten eleven twelve", "When", ""])
     middle = _page(db_session, nb, 1, ["Middle."])
-    _page(db_session, nb, 2, ["I got my yellow fever shot, they", "gave me a card", "and more"], status="transcribed")
+    _page(db_session, nb, 2, ["I went to the market early, they", "gave me a card", "and more"], status="transcribed")
 
     around = page_neighbors(db_session, middle)
 
@@ -51,7 +51,7 @@ def test_the_last_and_first_ten_words_across_lines(db_session):
         "page_seq": 0, "text": "four five six seven eight nine ten eleven twelve When", "cut": True, "source": "reviewed"
     }
     assert around["next"] == {
-        "page_seq": 2, "text": "I got my yellow fever shot, they gave me a", "cut": True, "source": "transcribed"
+        "page_seq": 2, "text": "I went to the market early, they gave me a", "cut": True, "source": "transcribed"
     }
 
 
@@ -67,14 +67,14 @@ def test_deferred_and_blank_pages_are_looked_past_like_stitch_does(db_session):
 
 def test_an_untranscribed_page_falls_back_to_vision_reading_it(db_session):
     nb = _notebook(db_session)
-    _page(db_session, nb, 0, status="ready", ocr_rows=[["top", "row"], ["a", "b", "c", "d", "e", "f"], ["speaking", "by", "the", "Spirit"]])
+    _page(db_session, nb, 0, status="ready", ocr_rows=[["top", "row"], ["a", "b", "c", "d", "e", "f"], ["walking", "by", "the", "river"]])
     middle = _page(db_session, nb, 1, ["Middle."])
-    _page(db_session, nb, 2, status="ready", ocr_rows=[["the", "Spirit."], ["next", "row"]])
+    _page(db_session, nb, 2, status="ready", ocr_rows=[["the", "river."], ["next", "row"]])
 
     around = page_neighbors(db_session, middle)
 
-    assert around["previous"] == {"page_seq": 0, "text": "a b c d e f speaking by the Spirit", "cut": True, "source": "ocr"}
-    assert around["next"] == {"page_seq": 2, "text": "the Spirit. next row", "cut": False, "source": "ocr"}
+    assert around["previous"] == {"page_seq": 0, "text": "a b c d e f walking by the river", "cut": True, "source": "ocr"}
+    assert around["next"] == {"page_seq": 2, "text": "the river. next row", "cut": False, "source": "ocr"}
 
 
 def test_a_page_with_no_text_and_no_ocr_says_so_and_the_notebooks_ends_are_none(db_session):

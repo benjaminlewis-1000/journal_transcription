@@ -27,8 +27,8 @@ against the live WAL-mode DB without stopping anything -- then `docker
 cp`s it out to the host.
 
 `docker cp`'s OUT path has to land under $HOME -- this host's Docker is a
-snap install, confined so the daemon can't write straight to
-/mnt/fast_storage (confirmed live: `docker cp` into a /mnt or /tmp path
+snap install, confined so the daemon can't write straight to the backup
+folder (confirmed live: `docker cp` into a /mnt or /tmp path
 fails with "permission denied" / "does not exist" even though the same
 path is a perfectly normal, user-writable directory to every non-Docker
 process). So every docker-cp destination below lands in STAGING_DIR first,
@@ -67,7 +67,26 @@ SETTINGS_IN_CONTAINER = {  # what's copied -> its name in settings_<date>/
 TMP_SNAPSHOT_IN_CONTAINER = "/data/.backup_tmp_journal.db"
 STATUS_IN_CONTAINER = "/data/backup_status.json"
 
-BACKUP_DIR = Path("/mnt/fast_storage/backups/journal_transcription")
+
+
+def _setting(name: str) -> str | None:
+    """A value from the environment, else from the repo's .env (KEY=VALUE
+    lines). Host paths live there, not in this public repo."""
+    if os.environ.get(name):
+        return os.environ[name]
+    try:
+        lines = ENV_FILE.read_text().splitlines()
+    except FileNotFoundError:
+        return None
+    for line in lines:
+        key, sep, value = line.partition("=")
+        if sep and key.strip() == name:
+            return value.strip().strip("\"'") or None
+    return None
+
+
+# Where the backups go: JOURNAL_BACKUP_DIR (see .env.example).
+BACKUP_DIR: Path | None = Path(_setting("JOURNAL_BACKUP_DIR")) if _setting("JOURNAL_BACKUP_DIR") else None
 STAGING_DIR = Path.home() / "journal_backup_staging"  # no leading dot: this host's snap-confined
 # docker daemon denies docker-cp access to dotfiles/dot-dirs under $HOME
 # specifically (confirmed live) -- a plain name is required, not just
@@ -259,6 +278,15 @@ def _write_status(status: dict) -> None:
 
 
 def main() -> int:
+    if BACKUP_DIR is None:
+        message = f"JOURNAL_BACKUP_DIR isn't set (in the environment or {ENV_FILE}), so there's nowhere to put the backup"
+        print(f"BACKUP FAILED -- {message}", file=sys.stderr)
+        previous = _read_status()
+        try:  # so the admin banner says so
+            _write_status({**previous, "finished_at": datetime.datetime.now(datetime.timezone.utc).isoformat(), "ok": False, "errors": [message]})
+        except Exception:
+            pass
+        return 1
     daily_dir = BACKUP_DIR / "daily"
     weekly_dir = BACKUP_DIR / "weekly"
     daily_dir.mkdir(parents=True, exist_ok=True)

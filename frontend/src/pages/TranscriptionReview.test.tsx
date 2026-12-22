@@ -337,17 +337,17 @@ describe("TranscriptionReview", () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);
     vi.mocked(api.pageNeighbors).mockResolvedValue({
-      previous: { page_seq: 38, text: "so I had to get it removed. When", cut: true, source: "reviewed" },
-      next: { page_seq: 40, text: "the Spirit. I had such", cut: true, source: "ocr" },
+      previous: { page_seq: 38, text: "so we had to leave early. When", cut: true, source: "reviewed" },
+      next: { page_seq: 40, text: "the river. We had such", cut: true, source: "ocr" },
     });
 
     renderReview();
     await openQueuePage(/pg1/);
 
     // Just the words; which page, and how far to trust them, is in the tooltip.
-    const before = await screen.findByText("…so I had to get it removed. When");
+    const before = await screen.findByText("…so we had to leave early. When");
     expect(before).toHaveAttribute("title", expect.stringContaining("End of page 38"));
-    const after = screen.getByText("the Spirit. I had such…");
+    const after = screen.getByText("the river. We had such…");
     expect(after).toHaveAttribute("title", expect.stringContaining("Start of page 40, a rough reading by Vision OCR"));
     expect(within(screen.getByTestId("neighbor-before")).queryByRole("button")).toBeNull(); // nothing to click or edit
   });

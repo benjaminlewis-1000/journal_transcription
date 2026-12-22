@@ -124,8 +124,8 @@ mounts.
 **Push often, not just commit often.** After committing, push to `origin
 master` in the same turn rather than letting commits pile up unpushed —
 this repo has a remote specifically so work isn't sitting only on this
-one disk. A host cron job (`sync_git_repos.sh`, via
-`/home/benjamin/install_scripts/repos.txt`) also auto-commits/pushes
+one disk. A host cron job (`sync_git_repos.sh`, via a host-side
+list of repos) also auto-commits/pushes
 anything left dirty or unpushed once a day as a safety net, but that's a
 backstop, not a substitute for pushing as you go.
 

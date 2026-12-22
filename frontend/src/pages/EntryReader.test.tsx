@@ -139,11 +139,11 @@ describe("EntryReader", () => {
     vi.mocked(api.listEntries).mockResolvedValue([
       {
         id: "e1",
-        date: "2008-11-01",
+        date: "2012-03-04",
         date_source: "manual",
-        text: 'in "Nerd" alphabet: J/m |2.718.. Physics, math.',
+        text: 'in "secret" code: Q/x |3.141.. Music, art.',
         page_breaks: [],
-        pictures: [{ offset: 'in "Nerd" alphabet: J/m |2.718..'.length, picture_id: "pic1", page_id: "pg9", page_seq: 9 }],
+        pictures: [{ offset: 'in "secret" code: Q/x |3.141..'.length, picture_id: "pic1", page_id: "pg9", page_seq: 9 }],
         segments: [],
       },
     ]);
@@ -153,8 +153,8 @@ describe("EntryReader", () => {
     const img = await screen.findByAltText("A picture from page 9");
     expect(img).toHaveAttribute("src", "/api/projects/p1/pages/pg9/pictures/pic1/image");
     const body = img.parentElement!;
-    expect(body.textContent).toBe('in "Nerd" alphabet: J/m |2.718..Physics, math.'); // text all there, picture in between
-    expect(body.childNodes[0].textContent).toBe('in "Nerd" alphabet: J/m |2.718..');
+    expect(body.textContent).toBe('in "secret" code: Q/x |3.141..Music, art.'); // text all there, picture in between
+    expect(body.childNodes[0].textContent).toBe('in "secret" code: Q/x |3.141..');
   });
 
   it("opens the picture window for a page from Edit, and re-stitches when it closes", async () => {

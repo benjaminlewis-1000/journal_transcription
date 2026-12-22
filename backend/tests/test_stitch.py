@@ -399,7 +399,7 @@ def test_stitch_never_includes_a_deferred_page_even_if_it_was_reviewed(db_sessio
 # shows and edits -- not the transcription's own starts_mid_sentence.
 def _two_page_entry(db, second_page_lines, starts_mid_sentence, edited_lines=None):
     notebook = _setup_notebook(db)
-    p0 = _add_page(db, notebook, 0, {"lines": [{"n": 1, "text": "Church was pretty good."}]}, "Church was pretty good.")
+    p0 = _add_page(db, notebook, 0, {"lines": [{"n": 1, "text": "The meetings went well."}]}, "The meetings went well.")
     _add_marker(db, p0, 1, "2009-06-26")
     from app.services.pages_review import assemble_paragraph_text
 
@@ -415,24 +415,24 @@ def _two_page_entry(db, second_page_lines, starts_mid_sentence, edited_lines=Non
 
 
 def test_a_page_marked_as_continuing_the_paragraph_is_joined_with_a_space_whatever_the_transcription_guessed(db_session):
-    entry = _two_page_entry(db_session, [{"n": 1, "text": "So, down here...", "new_paragraph": False}], starts_mid_sentence=False)
-    assert entry.text == "Church was pretty good. So, down here..."  # was: a line break inside the paragraph
+    entry = _two_page_entry(db_session, [{"n": 1, "text": "So, after that...", "new_paragraph": False}], starts_mid_sentence=False)
+    assert entry.text == "The meetings went well. So, after that..."  # was: a line break inside the paragraph
 
 
 def test_a_page_marked_as_a_new_paragraph_gets_a_paragraph_break_whatever_the_transcription_guessed(db_session):
-    entry = _two_page_entry(db_session, [{"n": 1, "text": "Literally a request.", "new_paragraph": True}], starts_mid_sentence=True)
-    assert entry.text == "Church was pretty good.\n\nLiterally a request."  # was: glued on with a space
+    entry = _two_page_entry(db_session, [{"n": 1, "text": "Then we left.", "new_paragraph": True}], starts_mid_sentence=True)
+    assert entry.text == "The meetings went well.\n\nThen we left."  # was: glued on with a space
     assert entry.page_breaks == [{"offset": 25, "page_seq": 1}]  # right after the blank line
 
 
 def test_blank_lines_at_the_top_of_a_page_are_skipped_when_deciding(db_session):
-    lines = [{"n": 1, "text": "   ", "new_paragraph": True}, {"n": 2, "text": "the Spirit.", "new_paragraph": False}]
+    lines = [{"n": 1, "text": "   ", "new_paragraph": True}, {"n": 2, "text": "the end.", "new_paragraph": False}]
     entry = _two_page_entry(db_session, lines, starts_mid_sentence=False)
-    assert entry.text == "Church was pretty good. the Spirit."
+    assert entry.text == "The meetings went well. the end."
 
 
 def test_a_reviewers_edit_to_the_first_lines_mark_is_what_counts(db_session):
-    transcribed = [{"n": 1, "text": "Literally a request.", "new_paragraph": True}]
-    edited = [{"n": 1, "text": "Literally a request.", "new_paragraph": False}]
+    transcribed = [{"n": 1, "text": "Then we left.", "new_paragraph": True}]
+    edited = [{"n": 1, "text": "Then we left.", "new_paragraph": False}]
     entry = _two_page_entry(db_session, transcribed, starts_mid_sentence=True, edited_lines=edited)
-    assert entry.text == "Church was pretty good. Literally a request."
+    assert entry.text == "The meetings went well. Then we left."

@@ -11,7 +11,7 @@ from app.services import export as export_service
 from app.services.stitch import stitch_notebook
 from tests.conftest import TEST_CROP
 
-LINES = ["We called it Nerddom, and here it is", 'in "Nerd" alphabet:', "J/m |2.718.. | v.t", "Physics, math, and Greek letters..."]
+LINES = ["We called it the clubhouse, and here it is", 'in "secret" code:', "Q/x |3.141.. | a.b", "Music, art, and other things..."]
 TOPS = [100, 200, 300, 400]  # each line's top on the page picture
 
 
@@ -59,8 +59,8 @@ def test_a_box_around_a_line_goes_right_after_that_line_and_the_text_stays(db_se
 
     (entry,) = stitch_notebook(db_session, nb)
 
-    assert "J/m |2.718.. | v.t" in entry.text  # alongside, not instead
-    assert _around(entry, 'alphabet: J/m |2.718.. | v.t', " Physics, math")
+    assert "Q/x |3.141.. | a.b" in entry.text  # alongside, not instead
+    assert _around(entry, 'code: Q/x |3.141.. | a.b', " Music, art")
     assert entry.pictures[0]["page_seq"] == 0
 
 
@@ -95,14 +95,14 @@ def test_a_picture_on_the_second_page_of_an_entry_lands_after_its_line_there(db_
 
 def test_a_picture_after_a_date_marker_goes_with_the_new_entry(db_session, tmp_path):
     nb = _notebook(db_session, tmp_path)
-    page = _page(db_session, nb, tmp_path, 0, ["Old day ends.", "Sun, 11/2/08", "A sketch:", "More."], [100, 200, 300, 400], boxes=[(40, 310, 600, 380)])
-    db_session.add(DateMarker(page_id=page.id, line_n=2, date=date(2008, 11, 2)))
+    page = _page(db_session, nb, tmp_path, 0, ["Old day ends.", "Mon, 3/5/12", "A sketch:", "More."], [100, 200, 300, 400], boxes=[(40, 310, 600, 380)])
+    db_session.add(DateMarker(page_id=page.id, line_n=2, date=date(2012, 3, 5)))
     db_session.flush()
 
     first, second = stitch_notebook(db_session, nb)
 
     assert first.pictures == []
-    assert _around(second, "Sun, 11/2/08 A sketch:", " More.")
+    assert _around(second, "Mon, 3/5/12 A sketch:", " More.")
 
 
 def test_a_page_with_only_a_picture_on_it_still_shows_it(db_session, tmp_path):
@@ -120,12 +120,12 @@ def test_a_page_with_only_a_picture_on_it_still_shows_it(db_session, tmp_path):
 
 def test_exports_put_the_picture_at_its_spot(db_session, tmp_path):
     nb = _notebook(db_session, tmp_path)
-    _page(db_session, nb, tmp_path, 0, ["Bread & butter:", "Physics, math."], [100, 200], boxes=[(40, 110, 600, 180)])
+    _page(db_session, nb, tmp_path, 0, ["Bread & butter:", "Music, art."], [100, 200], boxes=[(40, 110, 600, 180)])
     stitch_notebook(db_session, nb)
     db_session.commit()
 
     md = export_service.export_markdown(db_session, nb, tmp_path / "out.md").read_text()
-    assert "Bread & butter:\n\n[picture, page 0]\n\nPhysics, math." in md
+    assert "Bread & butter:\n\n[picture, page 0]\n\nMusic, art." in md
 
     for edition in ("text", "full"):
         epub_path = export_service.export_epub(db_session, nb, tmp_path / f"out-{edition}.epub", edition=edition)
@@ -134,7 +134,7 @@ def test_exports_put_the_picture_at_its_spot(db_session, tmp_path):
             pictures = [n for n in book.namelist() if "picture_" in n]
         assert "Bread &amp; butter:" in chapter  # escaped, so the chapter stays valid
         assert 'class="picture"' in chapter and '<img src="images/picture_' in chapter
-        assert chapter.index("butter:") < chapter.index('class="picture"') < chapter.index("Physics")
+        assert chapter.index("butter:") < chapter.index('class="picture"') < chapter.index("Music")
         assert len(pictures) == 1
 
 
@@ -146,7 +146,7 @@ def test_a_box_that_just_clips_the_next_line_goes_after_the_line_it_takes_in(db_
 
     (entry,) = stitch_notebook(db_session, nb)
 
-    assert _around(entry, 'in "Nerd" alphabet:', " J/m")
+    assert _around(entry, 'in "secret" code:', " Q/x")
 
 
 def test_saved_positions_match_lines_by_number_whether_11_or_11_point_0(db_session, tmp_path):
@@ -158,7 +158,7 @@ def test_saved_positions_match_lines_by_number_whether_11_or_11_point_0(db_sessi
 
     (entry,) = stitch_notebook(db_session, nb)
 
-    assert _around(entry, "J/m |2.718.. | v.t", " Physics, math")  # not the end of the page
+    assert _around(entry, "Q/x |3.141.. | a.b", " Music, art")  # not the end of the page
 
 
 def _ocr(db, page, rows):
@@ -181,28 +181,28 @@ def test_lines_a_reading_screen_edit_re_split_are_found_by_their_words(db_sessio
     nb = _notebook(db_session, tmp_path)
     page = _page(db_session, nb, tmp_path, 0, LINES, TOPS, boxes=[(40, 290, 600, 360)])
     db_session.get(PageText, page.id).lines_json = [
-        {"n": 1.25, "text": 'We called it Nerddom, and here it is in "Nerd" alphabet:', "new_paragraph": True},
-        {"n": 2.5, "text": "J/m |2.718.. | v.t", "new_paragraph": False},
-        {"n": 3.75, "text": "Physics, math, and Greek letters...", "new_paragraph": False},
+        {"n": 1.25, "text": 'We called it the clubhouse, and here it is in "secret" code:', "new_paragraph": True},
+        {"n": 2.5, "text": "Q/x |3.141.. | a.b", "new_paragraph": False},
+        {"n": 3.75, "text": "Music, art, and other things...", "new_paragraph": False},
     ]
-    _ocr(db_session, page, [(100, "We called it Nerddom, and here it is"), (200, 'in "Nerd" alphabet:'), (300, "Jlm 12.718 vt"), (400, "Physics, math, and Greek letters...")])
+    _ocr(db_session, page, [(100, "We called it the clubhouse, and here it is"), (200, 'in "secret" code:'), (300, "Qlx 13.141 ab"), (400, "Music, art, and other things...")])
     db_session.flush()
 
     (entry,) = stitch_notebook(db_session, nb)
 
-    assert _around(entry, "J/m |2.718.. | v.t", " Physics, math")
+    assert _around(entry, "Q/x |3.141.. | a.b", " Music, art")
 
 
 def test_a_line_that_cant_be_found_still_keeps_the_picture_before_the_next_known_line(db_session, tmp_path):
     nb = _notebook(db_session, tmp_path)
     page = _page(db_session, nb, tmp_path, 0, LINES, TOPS, boxes=[(40, 290, 600, 360)])
     db_session.get(PageText, page.id).lines_json = [
-        {"n": 1.5, "text": 'We called it Nerddom, and here it is in "Nerd" alphabet: J/m |2.718.. | v.t', "new_paragraph": True},
-        {"n": 4.0, "text": "Physics, math, and Greek letters...", "new_paragraph": False},
+        {"n": 1.5, "text": 'We called it the clubhouse, and here it is in "secret" code: Q/x |3.141.. | a.b', "new_paragraph": True},
+        {"n": 4.0, "text": "Music, art, and other things...", "new_paragraph": False},
     ]
-    _ocr(db_session, page, [(400, "Physics, math, and Greek letters...")])  # Vision read nothing else
+    _ocr(db_session, page, [(400, "Music, art, and other things...")])  # Vision read nothing else
     db_session.flush()
 
     (entry,) = stitch_notebook(db_session, nb)
 
-    assert _around(entry, "J/m |2.718.. | v.t", " Physics, math")
+    assert _around(entry, "Q/x |3.141.. | a.b", " Music, art")
