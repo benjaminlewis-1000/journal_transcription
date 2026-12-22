@@ -205,6 +205,13 @@ pytest                      # all tests
 pytest tests/test_stitch.py -k idempotent   # one test by name
 ```
 
+`backend/tests/private/` is git-ignored and holds regression tests built
+from real journal pages (frozen lines, line positions, OCR words, boxes),
+since real text can't go in this public repo; they run with every local
+pytest run. When a real page shows a bug, freeze it there as a fixture
+with what's expected (see `test_real_pages.py`), as well as writing a
+public test with made-up text.
+
 Tests use a fresh temp-file SQLite DB per test (`tests/conftest.py`'s
 `db_session` fixture — not `:memory:`, since some code under test opens a
 second connection) and a `client` fixture (FastAPI `TestClient` with that
