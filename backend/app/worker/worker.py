@@ -66,6 +66,15 @@ def _fail_batch(db, batch: Batch, reason: str) -> None:
             record_transcription_failure(page, reason)
 
 
+def check_unconfirmed_uploads(db) -> None:
+    """Batch uploads that never got an answer: asks Anthropic whether they
+    arrived (app/services/batch_uploads.py). Before poll_batches, so an
+    upload found to have arrived is collected in the same pass."""
+    from app.services.batch_uploads import check_unconfirmed_uploads as check
+
+    check(db)
+
+
 def poll_batches(db) -> None:
     """Checks every still-`submitted` batch and collects it the moment
     it ends -- no separate manual step required (collect_batch_results
@@ -618,6 +627,7 @@ def tick() -> None:
         for phase in (
             run_originals_check,
             run_auto_discovery,
+            check_unconfirmed_uploads,
             poll_batches,
             run_cli_credential_heartbeat,
             run_batch_auto_submit,

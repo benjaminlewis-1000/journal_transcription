@@ -564,9 +564,11 @@ export const api = {
         title: string;
         detail: string;
         steps: string[];
-        action: { label: string; to: string } | null;
+        action: { label: string; to: string } | { label: string; post: string; confirm: string } | null;
       }[]
     >("/admin/setup-status"),
+  // A setup issue's own fix, e.g. sending an unconfirmed upload's pages again.
+  runSetupAction: (path: string) => request<unknown>(path, { method: "POST" }),
 
   listUsers: () => request<{ id: string; auth_subject: string; display_name: string; is_admin: boolean }[]>("/admin/users"),
   preassignUser: (authSubject: string, displayName?: string) =>

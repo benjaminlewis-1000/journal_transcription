@@ -8,7 +8,8 @@ from app.models import Batch, Notebook, Page, Project, Scan
 from app.services.batch_collect import collect_batch_results
 from app.services.batch_submit import SubmitBusy, submit_ready_pages, submit_ready_pages_via_cli
 from app.services.notebook_pages import notebook_membership_clause, project_membership_clause
-from app.services.transcribe import TranscriptionDisabledError
+from app.services.batch_uploads import resend_unconfirmed
+from app.services.transcribe import TranscriptionDisabledError, UploadUnconfirmed
 
 router = APIRouter(prefix="/projects/{project_id}/batches", tags=["batches"])
 
@@ -89,6 +90,8 @@ def submit_batch(
         raise HTTPException(status_code=403, detail=str(exc))
     except SubmitBusy as exc:  # a double-click, another tab, or the worker's own tick (audit #26)
         raise HTTPException(status_code=409, detail=str(exc))
+    except UploadUnconfirmed as exc:  # no answer from Anthropic: the pages are held while it's checked
+        raise HTTPException(status_code=502, detail=str(exc))
 
 
 @router.post("/{batch_id}/collect")
@@ -109,3 +112,18 @@ def collect_batch(project_id: str, batch_id: str, current: CurrentUser = Depends
     if batch.status != "submitted":
         raise HTTPException(status_code=409, detail=f"This batch is already {batch.status} -- there's nothing left to collect.")
     return collect_batch_results(db, batch)
+
+
+@router.post("/{batch_id}/resend")
+def resend_batch(project_id: str, batch_id: str, current: CurrentUser = Depends(require_project_role("owner")), db: Session = Depends(get_db)):
+    """The admin banner's "Send them again", for an upload there's no
+    telling whether Anthropic received (app/services/batch_uploads.py):
+    its pages go back to `ready`, to be sent with the next submission.
+    Only for one in that state -- any other is settled already."""
+    batch = db.get(Batch, batch_id)
+    if batch is None or batch.project_id != project_id:
+        raise HTTPException(status_code=404)
+    pages = resend_unconfirmed(db, batch)
+    if pages is None:
+        raise HTTPException(status_code=409, detail="This upload has already been settled -- there's nothing to send again.")
+    return {"pages": pages}

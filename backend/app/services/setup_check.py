@@ -25,7 +25,10 @@ class SetupIssue:
     title: str
     detail: str
     steps: list[str] = field(default_factory=list)
-    action: dict | None = None  # {"label": str, "to": str} -- an in-app route to fix it, if there is one
+    # {"label": str, "to": str} -- an in-app route to fix it, if there is one --
+    # or {"label": str, "post": str, "confirm": str}: an API call the banner
+    # makes after asking `confirm`.
+    action: dict | None = None
 
 
 def check_setup(db: Session, user_id: str | None = None) -> list[SetupIssue]:
@@ -54,6 +57,7 @@ def check_setup(db: Session, user_id: str | None = None) -> list[SetupIssue]:
     issues.extend(_check_backup(settings))
     issues.extend(_check_worker(settings))
     issues.extend(_check_submissions(projects))
+    issues.extend(_check_uploads(db, projects))
     issues.extend(_check_originals(db, projects))
     issues.extend(_check_transcription_failures(db, projects))
     issues.extend(_check_vision_failures(db, projects, settings))
@@ -238,12 +242,74 @@ def _check_submissions(projects: list[Project], now: datetime | None = None) -> 
                     title=f"A submission for '{project.name}' stopped partway",
                     detail=(
                         f"It was cut off (a crash or a hang) and was found {at:%Y-%m-%d %H:%M} UTC. The next submission "
-                        "picked up the pages it hadn't sent. If it stopped right after sending a Batch API batch, "
-                        "that batch may have been sent twice -- check the Anthropic console."
+                        "picked up the pages it hadn't sent; a Batch API upload it was in the middle of is checked "
+                        "with Anthropic automatically, so nothing is sent twice."
                     ),
                     steps=["Nothing to do if transcriptions are coming in; this note clears after a day."],
                 )
             )
+    return issues
+
+
+def _check_uploads(db: Session, projects: list[Project]) -> list[SetupIssue]:
+    """Batch API uploads that never got an answer (app/services/
+    batch_uploads.py): a note while the app checks with Anthropic, and an
+    error with a "Send them again" button when there's no telling."""
+    from app.models import Batch, Run
+    from app.services.batch_uploads import CHECK_AFTER, SENDING, UNCONFIRMED
+
+    issues: list[SetupIssue] = []
+    by_id = {project.id: project for project in projects}
+    uploads = db.query(Batch).filter(Batch.project_id.in_(list(by_id)), Batch.status.in_([SENDING, UNCONFIRMED])).order_by(Batch.submitted_at)
+    for batch in uploads:
+        project = by_id[batch.project_id]
+        count = db.query(Run).filter_by(batch_id=batch.id).count()
+        pages = f"{count} page{'s' if count != 1 else ''}"
+        when = f"{batch.submitted_at:%Y-%m-%d %H:%M} UTC" if batch.submitted_at else "an unknown time"
+        if batch.status == SENDING:
+            if batch.submitted_at and datetime.utcnow() - batch.submitted_at < CHECK_AFTER:
+                # Still being uploaded, as far as anyone knows: nothing to say yet,
+                # unless the upload itself already came back without an answer.
+                if not batch.error:
+                    continue
+            issues.append(
+                SetupIssue(
+                    id=f"upload_checking_{batch.id}",
+                    severity="warning",
+                    title=f"Checking whether {pages} in '{project.name}' reached Anthropic",
+                    detail=(
+                        f"The upload at {when} didn't get a clear answer. "
+                        f"{batch.error or ''} The pages are held, not sent again, until it's known."
+                    ).replace("  ", " "),
+                    steps=[
+                        f"About {CHECK_AFTER.seconds // 60} minutes after the upload the app asks Anthropic which batches were "
+                        "created then. If one has these pages, it's collected as usual; if none does, they're sent again.",
+                        "Nothing to do: this clears by itself.",
+                    ],
+                )
+            )
+            continue
+        issues.append(
+            SetupIssue(
+                id=f"upload_unconfirmed_{batch.id}",
+                severity="error",
+                title=f"Can't tell whether {pages} in '{project.name}' reached Anthropic",
+                detail=(
+                    f"The upload at {when} got no clear answer, and checking didn't settle it: {batch.error or 'no reason recorded.'} "
+                    "The pages are held, so nothing is sent twice on its own."
+                ),
+                steps=[
+                    f"To look first: the Anthropic console lists batches -- one of {count} request{'s' if count != 1 else ''} "
+                    f"created around {when} would be it.",
+                    "Send them again to have them transcribed. If they did arrive, that means paying for them twice.",
+                ],
+                action={
+                    "label": "Send them again",
+                    "post": f"/projects/{project.id}/batches/{batch.id}/resend",
+                    "confirm": f"If these {pages} did reach Anthropic, sending them again means paying for them twice. Send them again?",
+                },
+            )
+        )
     return issues
 
 

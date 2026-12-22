@@ -19,6 +19,7 @@ import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 
 import anthropic
@@ -178,6 +179,11 @@ def require_transcription_enabled(owner_id: str | None) -> None:
         )
 
 
+class UploadUnconfirmed(RuntimeError):
+    """A batch upload whose outcome isn't known: Anthropic may or may not
+    have created the batch (see BatchEngine.submit)."""
+
+
 class BatchEngine:
     """Engine A: Message Batches API."""
 
@@ -193,15 +199,51 @@ class BatchEngine:
     # Never retried, and never waited on longer than this: the client
     # library retries a timed-out request twice by default, and an upload
     # that timed out after Anthropic had accepted it would come back as a
-    # second batch -- every page paid for twice (audit #26). A failure is
-    # raised instead; the pages stay `ready` for a later submit.
+    # second batch -- every page paid for twice (audit #26).
     SUBMIT_TIMEOUT_SECONDS = 600
 
     def submit(self, pages: list[PageInput], model: str) -> str:
+        """Raises the client's own error when Anthropic answered no (a 4xx:
+        nothing was created), and UploadUnconfirmed for everything else --
+        a timeout, a dropped connection, a server error, an answer that
+        couldn't be read -- since then the batch may exist all the same."""
         requests = [_build_request(p, model) for p in pages]
         client = self._client.with_options(max_retries=0, timeout=self.SUBMIT_TIMEOUT_SECONDS)
-        batch = client.messages.batches.create(requests=requests)
-        return batch.id
+        try:
+            batch = client.messages.batches.create(requests=requests)
+            return batch.id
+        except anthropic.APIStatusError as exc:
+            if 400 <= exc.status_code < 500 and exc.status_code != 408:
+                raise
+            raise UploadUnconfirmed(f"Anthropic answered {exc.status_code}: {exc}") from exc
+        except Exception as exc:
+            raise UploadUnconfirmed(f"{type(exc).__name__}: {exc}") from exc
+
+    def batches_created_since(self, since: datetime) -> list[dict]:
+        """Every batch on this key created at or after `since` (naive UTC),
+        newest first, which is the order Anthropic lists them in. Free:
+        nothing is billed for listing."""
+        found = []
+        for batch in self._client.messages.batches.list(limit=100):
+            created = batch.created_at.astimezone(timezone.utc).replace(tzinfo=None)
+            if created < since:
+                break
+            counts = batch.request_counts
+            found.append(
+                {
+                    "id": batch.id,
+                    "created_at": created,
+                    "ended": batch.processing_status == "ended",
+                    "archived": batch.archived_at is not None,
+                    "requests": counts.processing + counts.succeeded + counts.errored + counts.canceled + counts.expired,
+                }
+            )
+        return found
+
+    def result_ids(self, api_batch_id: str) -> set[str]:
+        """The custom_ids (page IDs) in a finished batch's results. Free:
+        the results were already paid for when they were made."""
+        return {entry.custom_id for entry in self._client.messages.batches.results(api_batch_id)}
 
     def poll(self, api_batch_id: str) -> str:
         batch = self._client.messages.batches.retrieve(api_batch_id)

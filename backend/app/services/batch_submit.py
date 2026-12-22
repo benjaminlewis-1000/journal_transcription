@@ -44,10 +44,12 @@ from app.services.transcribe import (
     CliEngine,
     CliUnreachableError,
     PageInput,
+    UploadUnconfirmed,
     UsageLimitError,
     require_transcription_enabled,
     split_into_batches,
 )
+from app.services.batch_uploads import confirm_upload, forget_upload, note_unconfirmed, record_upload
 
 # A page that fails this many times in a row is parked at
 # status="errored" instead of being silently resubmitted forever --
@@ -378,22 +380,25 @@ def _submit_batches(db: Session, project: Project, settings, pages: list[Page], 
     for chunk in split_into_batches(page_inputs, model):
         if not lease.renew(BATCH_STEP_LEASE):
             break  # taken over after stalling: the other submission carries on
-        api_batch_id = engine.submit(chunk, model)
-        batch = Batch(
-            project_id=project.id, api_batch_id=api_batch_id, model=model, status="submitted", submitted_at=datetime.utcnow()
-        )
-        db.add(batch)
-        db.flush()
-        for page_input in chunk:
-            page = db.get(Page, page_input.page_id)
-            page.status = "submitted"
-            db.add(Run(page_id=page.id, batch_id=batch.id, engine="batch", model=model, raw_json={}))
+        # Written down, with its pages held, before it's sent: whatever
+        # happens to the upload -- no answer, a crash -- nothing sends
+        # these pages again until it's known whether they arrived
+        # (app/services/batch_uploads.py).
+        batch = record_upload(db, project, chunk, model)
+        try:
+            api_batch_id = engine.submit(chunk, model)
+        except UploadUnconfirmed as exc:
+            note_unconfirmed(db, batch, f"No answer to the upload: {exc}")
+            raise UploadUnconfirmed(
+                f"Anthropic didn't answer the upload of {len(chunk)} page(s) ({exc}). They're held, not sent again, "
+                "while the app checks whether they arrived -- about 30 minutes."
+            ) from exc
+        except Exception:
+            # Anthropic said no, or it was never sent: nothing to pay for.
+            forget_upload(db, batch, "Not sent: the upload failed before Anthropic accepted it.")
+            raise
+        confirm_upload(db, batch, api_batch_id)
         created.append(batch.id)
-        # Committed per batch, not once at the end: pictures are made
-        # between batches, and one that fails after a batch is already
-        # with Anthropic must not lose the record of that batch (its
-        # results would never be collected and its pages sent again).
-        db.commit()
 
     return {
         "batches": created,

@@ -35,7 +35,12 @@ step, owned by a ticket: a crash frees it, a stalled holder stops when it
 wakes. A new way to submit must take it too, re-read what's ready once it
 has it, and give every outside call a timeout shorter than its lease.
 Never let a client library retry a paid request by itself (BatchEngine
-sets `max_retries=0`). And make any new "already running?" or "already
+sets `max_retries=0`). A Batch API upload is written down, with its pages
+held, before it's sent (`batch_uploads.record_upload`); one that gets no
+clear answer stays "sending" until the worker has asked Anthropic which
+batches were created then and matched page IDs -- never resent on a
+guess. Only a 4xx answer means "nothing was created"
+(`BatchEngine.submit` raises `UploadUnconfirmed` for everything else). And make any new "already running?" or "already
 there?" check take the write lock before it reads (`_lock_page_for_writing`,
 the ingest route) or two requests at the same instant both get "no".
 

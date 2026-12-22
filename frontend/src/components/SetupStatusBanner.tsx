@@ -1,8 +1,10 @@
 import { Alert, Button, Group, List, Modal, Stack, Text, Title } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
 import { IconAlertTriangle } from "@tabler/icons-react";
 import { useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { useSetupStatus } from "../context/SetupStatusContext";
+import { api } from "../api/client";
+import { SetupAction, useSetupStatus } from "../context/SetupStatusContext";
 
 /** Surfaces what's still missing (credentials, no projects yet) instead
  * of letting it fail silently the first time someone tries to use the
@@ -12,12 +14,27 @@ import { useSetupStatus } from "../context/SetupStatusContext";
  * gating included (the provider itself clears issues for a non-admin).
  */
 export default function SetupStatusBanner() {
-  const { issues } = useSetupStatus();
+  const { issues, refresh } = useSetupStatus();
   const [open, setOpen] = useState(false);
   const [dismissed, setDismissed] = useState(false);
+  const [asking, setAsking] = useState<Extract<SetupAction, { post: string }> | null>(null);
+  const [running, setRunning] = useState(false);
   const navigate = useNavigate();
 
   if (issues.length === 0 || dismissed) return null;
+
+  const runAction = (action: Extract<SetupAction, { post: string }>) => {
+    setRunning(true);
+    api
+      .runSetupAction(action.post)
+      .then(() => {
+        notifications.show({ message: `${action.label}: done`, color: "green" });
+        setAsking(null);
+        refresh();
+      })
+      .catch((err: Error) => notifications.show({ message: err.message, color: "red", icon: <IconAlertTriangle size={16} /> }))
+      .finally(() => setRunning(false));
+  };
 
   const errorCount = issues.filter((i) => i.severity === "error").length;
 
@@ -59,9 +76,15 @@ export default function SetupStatusBanner() {
                 <Group>
                   <Button
                     size="xs"
+                    color={"post" in issue.action ? "red" : undefined}
                     onClick={() => {
+                      const action = issue.action!;
+                      if ("post" in action) {
+                        setAsking(action);
+                        return;
+                      }
                       setOpen(false);
-                      navigate(issue.action!.to);
+                      navigate(action.to);
                     }}
                   >
                     {issue.action.label}
@@ -70,6 +93,20 @@ export default function SetupStatusBanner() {
               )}
             </Stack>
           ))}
+        </Stack>
+      </Modal>
+
+      <Modal opened={asking !== null} onClose={() => setAsking(null)} title={asking?.label} size="md">
+        <Stack>
+          <Text size="sm">{asking?.confirm}</Text>
+          <Group justify="flex-end">
+            <Button variant="default" onClick={() => setAsking(null)}>
+              Cancel
+            </Button>
+            <Button color="red" loading={running} onClick={() => asking && runAction(asking)}>
+              {asking?.label}
+            </Button>
+          </Group>
         </Stack>
       </Modal>
     </>

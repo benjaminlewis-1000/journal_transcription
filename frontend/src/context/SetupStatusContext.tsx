@@ -7,8 +7,11 @@ export interface SetupIssue {
   title: string;
   detail: string;
   steps: string[];
-  action: { label: string; to: string } | null;
+  action: SetupAction | null;
 }
+
+/** Either a page to go to, or an API call to make once `confirm` is agreed to. */
+export type SetupAction = { label: string; to: string } | { label: string; post: string; confirm: string };
 
 interface SetupStatusValue {
   issues: SetupIssue[];

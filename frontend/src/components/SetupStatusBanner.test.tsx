@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import SetupStatusBanner from "./SetupStatusBanner";
@@ -7,6 +7,7 @@ import { SetupStatusProvider } from "../context/SetupStatusContext";
 import { renderWithProviders } from "../test/renderWithProviders";
 
 vi.mock("../api/client");
+vi.mock("@mantine/notifications", () => ({ notifications: { show: vi.fn() } }));
 
 const ISSUE = {
   id: "anthropic_api_key",
@@ -60,5 +61,68 @@ describe("SetupStatusBanner", () => {
     await user.click(screen.getByRole("button", { name: "Close" }));
 
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  });
+
+  const RESEND = {
+    id: "upload_unconfirmed_b1",
+    severity: "error" as const,
+    title: "Can't tell whether 2 pages in 'P' reached Anthropic",
+    detail: "No clear answer.",
+    steps: ["Send them again to have them transcribed."],
+    action: {
+      label: "Send them again",
+      post: "/projects/p1/batches/b1/resend",
+      confirm: "If these 2 pages did reach Anthropic, sending them again means paying for them twice. Send them again?",
+    },
+  };
+
+  it("asks before a button that does something, then does it and refreshes", async () => {
+    vi.mocked(api.setupStatus).mockResolvedValueOnce([RESEND]).mockResolvedValue([]);
+    vi.mocked(api.runSetupAction).mockResolvedValue({ pages: 2 });
+    const user = userEvent.setup();
+    renderBanner(true);
+
+    await user.click(await screen.findByRole("button", { name: /view details/i }));
+    await user.click(await screen.findByRole("button", { name: "Send them again" }));
+
+    expect(await screen.findByText(/paying for them twice/)).toBeInTheDocument();
+    expect(api.runSetupAction).not.toHaveBeenCalled();
+    const dialog = screen.getByRole("dialog", { name: "Send them again" });
+    await user.click(within(dialog).getByRole("button", { name: "Send them again" }));
+
+    await waitFor(() => expect(api.runSetupAction).toHaveBeenCalledWith("/projects/p1/batches/b1/resend"));
+    await waitFor(() => expect(api.setupStatus).toHaveBeenCalledTimes(2));
+  });
+
+  it("does nothing when the question is cancelled", async () => {
+    vi.mocked(api.setupStatus).mockResolvedValue([RESEND]);
+    vi.mocked(api.runSetupAction).mockClear();
+    const user = userEvent.setup();
+    renderBanner(true);
+
+    await user.click(await screen.findByRole("button", { name: /view details/i }));
+    await user.click(await screen.findByRole("button", { name: "Send them again" }));
+    await user.click(await screen.findByRole("button", { name: "Cancel" }));
+
+    await waitFor(() => expect(screen.queryByText(/paying for them twice/)).not.toBeInTheDocument());
+    expect(api.runSetupAction).not.toHaveBeenCalled();
+  });
+
+  it("shows why when the button's call fails", async () => {
+    vi.mocked(api.setupStatus).mockResolvedValue([RESEND]);
+    vi.mocked(api.runSetupAction).mockRejectedValue(new Error("This upload has already been settled"));
+    const user = userEvent.setup();
+    renderBanner(true);
+
+    await user.click(await screen.findByRole("button", { name: /view details/i }));
+    await user.click(await screen.findByRole("button", { name: "Send them again" }));
+    const dialog = await screen.findByRole("dialog", { name: "Send them again" });
+    await user.click(within(dialog).getByRole("button", { name: "Send them again" }));
+
+    const { notifications } = await import("@mantine/notifications");
+    await waitFor(() =>
+      expect(notifications.show).toHaveBeenCalledWith(expect.objectContaining({ message: "This upload has already been settled", color: "red" }))
+    );
+    expect(screen.getByRole("dialog", { name: "Send them again" })).toBeInTheDocument(); // left open to try again or cancel
   });
 });
