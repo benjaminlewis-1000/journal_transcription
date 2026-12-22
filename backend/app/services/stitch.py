@@ -325,29 +325,67 @@ def restitch_in_background(bind: Engine | Connection, notebook_ids: list[str]) -
 
 def _picture_slots(page: Page, lines: list[dict]) -> list[tuple[float | None, PagePicture]]:
     """Each box drawn on the page (models.PagePicture) with the `n` of the
-    line it goes right after: the last line the box reaches, i.e. the last
-    non-blank line whose top is above the box's bottom edge -- so the
-    picture follows the lines beside it, never replaces them. None means
-    the box sits above every line: it goes before the page's first line.
-    Line tops come from the review cache (Run.line_anchors); a page with
-    none (no OCR) puts its pictures after its last line. In reading order."""
+    line it goes right after: the last line the box takes in -- one whose
+    middle is above the box's bottom edge, so a box that just clips the top
+    of the next line doesn't pull the picture past that line. It's added
+    alongside the lines, never instead of them.
+
+    Worked out as "right before the first line known to be (mostly) below
+    the box", which comes to the same thing when every line's position is
+    known, and still lands in the right place, or close, when some aren't
+    (see _line_tops). None: the box sits above every line, so it goes before
+    the page's first line. No line known below it: after the last line."""
     if not page.pictures:
         return []
-    run = next((r for r in page.runs if page.text is not None and r.id == page.text.run_id), None)
-    anchors = (run.line_anchors or {}) if run is not None else {}
     nonblank = [line for line in lines if line["text"].strip()]
-    positioned = [line for line in nonblank if anchors.get(str(line["n"])) is not None]
+    tops = _line_tops(page, nonblank)
+    gaps = sorted(b - a for a, b in zip(sorted(tops.values()), sorted(tops.values())[1:]) if b > a)
+    half_line = gaps[len(gaps) // 2] / 2 if gaps else 0.0
     order = {line["n"]: i for i, line in enumerate(lines)}
     slots = []
     for picture in page.pictures:
-        if not positioned:
-            slot = nonblank[-1]["n"] if nonblank else None
-        else:
-            above = [line["n"] for line in positioned if anchors[str(line["n"])] < picture.y1]
-            slot = above[-1] if above else None
+        slot = nonblank[-1]["n"] if nonblank else None
+        for i, line in enumerate(nonblank):
+            top = tops.get(line["n"])
+            if top is not None and top + half_line >= picture.y1:
+                slot = nonblank[i - 1]["n"] if i > 0 else None
+                break
         slots.append((slot, picture))
     slots.sort(key=lambda pair: (-1 if pair[0] is None else order[pair[0]], pair[1].y0))
     return slots
+
+
+def _line_tops(page: Page, nonblank: list[dict]) -> dict[float, float]:
+    """Where each line starts on the page picture (its top), by `n`, for the
+    lines that can be placed. From the review cache's saved line positions,
+    matched by number as a number ("11" and 11.0 are the same line -- they
+    weren't, before 2026-12-21, which put every picture at the end of its
+    page). A line with no saved position -- a reading-screen edit re-splits
+    a page's lines -- is looked for by its first words among Vision OCR's."""
+    run = next((r for r in page.runs if page.text is not None and r.id == page.text.run_id), None)
+    saved = {float(k): y for k, y in ((run.line_anchors or {}) if run is not None else {}).items() if y is not None}
+    tops = {line["n"]: saved[float(line["n"])] for line in nonblank if float(line["n"]) in saved}
+    missing = [line for line in nonblank if line["n"] not in tops]
+    if not missing:
+        return tops
+    from app.models import OcrRun
+    from app.services.ocr_align import cluster_rows, locate_phrase
+    from app.services.pages_review import _ocr_words
+
+    ocr = next(iter(sorted(page.ocr_runs, key=lambda r: r.created_at, reverse=True)), None)
+    words = _ocr_words(ocr) if isinstance(ocr, OcrRun) else []
+    if not words:
+        return tops
+    rows = cluster_rows(words, expected_rows=len(saved) or None)
+    words = [w for row in rows for w in row.words] or words
+    for line in missing:
+        first_words = " ".join(line["text"].split()[:6])
+        candidates = locate_phrase("", first_words, "", words)
+        if candidates:
+            best = min(candidates, key=lambda c: c.normalized_cost)
+            if best.bbox and "y0" in best.bbox:
+                tops[line["n"]] = best.bbox["y0"]
+    return tops
 
 
 def _attach_pictures(entry: _OpenEntry, page: Page, page_lines: list[dict], seg_lines: list[dict], ends: dict, slots: list) -> None:

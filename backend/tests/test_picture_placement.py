@@ -136,3 +136,73 @@ def test_exports_put_the_picture_at_its_spot(db_session, tmp_path):
         assert 'class="picture"' in chapter and '<img src="images/picture_' in chapter
         assert chapter.index("butter:") < chapter.index('class="picture"') < chapter.index("Physics")
         assert len(pictures) == 1
+
+
+def test_a_box_that_just_clips_the_next_line_goes_after_the_line_it_takes_in(db_session, tmp_path):
+    # Lines start at 100, 200, 300, 400 (100 px apart). The box ends at 320:
+    # into the top of the symbols line (300), but not past its middle (350).
+    nb = _notebook(db_session, tmp_path)
+    _page(db_session, nb, tmp_path, 0, LINES, TOPS, boxes=[(40, 190, 600, 320)])
+
+    (entry,) = stitch_notebook(db_session, nb)
+
+    assert _around(entry, 'in "Nerd" alphabet:', " J/m")
+
+
+def test_saved_positions_match_lines_by_number_whether_11_or_11_point_0(db_session, tmp_path):
+    nb = _notebook(db_session, tmp_path)
+    page = _page(db_session, nb, tmp_path, 0, LINES, TOPS, boxes=[(40, 290, 600, 360)])
+    pt = db_session.get(PageText, page.id)
+    pt.lines_json = [{"n": float(i + 1), "text": t, "new_paragraph": i == 0} for i, t in enumerate(LINES)]  # as an edit saves them
+    db_session.flush()
+
+    (entry,) = stitch_notebook(db_session, nb)
+
+    assert _around(entry, "J/m |2.718.. | v.t", " Physics, math")  # not the end of the page
+
+
+def _ocr(db, page, rows):
+    """Vision's words, one row per (top, text)."""
+    from app.models import OcrRun
+    from app.services.ocr_align import pack_word
+
+    words = []
+    for top, text in rows:
+        for i, word in enumerate(text.split()):
+            x = 40 + 90 * i
+            words.append(pack_word(word, {"vertices": [{"x": x, "y": top}, {"x": x + 80, "y": top}, {"x": x + 80, "y": top + 40}, {"x": x, "y": top + 40}]}))
+    db.add(OcrRun(page_id=page.id, words=words))
+    db.flush()
+
+
+def test_lines_a_reading_screen_edit_re_split_are_found_by_their_words(db_session, tmp_path):
+    # The edit left three lines with numbers between the old ones and no
+    # saved positions; Vision's words say where they start.
+    nb = _notebook(db_session, tmp_path)
+    page = _page(db_session, nb, tmp_path, 0, LINES, TOPS, boxes=[(40, 290, 600, 360)])
+    db_session.get(PageText, page.id).lines_json = [
+        {"n": 1.25, "text": 'We called it Nerddom, and here it is in "Nerd" alphabet:', "new_paragraph": True},
+        {"n": 2.5, "text": "J/m |2.718.. | v.t", "new_paragraph": False},
+        {"n": 3.75, "text": "Physics, math, and Greek letters...", "new_paragraph": False},
+    ]
+    _ocr(db_session, page, [(100, "We called it Nerddom, and here it is"), (200, 'in "Nerd" alphabet:'), (300, "Jlm 12.718 vt"), (400, "Physics, math, and Greek letters...")])
+    db_session.flush()
+
+    (entry,) = stitch_notebook(db_session, nb)
+
+    assert _around(entry, "J/m |2.718.. | v.t", " Physics, math")
+
+
+def test_a_line_that_cant_be_found_still_keeps_the_picture_before_the_next_known_line(db_session, tmp_path):
+    nb = _notebook(db_session, tmp_path)
+    page = _page(db_session, nb, tmp_path, 0, LINES, TOPS, boxes=[(40, 290, 600, 360)])
+    db_session.get(PageText, page.id).lines_json = [
+        {"n": 1.5, "text": 'We called it Nerddom, and here it is in "Nerd" alphabet: J/m |2.718.. | v.t', "new_paragraph": True},
+        {"n": 4.0, "text": "Physics, math, and Greek letters...", "new_paragraph": False},
+    ]
+    _ocr(db_session, page, [(400, "Physics, math, and Greek letters...")])  # Vision read nothing else
+    db_session.flush()
+
+    (entry,) = stitch_notebook(db_session, nb)
+
+    assert _around(entry, "J/m |2.718.. | v.t", " Physics, math")

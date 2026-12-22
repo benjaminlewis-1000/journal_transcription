@@ -404,8 +404,13 @@ table list itself:
   transcription's own `starts_mid_sentence`, which a reviewer can't edit.
 - A boxed picture (`PagePicture`, drawn free-form on a page's picture)
   is pixels on the page picture, like OCR boxes, and is cut out on
-  request, never saved. Stitch puts each one right after the last line
-  the box reaches (`_picture_slots`, recorded on `Entry.pictures`); the
+  request, never saved. Stitch puts each one after the last line the box
+  takes in -- right before the first line known to be mostly below it (a
+  box that clips the next line's top doesn't count it); lines with no
+  saved position are found by their words in Vision's OCR
+  (`_picture_slots`, recorded on `Entry.pictures`). Saved line positions
+  (`Run.line_anchors`) are keyed by the number as text: compare them as
+  numbers ("11" is line 11.0). The
   reading screen and every export put it there, alongside the text,
   never instead of it (`export.entry_parts`). Anything that deletes
   pages must delete their pictures too (`project_delete` does it in bulk).
