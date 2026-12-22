@@ -45,7 +45,10 @@ sets `max_retries=0`). A Batch API upload is written down, with its pages
 held, before it's sent (`batch_uploads.record_upload`); one that gets no
 clear answer stays "sending" until the worker has asked Anthropic which
 batches were created then and matched page IDs -- never resent on a
-guess. Only a 4xx answer means "nothing was created"
+guess (and not on "not found" with a different API key than it went
+out on). One that can't be settled is re-checked hourly, and its pages
+go back to `ready` by themselves after 29 days, when Anthropic has
+deleted any results. Only a 4xx answer means "nothing was created"
 (`BatchEngine.submit` raises `UploadUnconfirmed` for everything else). And make any new "already running?" or "already
 there?" check take the write lock before it reads (`_lock_page_for_writing`,
 the ingest route) or two requests at the same instant both get "no".

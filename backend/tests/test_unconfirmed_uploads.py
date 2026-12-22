@@ -3,6 +3,7 @@ batch_uploads.py, audit #26): written down before they're sent, held
 while it's unknown whether they arrived, then settled by asking Anthropic
 -- never sent twice on their own. Every engine and client here is a
 stand-in: no real Anthropic call is ever made."""
+import json
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 
@@ -13,7 +14,15 @@ import pytest
 from app.config import Settings
 from app.models import Batch, Notebook, Page, PageText, Project, Run, Scan
 from app.services import batch_collect, batch_submit, batch_uploads, transcribe
-from app.services.batch_uploads import CHECK_AFTER, GIVE_UP_AFTER, check_unconfirmed_uploads
+from app.services.batch_uploads import (
+    CHECK_AFTER,
+    GIVE_UP_AFTER,
+    RECHECK_EVERY,
+    RESEND_AFTER,
+    RESENT_NOTE_FOR,
+    check_unconfirmed_uploads,
+    key_fingerprint,
+)
 from app.services.setup_check import _check_uploads
 from app.services.transcribe import UploadUnconfirmed
 from app.worker import worker
@@ -514,6 +523,186 @@ def test_an_answer_that_comes_after_it_was_settled_changes_nothing(db_session, t
     assert (batch.status, batch.api_batch_id) == ("not_sent", None)
 
 
+# --- unconfirmed: checked again every hour, sent again after 29 days --------
+
+
+def _unconfirmed(db, monkeypatch, project, anthropic_side):
+    """An upload there's no telling about: every check failed for a day.
+    Anthropic answers again from then on."""
+    batch, ours = _unanswered(db, monkeypatch, project)
+    anthropic_side.failure = RuntimeError("503: overloaded")
+    at = batch.submitted_at + GIVE_UP_AFTER + timedelta(minutes=1)
+    check_unconfirmed_uploads(db, now=at)
+    db.refresh(batch)
+    assert batch.status == "unconfirmed"
+    anthropic_side.failure = None
+    return batch, ours, at
+
+
+def test_an_unconfirmed_upload_is_checked_again_every_hour_and_collected_once_found(db_session, tmp_path, monkeypatch, settings, anthropic_side):
+    project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
+    batch, ours, at = _unconfirmed(db_session, monkeypatch, project, anthropic_side)
+    anthropic_side.add("api-ours", batch.submitted_at + timedelta(minutes=4), ours)
+    listed = anthropic_side.listings
+
+    check_unconfirmed_uploads(db_session, now=at + RECHECK_EVERY - timedelta(minutes=1))
+    db_session.refresh(batch)
+    assert anthropic_side.listings == listed and batch.status == "unconfirmed"  # not an hour yet
+
+    check_unconfirmed_uploads(db_session, now=at + RECHECK_EVERY)
+    db_session.refresh(batch)
+    assert (batch.status, batch.api_batch_id, batch.error) == ("submitted", "api-ours", None)
+    assert _statuses(db_session, ours) == {"submitted"}  # held for collecting, not sent again
+    assert _check_uploads(db_session, [project]) == []
+
+
+def test_an_unconfirmed_upload_found_never_to_have_arrived_is_sent_again(db_session, tmp_path, monkeypatch, settings, anthropic_side):
+    project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
+    batch, ours, at = _unconfirmed(db_session, monkeypatch, project, anthropic_side)
+
+    check_unconfirmed_uploads(db_session, now=at + RECHECK_EVERY)
+
+    db_session.refresh(batch)
+    assert batch.status == "not_sent" and "never reached Anthropic" in batch.error
+    assert _statuses(db_session, ours) == {"ready"}
+    assert _check_uploads(db_session, [project]) == []
+
+
+def test_an_unconfirmed_upload_still_unclear_stays_held_and_says_why(db_session, tmp_path, monkeypatch, settings, anthropic_side):
+    project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
+    batch, ours, at = _unconfirmed(db_session, monkeypatch, project, anthropic_side)
+    anthropic_side.add("api-gone", batch.submitted_at + timedelta(minutes=3), ["x", "y"], archived=True)
+
+    check_unconfirmed_uploads(db_session, now=at + RECHECK_EVERY)
+    db_session.refresh(batch)
+    assert batch.status == "unconfirmed" and "no longer available" in batch.error
+    assert _statuses(db_session, ours) == {"submitted"}
+    assert "no longer available" in _check_uploads(db_session, [project])[0].detail
+
+    anthropic_side.failure = RuntimeError("401: invalid x-api-key")
+    check_unconfirmed_uploads(db_session, now=at + 2 * RECHECK_EVERY)
+    db_session.refresh(batch)
+    assert batch.status == "unconfirmed" and "The last check with Anthropic failed" in batch.error
+    assert _statuses(db_session, ours) == {"submitted"}
+
+    listed = anthropic_side.listings
+    check_unconfirmed_uploads(db_session, now=at + 2 * RECHECK_EVERY + timedelta(minutes=5))
+    assert anthropic_side.listings == listed  # a failed check waits the hour too
+
+
+def test_after_29_days_the_pages_are_sent_again_by_themselves(db_session, tmp_path, monkeypatch, settings, anthropic_side):
+    project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
+    batch, ours, _ = _unconfirmed(db_session, monkeypatch, project, anthropic_side)
+    anthropic_side.add("api-gone", batch.submitted_at + timedelta(minutes=3), ["x", "y"], archived=True)
+
+    check_unconfirmed_uploads(db_session, now=batch.submitted_at + RESEND_AFTER - timedelta(minutes=1))
+    db_session.refresh(batch)
+    assert batch.status == "unconfirmed"  # a minute short of it: still held
+
+    resent_at = batch.submitted_at + RESEND_AFTER + RECHECK_EVERY  # a check is due as well
+    listed = anthropic_side.listings
+    check_unconfirmed_uploads(db_session, now=resent_at)
+
+    db_session.refresh(batch)
+    assert batch.status == "not_sent" and "29 days" in batch.error
+    assert anthropic_side.listings == listed  # nothing left to check by then
+    assert _statuses(db_session, ours) == {"ready"}
+    assert db_session.query(Run).filter_by(batch_id=batch.id).count() == 0
+    [issue] = _check_uploads(db_session, [project], now=resent_at + RESENT_NOTE_FOR - timedelta(minutes=1))
+    assert issue.severity == "warning" and issue.action is None
+    assert "2 pages" in issue.title and "sent again after 29 days" in issue.title
+    assert "paid for twice" in issue.detail
+    assert _check_uploads(db_session, [project], now=resent_at + RESENT_NOTE_FOR) == []
+
+    Recorder.sent = []
+    monkeypatch.setattr(batch_submit, "BatchEngine", Recorder)
+    batch_submit.submit_ready_pages(db_session, project, force=True)
+    assert Recorder.sent == [sorted(ours)]  # sent the usual way, once
+
+
+def test_the_banner_says_when_it_will_send_them_by_itself(db_session, tmp_path, monkeypatch, settings, anthropic_side):
+    project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
+    batch, _, _ = _unconfirmed(db_session, monkeypatch, project, anthropic_side)
+
+    [issue] = _check_uploads(db_session, [project])
+
+    assert f"by {batch.submitted_at + RESEND_AFTER:%Y-%m-%d}" in " ".join(issue.steps)
+
+
+def test_sending_again_by_itself_and_by_hand_at_once_sends_once(db_session, tmp_path, monkeypatch, settings, anthropic_side):
+    project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
+    batch, ours, _ = _unconfirmed(db_session, monkeypatch, project, anthropic_side)
+    Session = _sessions(db_session)
+    clicked = []
+
+    def worker_check():
+        db = Session()
+        try:
+            check_unconfirmed_uploads(db, now=batch.submitted_at + RESEND_AFTER)
+        finally:
+            db.close()
+
+    def click():
+        db = Session()
+        try:
+            clicked.append(batch_uploads.resend_unconfirmed(db, db.get(Batch, batch.id)))
+        finally:
+            db.close()
+
+    assert _at_once(worker_check, click) == [None, None]
+
+    db_session.refresh(batch)
+    by_hand = clicked == [2]
+    assert clicked in ([2], [None])
+    assert batch.status == "not_sent" and ("by hand" in batch.error) == by_hand
+    assert (batch_uploads.resent_by_itself(batch) is None) == by_hand
+    assert _statuses(db_session, ours) == {"ready"}
+
+
+# --- the API key changing ------------------------------------------------------
+
+
+def _new_key(monkeypatch, key="test-key-new"):
+    monkeypatch.setattr(batch_uploads, "get_settings", lambda user_id=None: Settings(anthropic_api_key=key))
+
+
+def test_the_upload_notes_its_key_without_keeping_it(db_session, tmp_path, monkeypatch, settings, anthropic_side):
+    _new_key(monkeypatch, "test-key-SECRET")
+    batch, _ = _unanswered(db_session, monkeypatch, _make_project_with_ready_pages(db_session, tmp_path, count=2))
+
+    assert batch.settings["key"] == key_fingerprint(None)
+    assert "SECRET" not in json.dumps(batch.settings)
+
+
+def test_a_new_key_that_doesnt_see_the_upload_doesnt_mean_it_never_arrived(db_session, tmp_path, monkeypatch, settings, anthropic_side):
+    project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
+    batch, ours = _unanswered(db_session, monkeypatch, project)
+    _new_key(monkeypatch)  # perhaps for another workspace, which can't see this one's batches
+
+    check_unconfirmed_uploads(db_session, now=_later(batch))
+    db_session.refresh(batch)
+    assert batch.status == "unconfirmed" and "key has changed" in batch.error
+    assert _statuses(db_session, ours) == {"submitted"}
+
+    # It's the same workspace after all, and the batch is there: found and collected.
+    anthropic_side.add("api-ours", batch.submitted_at + timedelta(minutes=2), ours)
+    check_unconfirmed_uploads(db_session, now=_later(batch) + RECHECK_EVERY)
+    db_session.refresh(batch)
+    assert (batch.status, batch.api_batch_id) == ("submitted", "api-ours")
+
+
+def test_an_upload_with_no_key_noted_isnt_taken_for_never_arrived(db_session, tmp_path, monkeypatch, settings, anthropic_side):
+    project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
+    batch, ours = _unanswered(db_session, monkeypatch, project)
+    batch.settings = {}  # recorded before keys were noted
+    db_session.commit()
+
+    check_unconfirmed_uploads(db_session, now=_later(batch))
+
+    db_session.refresh(batch)
+    assert batch.status == "unconfirmed" and _statuses(db_session, ours) == {"submitted"}
+
+
 # --- the banner --------------------------------------------------------------
 
 
@@ -549,3 +738,7 @@ def test_the_worker_checks_uploads_before_it_collects(monkeypatch):
 
 def test_check_after_outlasts_the_upload_timeout():
     assert CHECK_AFTER > timedelta(seconds=transcribe.BatchEngine.SUBMIT_TIMEOUT_SECONDS) * 2
+
+
+def test_it_waits_until_anthropic_would_have_deleted_the_results():
+    assert RESEND_AFTER >= timedelta(days=29) + CHECK_AFTER

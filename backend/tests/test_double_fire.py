@@ -26,7 +26,7 @@ def settings(monkeypatch):
         values = dict(transcription_enabled=True, batch_min_pages=1, journal_default_engine="batch")
         values.update(extra)
         fake = lambda user_id=None: Settings(**values)  # noqa: E731
-        for where in ("app.services.batch_submit.get_settings", "app.services.transcribe.get_settings", "app.config.get_settings", "app.routers.batches.get_settings"):
+        for where in ("app.services.batch_submit.get_settings", "app.services.transcribe.get_settings", "app.services.batch_uploads.get_settings", "app.config.get_settings", "app.routers.batches.get_settings"):
             monkeypatch.setattr(where, fake)
         monkeypatch.setattr("app.config.write_overrides", lambda *a, **k: None)
 

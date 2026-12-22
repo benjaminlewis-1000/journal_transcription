@@ -251,23 +251,58 @@ def _check_submissions(projects: list[Project], now: datetime | None = None) -> 
     return issues
 
 
-def _check_uploads(db: Session, projects: list[Project]) -> list[SetupIssue]:
+def _check_uploads(db: Session, projects: list[Project], now: datetime | None = None) -> list[SetupIssue]:
     """Batch API uploads that never got an answer (app/services/
-    batch_uploads.py): a note while the app checks with Anthropic, and an
-    error with a "Send them again" button when there's no telling."""
+    batch_uploads.py): a note while the app checks with Anthropic, an
+    error with a "Send them again" button when there's no telling, and a
+    note for a day after pages were sent again by themselves."""
     from app.models import Batch, Run
-    from app.services.batch_uploads import CHECK_AFTER, SENDING, UNCONFIRMED
+    from app.services.batch_uploads import (
+        CHECK_AFTER,
+        NOT_SENT,
+        RESEND_AFTER,
+        RESENT_NOTE_FOR,
+        RESULTS_KEPT,
+        SENDING,
+        UNCONFIRMED,
+        resent_by_itself,
+    )
 
+    now = now or datetime.utcnow()
     issues: list[SetupIssue] = []
     by_id = {project.id: project for project in projects}
-    uploads = db.query(Batch).filter(Batch.project_id.in_(list(by_id)), Batch.status.in_([SENDING, UNCONFIRMED])).order_by(Batch.submitted_at)
+    uploads = (
+        db.query(Batch)
+        .filter(Batch.project_id.in_(list(by_id)), Batch.status.in_([SENDING, UNCONFIRMED, NOT_SENT]))
+        .order_by(Batch.submitted_at)
+    )
     for batch in uploads:
         project = by_id[batch.project_id]
+        when = f"{batch.submitted_at:%Y-%m-%d %H:%M} UTC" if batch.submitted_at else "an unknown time"
+        if batch.status == NOT_SENT:
+            resent = resent_by_itself(batch)
+            if resent is None or now - resent["at"] >= RESENT_NOTE_FOR:
+                continue
+            pages = f"{resent['pages']} page{'s' if resent['pages'] != 1 else ''}"
+            issues.append(
+                SetupIssue(
+                    id=f"upload_resent_{batch.id}",
+                    severity="warning",
+                    title=f"{pages} in '{project.name}' were sent again after {RESULTS_KEPT.days} days",
+                    detail=(
+                        f"The upload at {when} never got a clear answer, and in {RESULTS_KEPT.days} days the app couldn't find out "
+                        "whether it reached Anthropic. Anthropic deletes a batch's results after that long, so holding the pages "
+                        "could no longer save anything: they've gone back to be transcribed the usual way. If that first upload "
+                        "did arrive, these pages are paid for twice."
+                    ),
+                    steps=["Nothing to do: this note goes away by itself after a day."],
+                )
+            )
+            continue
         count = db.query(Run).filter_by(batch_id=batch.id).count()
         pages = f"{count} page{'s' if count != 1 else ''}"
-        when = f"{batch.submitted_at:%Y-%m-%d %H:%M} UTC" if batch.submitted_at else "an unknown time"
         if batch.status == SENDING:
-            if batch.submitted_at and datetime.utcnow() - batch.submitted_at < CHECK_AFTER:
+            if batch.submitted_at and now - batch.submitted_at < CHECK_AFTER:
                 # Still being uploaded, as far as anyone knows: nothing to say yet,
                 # unless the upload itself already came back without an answer.
                 if not batch.error:
@@ -289,6 +324,7 @@ def _check_uploads(db: Session, projects: list[Project]) -> list[SetupIssue]:
                 )
             )
             continue
+        by_itself = f"{batch.submitted_at + RESEND_AFTER:%Y-%m-%d}" if batch.submitted_at else "a month after the upload"
         issues.append(
             SetupIssue(
                 id=f"upload_unconfirmed_{batch.id}",
@@ -302,6 +338,9 @@ def _check_uploads(db: Session, projects: list[Project]) -> list[SetupIssue]:
                     f"To look first: the Anthropic console lists batches -- one of {count} request{'s' if count != 1 else ''} "
                     f"created around {when} would be it.",
                     "Send them again to have them transcribed. If they did arrive, that means paying for them twice.",
+                    "Or leave it: the app checks again every hour, so fixing what stopped the checks settles it by itself. "
+                    f"If it still can't tell by {by_itself}, it sends them again by itself -- by then Anthropic has deleted "
+                    "the results of any batch from that time, so there'd be nothing left to collect.",
                 ],
                 action={
                     "label": "Send them again",

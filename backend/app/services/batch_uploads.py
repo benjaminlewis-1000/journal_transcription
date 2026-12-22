@@ -12,11 +12,22 @@ are both free) and compares each one's page IDs with the upload's:
 
 - one has exactly these pages: it's this upload, and it's collected as usual;
 - none does (or there are none): it never arrived, and the pages go back
-  to `ready` to be sent normally;
-- one that might be it can't be read (its results are gone): there's no
-  telling, so the pages stay held and the admin banner offers to send
+  to `ready` to be sent normally -- unless the API key has changed since
+  the upload, since a key for another workspace can't see that one's
+  batches, so not finding it there proves nothing;
+- one that might be it can't be read (its results are gone), or the
+  checks keep failing: there's no telling, and the upload becomes
+  "unconfirmed". Its pages stay held and the admin banner offers to send
   them again (`resend_unconfirmed`) -- the admin's call, since that may
   mean paying for them twice.
+
+An unconfirmed upload is checked again every hour (`RECHECK_EVERY`), the
+same way, so fixing whatever stopped the checks settles it by itself.
+Past `RESEND_AFTER` (Anthropic keeps results 29 days) there would be
+nothing left to collect even if it did arrive, so its pages go back to
+`ready` without asking, and the banner says so for a day. "Back to
+ready" spends nothing by itself: the pages are sent the usual way, by
+whichever engine the admin chose.
 
 Every change of an upload's status is an UPDATE conditioned on the status
 it expects, so the worker, a late answer to the upload itself, and a
@@ -24,12 +35,14 @@ click on the banner can't both settle the same upload.
 """
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import datetime, timedelta
 
-from sqlalchemy import update
+from sqlalchemy import and_, or_, update
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.models import Batch, Page, Project, Run
 from app.services.transcribe import BatchEngine, PageInput
 
@@ -45,16 +58,38 @@ CLOCK_SLACK = timedelta(minutes=5)
 # this upload has finished, and can be read, by now. Past this, there's
 # no telling -- including when every check has failed (a revoked key).
 GIVE_UP_AFTER = timedelta(hours=26)
+# How often an upload there's no telling about is checked again.
+RECHECK_EVERY = timedelta(hours=1)
+# Anthropic deletes a batch's results 29 days after it was created, and
+# an upload that arrived was created by CHECK_AFTER + CLOCK_SLACK after it
+# started. Past this, holding its pages can't save anything.
+RESULTS_KEPT = timedelta(days=29)
+RESEND_AFTER = RESULTS_KEPT + CHECK_AFTER + CLOCK_SLACK
+# How long the banner says that pages were sent again by themselves.
+RESENT_NOTE_FOR = timedelta(days=1)
 
 SENDING = "sending"  # written down, answer not known yet
 UNCONFIRMED = "unconfirmed"  # can't tell whether it arrived: the admin decides
-NOT_SENT = "not_sent"  # it never arrived (or the admin sent its pages again)
+NOT_SENT = "not_sent"  # it never arrived (or its pages were sent again)
+
+
+def key_fingerprint(owner_id: str | None) -> str:
+    """Which Anthropic key an admin's uploads go out on, without keeping
+    the key itself."""
+    key = get_settings(owner_id).anthropic_api_key or ""
+    return hashlib.sha256(key.encode()).hexdigest()[:16]
 
 
 def record_upload(db: Session, project: Project, pages: list[PageInput], model: str) -> Batch:
     """Writes the upload down, with its pages held, and commits -- before
     it's sent, so neither a crash nor a lost answer can lose it."""
-    batch = Batch(project_id=project.id, model=model, status=SENDING, submitted_at=datetime.utcnow())
+    batch = Batch(
+        project_id=project.id,
+        model=model,
+        status=SENDING,
+        submitted_at=datetime.utcnow(),
+        settings={"key": key_fingerprint(project.credential_owner_id)},
+    )
     db.add(batch)
     db.flush()
     for page_input in pages:
@@ -75,17 +110,17 @@ def confirm_upload(db: Session, batch: Batch, api_batch_id: str) -> bool:
     return True
 
 
-def note_unconfirmed(db: Session, batch: Batch, note: str) -> None:
+def note_unconfirmed(db: Session, batch: Batch, note: str, expected: str = SENDING) -> None:
     """Where things stand with an upload still waiting, for the banner."""
-    db.execute(update(Batch).where(Batch.id == batch.id, Batch.status == SENDING).values(error=note))
+    db.execute(update(Batch).where(Batch.id == batch.id, Batch.status == expected).values(error=note))
     db.commit()
 
 
-def forget_upload(db: Session, batch: Batch, note: str, expected: str = SENDING) -> bool:
-    """It never reached Anthropic (or the admin chose to send it again):
-    its pages go back to `ready`, its empty runs are removed, and the row
+def forget_upload(db: Session, batch: Batch, note: str, expected: str = SENDING, **values) -> bool:
+    """It never reached Anthropic (or its pages are being sent again): its
+    pages go back to `ready`, its empty runs are removed, and the row
     stays as a record. False if it had already been settled."""
-    if not _move(db, batch, expected, status=NOT_SENT, error=note):
+    if not _move(db, batch, expected, status=NOT_SENT, error=note, **values):
         return False
     for run in db.query(Run).filter_by(batch_id=batch.id).all():
         page = db.get(Page, run.page_id, populate_existing=True)
@@ -107,26 +142,50 @@ def resend_unconfirmed(db: Session, batch: Batch) -> int | None:
     return pages
 
 
+def resent_by_itself(batch: Batch) -> dict | None:
+    """{"at": when, "pages": how many} if this upload's pages were sent
+    again after RESEND_AFTER, for the banner's note."""
+    resent = (batch.settings or {}).get("resent_by_itself")
+    return {"at": datetime.fromisoformat(resent["at"]), "pages": resent["pages"]} if resent else None
+
+
 def check_unconfirmed_uploads(db: Session, now: datetime | None = None) -> None:
-    """The worker's check on every upload still waiting for an answer
-    (see the module docstring)."""
+    """The worker's check on every upload still waiting for an answer, and
+    on the unconfirmed ones once an hour (see the module docstring)."""
     now = now or datetime.utcnow()
-    waiting = db.query(Batch).filter(Batch.status == SENDING, Batch.submitted_at <= now - CHECK_AFTER).order_by(Batch.submitted_at).all()
+    waiting = (
+        db.query(Batch)
+        .filter(or_(and_(Batch.status == SENDING, Batch.submitted_at <= now - CHECK_AFTER), Batch.status == UNCONFIRMED))
+        .order_by(Batch.submitted_at)
+        .all()
+    )
     for batch in waiting:
+        expected = batch.status
+        if expected == UNCONFIRMED:
+            if now - batch.submitted_at >= RESEND_AFTER:
+                _resend_by_itself(db, batch, now)
+                continue
+            checked = (batch.settings or {}).get("checked_at")
+            if checked and now - datetime.fromisoformat(checked) < RECHECK_EVERY:
+                continue
         try:
-            _settle(db, batch, now)
+            _settle(db, batch, expected, now)
         except Exception as exc:
             db.rollback()
             log.exception("batch %s: couldn't check with Anthropic whether its upload arrived", batch.id)
-            if now - batch.submitted_at > GIVE_UP_AFTER:
-                _cant_tell(db, batch, f"Every check with Anthropic failed; the last: {exc}")
+            if expected == UNCONFIRMED:
+                note_unconfirmed(db, batch, f"The last check with Anthropic failed (it checks again every hour): {exc}", expected=UNCONFIRMED)
+            elif now - batch.submitted_at > GIVE_UP_AFTER:
+                _cant_tell(db, batch, expected, f"Every check with Anthropic failed; the last: {exc}")
             else:
                 note_unconfirmed(db, batch, f"Checking with Anthropic failed (it tries again every minute): {exc}")
 
 
-def _settle(db: Session, batch: Batch, now: datetime) -> None:
+def _settle(db: Session, batch: Batch, expected: str, now: datetime) -> None:
+    _remember(db, batch, checked_at=now.isoformat())  # kept even if the check fails
     project = db.get(Project, batch.project_id)
-    engine = BatchEngine(project.credential_owner_id if project else None)
+    owner = project.credential_owner_id if project else None
+    engine = BatchEngine(owner)
     ours = {run.page_id for run in batch.runs}
     latest = batch.submitted_at + CHECK_AFTER + CLOCK_SLACK
     recorded = {api_id for (api_id,) in db.query(Batch.api_batch_id).filter(Batch.api_batch_id.isnot(None))}
@@ -144,31 +203,63 @@ def _settle(db: Session, batch: Batch, now: datetime) -> None:
             unreadable += 1
             continue
         if engine.result_ids(found["id"]) == ours:
-            if _move(db, batch, SENDING, status="submitted", api_batch_id=found["id"], error=None):
+            if _move(db, batch, expected, status="submitted", api_batch_id=found["id"], error=None):
                 db.commit()
                 log.warning("batch %s: its upload had arrived after all, as %s -- collecting it", batch.id, found["id"])
             return
-        not_ours.add(found["id"])  # so its results aren't downloaded again next minute
-        batch.settings = {**(batch.settings or {}), "not_ours": sorted(not_ours)}
-        db.commit()
+        not_ours.add(found["id"])  # so its results aren't downloaded again next time
+        _remember(db, batch, not_ours=sorted(not_ours))
 
     if unfinished:
-        if now - batch.submitted_at > GIVE_UP_AFTER:
-            _cant_tell(db, batch, f"{unfinished} batch(es) from that time that may be it still haven't finished.")
-        else:
+        if expected == SENDING and now - batch.submitted_at <= GIVE_UP_AFTER:
             note_unconfirmed(db, batch, f"{unfinished} batch(es) from that time may be it; it checks again once they finish.")
+        else:
+            _cant_tell(db, batch, expected, f"{unfinished} batch(es) from that time that may be it still haven't finished.")
         return
     if unreadable:
-        _cant_tell(db, batch, f"{unreadable} batch(es) from that time may be it, but their results are no longer available to check.")
+        _cant_tell(db, batch, expected, f"{unreadable} batch(es) from that time may be it, but their results are no longer available to check.")
         return
-    if forget_upload(db, batch, "It never reached Anthropic, so its pages were sent again."):
+    if (batch.settings or {}).get("key") != key_fingerprint(owner):
+        # An upload recorded before keys were noted counts as a change too.
+        _cant_tell(
+            db,
+            batch,
+            expected,
+            "The Anthropic API key has changed since the upload, and the new one doesn't see a batch with these pages. "
+            "A key for another workspace can't see that one's batches, so this doesn't show the upload never arrived.",
+        )
+        return
+    if forget_upload(db, batch, "It never reached Anthropic, so its pages were sent again.", expected=expected):
         log.warning("batch %s: its upload never reached Anthropic -- %d page(s) back to ready", batch.id, len(ours))
 
 
-def _cant_tell(db: Session, batch: Batch, reason: str) -> None:
-    if _move(db, batch, SENDING, status=UNCONFIRMED, error=reason):
+def _resend_by_itself(db: Session, batch: Batch, now: datetime) -> None:
+    """Past RESEND_AFTER: any results of this upload are gone, so holding
+    its pages saves nothing. They go back to `ready` without asking."""
+    pages = db.query(Run).filter_by(batch_id=batch.id).count()
+    facts = {**(batch.settings or {}), "resent_by_itself": {"at": now.isoformat(), "pages": pages}}
+    note = (
+        f"Sent again by itself after {RESULTS_KEPT.days} days: by then Anthropic has deleted the results "
+        "of any batch from that time, so there was nothing left to wait for."
+    )
+    if forget_upload(db, batch, note, expected=UNCONFIRMED, settings=facts):
+        log.warning("batch %s: %d page(s) sent again by themselves after %d days of no telling", batch.id, pages, RESULTS_KEPT.days)
+
+
+def _cant_tell(db: Session, batch: Batch, expected: str, reason: str) -> None:
+    if expected == UNCONFIRMED:
+        note_unconfirmed(db, batch, reason, expected=UNCONFIRMED)  # still no telling: just the latest reason
+        log.info("batch %s: still can't tell whether its upload arrived: %s", batch.id, reason)
+    elif _move(db, batch, SENDING, status=UNCONFIRMED, error=reason):
         db.commit()
         log.error("batch %s: can't tell whether its upload arrived: %s", batch.id, reason)
+
+
+def _remember(db: Session, batch: Batch, **facts) -> None:
+    """Notes on the upload in `batch.settings`. Only the worker writes
+    them, so this needn't be conditional like a status change."""
+    batch.settings = {**(batch.settings or {}), **facts}
+    db.commit()
 
 
 def _move(db: Session, batch: Batch, expected: str, **values) -> bool:
