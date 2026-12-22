@@ -1,17 +1,23 @@
 """Export formats. Markdown and EPUB work; HTML and PDF are kept as
-placeholders, not built yet (export design is still being worked out). Every export rebuilds from the current `entries` table, so it's
-always in sync with the latest stitch, and takes its entries in the same
-reading order as the reading screen (`entry_order.notebook_entries`).
+placeholders, not built yet (export design is still being worked out).
+Every export rebuilds from the current `entries` table, so it's always in
+sync with the latest stitch, and takes its entries in the same reading
+order as the reading screen (`entry_order.notebook_entries`). Boxed
+pictures (models.PagePicture) go where stitch put them (Entry.pictures),
+via `entry_parts`, in every format -- alongside the text, never instead.
 """
 from __future__ import annotations
 
+import html
 import io
 from pathlib import Path
 
 from ebooklib import epub
 from sqlalchemy.orm import Session
 
-from app.models import Entry, EntryPage, Notebook, Page
+from PIL import Image
+
+from app.models import Entry, EntryPage, Notebook, Page, PagePicture
 from app.services.entry_order import notebook_entries
 from app.services.page_image import page_picture
 
@@ -26,11 +32,37 @@ def entry_title(entry: Entry) -> str:
     return entry.date.isoformat() if entry.date else "Undated"
 
 
+def entry_parts(entry: Entry) -> list[str | dict]:
+    """The entry's text cut at its pictures (see Entry.pictures): text, and
+    in between a picture's {"picture_id", "page_id", "page_seq"} where it
+    goes. Whitespace at each cut is dropped -- a picture stands on its own."""
+    parts: list[str | dict] = []
+    cursor = 0
+    for picture in entry.pictures or []:
+        parts.append(entry.text[cursor : picture["offset"]])
+        parts.append(picture)
+        cursor = picture["offset"]
+    parts.append(entry.text[cursor:])
+    if len(parts) == 1:
+        return parts
+    trimmed = []
+    for i, part in enumerate(parts):
+        if isinstance(part, str):
+            part = part.lstrip() if i > 0 else part
+            part = part.rstrip() if i < len(parts) - 1 else part
+            if not part:
+                continue
+        trimmed.append(part)
+    return trimmed
+
+
 def export_markdown(db: Session, notebook: Notebook, out_path: Path) -> Path:
     lines = [f"# {notebook.label}\n"]
     for item in notebook_entries(db, notebook.id).entries:
         lines.append(f"## {entry_title(item.entry)}\n")
-        lines.append(item.entry.text + "\n")
+        # A Markdown file can't carry the picture itself: it says one is there.
+        body = "\n\n".join(part if isinstance(part, str) else f"[picture, page {part['page_seq']}]" for part in entry_parts(item.entry))
+        lines.append(body + "\n")
     out_path.write_text("\n".join(lines), encoding="utf-8")
     return out_path
 
@@ -71,11 +103,19 @@ def export_epub(db: Session, notebook: Notebook, out_path: Path, edition: str = 
         chapter_specs.sort(key=lambda spec: spec[0])
 
     chapters = []
+    added_pictures: set[str] = set()
     for i, (_anchor_seq, kind, payload) in enumerate(chapter_specs):
         if kind == "entry":
             entry, entry_pages = payload
             date_str = entry_title(entry)
-            body = entry.text.replace("\n", "<br/>")
+            # Escaped: an "&" or "<" in a journal line would otherwise break
+            # the chapter's XHTML (and some readers refuse the whole book).
+            body = ""
+            for part in entry_parts(entry):
+                if isinstance(part, str):
+                    body += html.escape(part, quote=False).replace("\n", "<br/>")
+                else:
+                    body += _epub_picture_html(db, book, part, added_pictures)
             if edition == "full":
                 body += _entry_pages_html(book, pages_by_id, seq_by_id, entry_pages)
             chapter = epub.EpubHtml(title=date_str, file_name=f"entry_{i:04d}.xhtml", lang="en")
@@ -102,8 +142,28 @@ def _image_file_name(seq: int) -> str:
     return f"images/page_{seq:04d}.jpg"
 
 
+def _epub_picture_html(db: Session, book: epub.EpubBook, part: dict, added: set[str]) -> str:
+    """A boxed picture in an EPUB chapter: its own paragraph, between the
+    text before and after it. The image goes into the book once."""
+    picture = db.get(PagePicture, part["picture_id"])
+    if picture is None:  # deleted since the last stitch
+        return ""
+    file_name = f"images/picture_{picture.id}.jpg"
+    if picture.id not in added:
+        item = epub.EpubImage(uid=f"img-picture-{picture.id}", file_name=file_name, media_type="image/jpeg")
+        region = page_picture(picture.page).crop((picture.x0, picture.y0, picture.x1, picture.y1))
+        item.content = _downscaled_jpeg(region)
+        book.add_item(item)
+        added.add(picture.id)
+    return f'</p><p class="picture"><img src="{file_name}" alt="A picture from page {part["page_seq"]}"/></p><p>'
+
+
 def _downscaled_jpeg_bytes(page: Page) -> bytes:
-    image = page_picture(page).convert("RGB")
+    return _downscaled_jpeg(page_picture(page))
+
+
+def _downscaled_jpeg(image: Image.Image) -> bytes:
+    image = image.convert("RGB")
     if image.height > MAX_EXPORT_IMAGE_HEIGHT:
         scale = MAX_EXPORT_IMAGE_HEIGHT / image.height
         image = image.resize((round(image.width * scale), MAX_EXPORT_IMAGE_HEIGHT))

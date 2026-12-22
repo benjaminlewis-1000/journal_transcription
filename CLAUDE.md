@@ -402,6 +402,13 @@ table list itself:
   non-blank line (the mark the review screen edits): "continues" joins
   with a space, "new paragraph" with a blank line -- never the
   transcription's own `starts_mid_sentence`, which a reviewer can't edit.
+- A boxed picture (`PagePicture`, drawn free-form on a page's picture)
+  is pixels on the page picture, like OCR boxes, and is cut out on
+  request, never saved. Stitch puts each one right after the last line
+  the box reaches (`_picture_slots`, recorded on `Entry.pictures`); the
+  reading screen and every export put it there, alongside the text,
+  never instead of it (`export.entry_parts`). Anything that deletes
+  pages must delete their pictures too (`project_delete` does it in bulk).
 - Entries are shown and exported in reading order (each one's first page,
   then the line it starts on), never by date: undated entries belong
   where they were written. `notebook_entries` (`app/services/

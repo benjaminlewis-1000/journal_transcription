@@ -428,6 +428,8 @@ def _delete_pages_if_untouched(db: Session, scan: Scan) -> None:
         # raised an IntegrityError instead of actually undoing anything.
         for run in db.query(OcrRun).filter_by(page_id=page.id).all():
             db.delete(run)
+        for picture in page.pictures:  # boxes drawn on it (normally none this early)
+            db.delete(picture)
         db.delete(page)
     db.flush()
     close_seq_gaps(db, scan.notebook_id, removed_seqs)

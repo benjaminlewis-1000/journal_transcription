@@ -48,9 +48,9 @@ from sqlalchemy import select
 from sqlalchemy.engine import Connection, Engine
 from sqlalchemy.orm import Session
 
-from app.models import Entry, EntryPage, Notebook, Page, PageText
+from app.models import Entry, EntryPage, Notebook, Page, PagePicture, PageText
 from app.services.notebook_pages import pages_with_seq_for_notebook
-from app.services.pages_review import assemble_paragraph_text, effective_lines, segment_lines
+from app.services.pages_review import assemble_paragraph_text_with_ends, effective_lines, segment_lines
 
 logger = logging.getLogger("journal.stitch")
 
@@ -73,6 +73,9 @@ class _OpenEntry:
     # page with no EntryPage at all and no page-break marker even
     # though it was genuinely consecutive with its neighbor.)
     segments: list[tuple[str, float | None, float | None, str, bool]] = field(default_factory=list)
+    # Boxed pictures in this entry: (index into segments, offset into that
+    # segment's text, picture id, page id) -- see _picture_slots.
+    pictures: list[tuple[int, int, str, str]] = field(default_factory=list)
     # True if this entry opened right after a gap (an unreviewed or stuck
     # page sat between it and whatever came before -- not a deferred one,
     # which is skipped without being a gap) --
@@ -130,18 +133,31 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
         # the new page's text begins either way.
         text_so_far = entry.segments[0][3] if entry.segments else ""
         page_breaks = []
+        starts = [0]  # where each segment's text begins in text_so_far, for its pictures
         for page_id, _start, _end, seg_text, joined in entry.segments[1:]:
-            if joined:
-                base = text_so_far.rstrip()
-                sep = " "
-                addition = seg_text.lstrip()
-            else:
-                base = text_so_far.rstrip()
-                sep = "\n\n"
-                addition = seg_text.lstrip()
             page = pages_by_id.get(page_id)
-            page_breaks.append({"offset": len(base) + len(sep), "page_seq": seq_by_id.get(page_id) if page else None})
+            page_seq = seq_by_id.get(page_id) if page else None
+            if not seg_text.strip():
+                # A page with only a boxed picture on it: nothing to join.
+                starts.append(len(text_so_far))
+                page_breaks.append({"offset": len(text_so_far), "page_seq": page_seq})
+                continue
+            base = text_so_far.rstrip()
+            sep = ("" if not base else " " if joined else "\n\n")
+            addition = seg_text.lstrip()
+            page_breaks.append({"offset": len(base) + len(sep), "page_seq": page_seq})
+            starts.append(len(base) + len(sep))
             text_so_far = base + sep + addition
+        pictures = [
+            {
+                "offset": min(starts[index] + offset, len(text_so_far)),
+                "picture_id": picture_id,
+                "page_id": page_id,
+                "page_seq": seq_by_id.get(page_id),
+            }
+            for index, offset, picture_id, page_id in entry.pictures
+        ]
+        pictures.sort(key=lambda picture: picture["offset"])  # stable: same spot keeps reading order
 
         row = Entry(
             notebook_id=notebook.id,
@@ -149,6 +165,7 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
             date_source=entry.date_source,
             text=text_so_far,
             page_breaks=page_breaks,
+            pictures=pictures,
         )
         db.add(row)
         db.flush()
@@ -205,17 +222,20 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
         # entry -- or add an empty segment to the open one. It isn't a gap
         # either (prev_seq is already updated above), so the entry before
         # it can carry on after it, date and all.
-        if not page_text.text.strip():
+        if not page_text.text.strip() and not page.pictures:
             continue
         lines = effective_lines(page)
         markers = sorted(page.date_markers, key=lambda m: m.line_n)
+        slots = _picture_slots(page, lines)
 
         if not markers:
             if open_entry is None:
                 open_entry = open_new(None)
                 open_entry.follows_gap = gap_pending
                 gap_pending = False
-            merge_or_append(open_entry, page.id, None, None, page_text.text, _continues_paragraph(lines))
+            text, ends = assemble_paragraph_text_with_ends(lines)
+            merge_or_append(open_entry, page.id, None, None, text, _continues_paragraph(lines))
+            _attach_pictures(open_entry, page, lines, lines, ends, slots)
             continue
 
         # One or more markers on this page: slice the page's lines at
@@ -228,7 +248,7 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
         for i in range(len(markers) + 1):
             start, end = bounds[i], bounds[i + 1]
             seg_lines = segment_lines(lines, start, end)
-            text = assemble_paragraph_text(seg_lines)
+            text, ends = assemble_paragraph_text_with_ends(seg_lines)
             is_last = i == len(markers)
 
             if i == 0:
@@ -240,12 +260,14 @@ def stitch_notebook(db: Session, notebook: Notebook, dry_run: bool = False) -> l
                     gap_pending = False
                 if text:
                     merge_or_append(open_entry, page.id, start, end, text, _continues_paragraph(seg_lines))
+                    _attach_pictures(open_entry, page, lines, seg_lines, ends, slots)
             else:
                 marker = markers[i - 1]
                 open_entry = open_new(marker.date.isoformat())
                 open_entry.date_source = "manual"
                 gap_pending = False  # has a real date of its own -- nothing left to withhold
                 open_entry.segments.append((page.id, start, end, text, False))
+                _attach_pictures(open_entry, page, lines, seg_lines, ends, slots)
 
             if not is_last:
                 entries.append(flush(open_entry))
@@ -299,6 +321,48 @@ def restitch_in_background(bind: Engine | Connection, notebook_ids: list[str]) -
             except Exception:
                 db.rollback()
                 logger.exception("re-stitching notebook %s after a review failed", notebook_id)
+
+
+def _picture_slots(page: Page, lines: list[dict]) -> list[tuple[float | None, PagePicture]]:
+    """Each box drawn on the page (models.PagePicture) with the `n` of the
+    line it goes right after: the last line the box reaches, i.e. the last
+    non-blank line whose top is above the box's bottom edge -- so the
+    picture follows the lines beside it, never replaces them. None means
+    the box sits above every line: it goes before the page's first line.
+    Line tops come from the review cache (Run.line_anchors); a page with
+    none (no OCR) puts its pictures after its last line. In reading order."""
+    if not page.pictures:
+        return []
+    run = next((r for r in page.runs if page.text is not None and r.id == page.text.run_id), None)
+    anchors = (run.line_anchors or {}) if run is not None else {}
+    nonblank = [line for line in lines if line["text"].strip()]
+    positioned = [line for line in nonblank if anchors.get(str(line["n"])) is not None]
+    order = {line["n"]: i for i, line in enumerate(lines)}
+    slots = []
+    for picture in page.pictures:
+        if not positioned:
+            slot = nonblank[-1]["n"] if nonblank else None
+        else:
+            above = [line["n"] for line in positioned if anchors[str(line["n"])] < picture.y1]
+            slot = above[-1] if above else None
+        slots.append((slot, picture))
+    slots.sort(key=lambda pair: (-1 if pair[0] is None else order[pair[0]], pair[1].y0))
+    return slots
+
+
+def _attach_pictures(entry: _OpenEntry, page: Page, page_lines: list[dict], seg_lines: list[dict], ends: dict, slots: list) -> None:
+    """Records the pictures that go in the segment just added to `entry`
+    (`seg_lines` of the page, whose text has line ends `ends`). A picture
+    before the page's first line goes with the segment holding that line."""
+    first = next((line["n"] for line in page_lines if line["text"].strip()), None)
+    seg_ns = {line["n"] for line in seg_lines}
+    index = len(entry.segments) - 1
+    for slot, picture in slots:
+        if slot is None:
+            if first is None or first in seg_ns:  # a page with no text at all: its one segment
+                entry.pictures.append((index, 0, picture.id, page.id))
+        elif slot in seg_ns:
+            entry.pictures.append((index, ends[slot], picture.id, page.id))
 
 
 def _continues_paragraph(lines: list[dict]) -> bool:

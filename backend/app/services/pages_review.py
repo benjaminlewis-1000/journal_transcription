@@ -179,18 +179,24 @@ def assemble_paragraph_text(lines: list[dict]) -> str:
     with a space, a new paragraph (new_paragraph=True) starts after a
     blank line. The model's own per-line breaks are a transcription
     convenience, not meaningful prose structure, so they don't survive
-    into the saved text on their own.
+    into the saved text on their own. Blank lines are skipped.
     """
-    paragraphs: list[list[str]] = []
+    return assemble_paragraph_text_with_ends(lines)[0]
+
+
+def assemble_paragraph_text_with_ends(lines: list[dict]) -> tuple[str, dict[float, int]]:
+    """assemble_paragraph_text, plus where each line's text ends in it, by
+    the line's `n` (a blank line ends where the one before it did) -- so
+    stitch can put a boxed picture right after a given line."""
+    text = ""
+    ends: dict[float, int] = {}
     for line in lines:
-        text = line["text"].strip()
-        if not text:
-            continue
-        if line.get("new_paragraph") or not paragraphs:
-            paragraphs.append([text])
-        else:
-            paragraphs[-1].append(text)
-    return "\n\n".join(" ".join(p) for p in paragraphs)
+        line_text = line["text"].strip()
+        if line_text:
+            separator = "" if not text else "\n\n" if line.get("new_paragraph") else " "
+            text += separator + line_text
+        ends[line["n"]] = len(text)
+    return text, ends
 
 
 def segment_lines(lines: list[dict], start_line: float | None, end_line: float | None) -> list[dict]:

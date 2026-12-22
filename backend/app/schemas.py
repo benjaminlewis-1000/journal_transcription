@@ -95,6 +95,21 @@ class DeferPage(BaseModel):
     deferred: bool = True
 
 
+class PictureBoxIn(BaseModel):
+    """A box drawn on a page's picture, in the picture's own pixels (see
+    models.PagePicture). `id`, on a create, is made by the browser: the
+    same create sent twice (a double-click, a retried request) then makes
+    one box, not two."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str | None = None
+    x0: int
+    y0: int
+    x1: int
+    y1: int
+
+
 class SetIncludeImage(BaseModel):
     include_image: bool = True
 
@@ -201,6 +216,9 @@ class EntryOut(BaseModel):
     # page-boundary within this entry's text, for a toggleable marker in
     # the reading screen, not meant to affect any exported output.
     page_breaks: list[dict] | None
+    # Where each boxed picture goes in `text` (see Entry.pictures) -- part
+    # of the output, unlike page_breaks.
+    pictures: list[dict] = []
     segments: list[EntrySegmentOut]
 
     class Config:

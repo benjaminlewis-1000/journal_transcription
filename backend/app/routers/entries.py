@@ -62,6 +62,7 @@ def list_entries(project_id: str, notebook_id: str, current: CurrentUser = Depen
                 "date_source": entry.date_source,
                 "text": entry.text,
                 "page_breaks": entry.page_breaks,
+                "pictures": entry.pictures or [],
                 "segments": segments,
             }
         )

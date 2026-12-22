@@ -309,6 +309,9 @@ class Page(Base):
     text: Mapped["PageText"] = relationship(back_populates="page", uselist=False)
     ocr_runs: Mapped[list["OcrRun"]] = relationship(back_populates="page")
     date_markers: Mapped[list["DateMarker"]] = relationship(back_populates="page", order_by="DateMarker.line_n")
+    pictures: Mapped[list["PagePicture"]] = relationship(
+        back_populates="page", order_by="PagePicture.created_at", cascade="all, delete-orphan"
+    )
     notebook_pages: Mapped[list["NotebookPage"]] = relationship(back_populates="page")
 
 
@@ -445,6 +448,33 @@ class Span(Base):
     run: Mapped["Run"] = relationship(back_populates="spans")
 
 
+class PagePicture(Base):
+    """A box a human drew on a page's picture: that part of the page is cut
+    out on request (never saved as a file, like page pictures) and shown
+    alongside the transcribed text -- a drawing, a diagram, symbols the
+    transcription can't render. Its corners are pixels on the page
+    picture, the same space as OCR boxes and line positions (see
+    page_image.py), so it stays put as long as the page's crop does.
+
+    It goes into the text after the last line the box reaches (stitch.py
+    works out where and records it on Entry.pictures); it's added, never
+    instead of the transcription."""
+
+    __tablename__ = "page_pictures"
+
+    id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
+    page_id: Mapped[str] = mapped_column(ForeignKey("pages.id", ondelete="CASCADE"), nullable=False, index=True)
+    x0: Mapped[int] = mapped_column(Integer, nullable=False)
+    y0: Mapped[int] = mapped_column(Integer, nullable=False)
+    x1: Mapped[int] = mapped_column(Integer, nullable=False)
+    y1: Mapped[int] = mapped_column(Integer, nullable=False)
+    created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+
+    page: Mapped["Page"] = relationship(back_populates="pictures")
+
+
 class DateMarker(Base):
     """A confirmed date, anchored to one line of one page. Unlike the old
     page-level `date_header`, a page can carry any number of these -- the
@@ -554,6 +584,11 @@ class Entry(Base):
     # recoverable split point, so it has no entry here even though two
     # pages contributed to it.
     page_breaks: Mapped[list | None] = mapped_column(JSON, nullable=True)
+    # Where each boxed picture (PagePicture) goes in `text`, worked out by
+    # stitch.py: {"offset": <char index into text>, "picture_id", "page_id",
+    # "page_seq"}, in text order. Unlike page_breaks this IS part of the
+    # output: the reading screen and every export put the picture there.
+    pictures: Mapped[list | None] = mapped_column(JSON, nullable=True)
 
     notebook: Mapped["Notebook"] = relationship(back_populates="entries")
     entry_pages: Mapped[list["EntryPage"]] = relationship(back_populates="entry")

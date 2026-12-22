@@ -7,7 +7,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_project_role
 from app.db import get_db
-from app.models import DateMarker, Notebook, OcrRun, Page, PageText, Run, Span, User
+from app.models import DateMarker, Notebook, OcrRun, Page, PagePicture, PageText, Run, Span, User
 from app.schemas import (
     DateMarkerIn,
     DateMarkerOut,
@@ -16,6 +16,7 @@ from app.schemas import (
     NonEnglishFlagCreate,
     PageLineRangeUpdate,
     PageLinesUpdate,
+    PictureBoxIn,
     SetIncludeImage,
 )
 from app.services.notebook_pages import (
@@ -517,6 +518,130 @@ def get_page_image(
 def get_page(project_id: str, page_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
     page = _get_page_in_project(db, project_id, page_id)
     return build_review_detail(db, page)
+
+
+@router.get("/{page_id}/pictures")
+def list_pictures(project_id: str, page_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
+    """The boxes drawn on this page's picture (see models.PagePicture)."""
+    from app.services.page_pictures import as_dict
+
+    return [as_dict(picture) for picture in _get_page_in_project(db, project_id, page_id).pictures]
+
+
+@router.post("/{page_id}/pictures")
+def create_picture(
+    project_id: str,
+    page_id: str,
+    body: PictureBoxIn,
+    background_tasks: BackgroundTasks,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    window: str | None = Depends(review_window),
+    db: Session = Depends(get_db),
+):
+    """Draws a box. The same `id` sent again returns the box already made
+    (a double-click or a retried request makes one box, not two)."""
+    from app.services.page_pictures import BadBox, as_dict, checked_box
+
+    page = _get_page_in_project(db, project_id, page_id)
+    _assert_lease_free(db, page, current, window)
+    if body.id is not None:
+        existing = db.get(PagePicture, body.id)
+        if existing is not None:
+            if existing.page_id != page.id:
+                raise HTTPException(status_code=409, detail="That picture id belongs to another page.")
+            return as_dict(existing)
+    try:
+        x0, y0, x1, y1 = checked_box(page, body.x0, body.y0, body.x1, body.y1)
+    except BadBox as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    picture = PagePicture(page_id=page.id, x0=x0, y0=y0, x1=x1, y1=y1, created_by=current.user.id)
+    if body.id is not None:
+        picture.id = body.id
+    db.add(picture)
+    db.commit()
+    _restitch_if_reviewed(db, page, background_tasks)
+    return as_dict(picture)
+
+
+@router.put("/{page_id}/pictures/{picture_id}")
+def update_picture(
+    project_id: str,
+    page_id: str,
+    picture_id: str,
+    body: PictureBoxIn,
+    background_tasks: BackgroundTasks,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    window: str | None = Depends(review_window),
+    db: Session = Depends(get_db),
+):
+    """Moves or resizes a box."""
+    from app.services.page_pictures import BadBox, as_dict, checked_box
+
+    page = _get_page_in_project(db, project_id, page_id)
+    _assert_lease_free(db, page, current, window)
+    picture = _get_picture_on_page(db, page, picture_id)
+    try:
+        picture.x0, picture.y0, picture.x1, picture.y1 = checked_box(page, body.x0, body.y0, body.x1, body.y1)
+    except BadBox as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    db.commit()
+    _restitch_if_reviewed(db, page, background_tasks)
+    return as_dict(picture)
+
+
+@router.delete("/{page_id}/pictures/{picture_id}")
+def delete_picture(
+    project_id: str,
+    page_id: str,
+    picture_id: str,
+    background_tasks: BackgroundTasks,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    window: str | None = Depends(review_window),
+    db: Session = Depends(get_db),
+):
+    page = _get_page_in_project(db, project_id, page_id)
+    _assert_lease_free(db, page, current, window)
+    db.delete(_get_picture_on_page(db, page, picture_id))
+    db.commit()
+    _restitch_if_reviewed(db, page, background_tasks)
+    return {"ok": True}
+
+
+@router.get("/{page_id}/pictures/{picture_id}/image")
+def get_picture_image(
+    project_id: str,
+    page_id: str,
+    picture_id: str,
+    if_none_match: str | None = Header(default=None),
+    current: CurrentUser = Depends(require_project_role("viewer")),
+    db: Session = Depends(get_db),
+):
+    """That part of the page's picture, cut out on request; cached by the
+    browser the same way as the page's picture (see get_page_image)."""
+    from app.services.page_pictures import picture_etag, picture_jpeg
+
+    page = _get_page_in_project(db, project_id, page_id)
+    picture = _get_picture_on_page(db, page, picture_id)
+    etag = f'"{picture_etag(page, picture)}"'
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    if if_none_match and etag in if_none_match:
+        return Response(status_code=304, headers=headers)
+    return Response(picture_jpeg(page, picture), media_type="image/jpeg", headers=headers)
+
+
+def _get_picture_on_page(db: Session, page: Page, picture_id: str) -> PagePicture:
+    picture = db.get(PagePicture, picture_id)
+    if picture is None or picture.page_id != page.id:
+        raise HTTPException(status_code=404)
+    return picture
+
+
+def _restitch_if_reviewed(db: Session, page: Page, background_tasks: BackgroundTasks) -> None:
+    """A box on a reviewed page changes the entries it's in (see
+    Entry.pictures), so they're rebuilt after the response, as a text save
+    does. An unreviewed page isn't stitched yet anyway."""
+    if page.status == "reviewed":
+        background_tasks.add_task(restitch_in_background, db.get_bind(), notebook_ids_showing(db, page))
 
 
 @router.get("/{page_id}/neighbors")
