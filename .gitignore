@@ -34,3 +34,7 @@ data/
 # live where) that shouldn't be in a public repo.
 SESSION_HANDOFF_*.md
 docs/*_private.md
+# Regression tests built from real journal pages (their text, OCR words,
+# boxes): they run with every local pytest run, but real text can't go in
+# this public repo.
+backend/tests/private/
