@@ -1,9 +1,14 @@
+import io
+from pathlib import Path
+
 import numpy as np
+import pytest
 from PIL import Image
 
 from app.config import Settings
-from app.models import Notebook, Page, Scan
+from app.models import Notebook, Page, Project, Scan
 from app.routers.scans import score_pending_scans
+from app.services import page_image
 from tests.conftest import TEST_CROP, auth_headers
 
 
@@ -495,6 +500,115 @@ def test_thumbnail_without_max_height_stays_full_resolution(client, db_session, 
     assert resp.status_code == 200
     served = Image.open(__import__("io").BytesIO(resp.content))
     assert served.size == (1400, 2000)
+
+
+def _thumbnail_scan(client, db_session, tmp_path, monkeypatch, width=1400, height=2000, rotation=0):
+    """A project with one scan whose original is a real JPEG with some
+    colour and detail in it. Returns (thumbnail url, scan, headers)."""
+    headers = auth_headers("root", "journal-admins")
+    project_id = _make_project(client, headers, tmp_path, monkeypatch)
+    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb", layout="single")
+    db_session.add(notebook)
+    db_session.flush()
+    ys, xs = np.mgrid[0:height, 0:width]
+    arr = np.stack([xs * 255 // width, ys * 255 // height, np.full_like(xs, 200)], axis=-1).astype(np.uint8)
+    for y in range(100, height, 160):  # dark "lines of writing"
+        arr[y:y + 24, 80:width - 80] = (40, 30, 90)
+    img_path = tmp_path / "scan.jpg"
+    Image.fromarray(arr, mode="RGB").save(img_path, "JPEG", quality=95)
+    scan = Scan(notebook_id=notebook.id, filename="scan.jpg", source_ref=str(img_path), file_hash="hthumb", rotation=rotation)
+    db_session.add(scan)
+    db_session.commit()
+    return f"/projects/{project_id}/scans/{scan.id}/thumbnail", scan, headers
+
+
+@pytest.mark.parametrize("rotation", [0, 90, 180, 270])
+def test_a_thumbnail_is_decoded_small_but_never_smaller_than_asked(client, db_session, tmp_path, monkeypatch, rotation):
+    url, scan, headers = _thumbnail_scan(client, db_session, tmp_path, monkeypatch, rotation=rotation)
+    decoded = []
+    turn = page_image.apply_rotation
+    monkeypatch.setattr(page_image, "apply_rotation", lambda image, degrees: decoded.append(image.size) or turn(image, degrees))
+
+    resp = client.get(f"{url}?max_height=400", headers=headers)
+
+    assert resp.status_code == 200
+    [(width, height)] = decoded
+    sideways = rotation % 180 == 90
+    upright_height, full_height = (width, 1400) if sideways else (height, 2000)
+    assert 400 <= upright_height < full_height  # smaller than the original, still sharp at 400
+    assert Image.open(io.BytesIO(resp.content)).height == 400
+
+
+def test_a_thumbnail_decoded_small_looks_like_one_decoded_whole(client, db_session, tmp_path, monkeypatch):
+    url, scan, headers = _thumbnail_scan(client, db_session, tmp_path, monkeypatch, rotation=90)
+
+    served = Image.open(io.BytesIO(client.get(f"{url}?max_height=400", headers=headers).content)).convert("RGB")
+
+    whole = Image.open(scan.source_ref).rotate(-90, expand=True).resize(served.size)
+    difference = np.abs(np.asarray(served, dtype=int) - np.asarray(whole, dtype=int))
+    assert difference.mean() < 3, difference.mean()
+
+
+@pytest.mark.parametrize(
+    "params, rotation",
+    [("?max_height=400", 0), ("?max_height=400", 90), ("", 0), ("", 90)],  # "", 0: the original file itself
+)
+def test_a_browser_that_has_the_thumbnail_is_told_it_hasnt_changed(client, db_session, tmp_path, monkeypatch, params, rotation):
+    url, scan, headers = _thumbnail_scan(client, db_session, tmp_path, monkeypatch, rotation=rotation)
+    first = client.get(f"{url}{params}", headers=headers)
+    assert first.status_code == 200 and first.headers["cache-control"] == "private, no-cache"
+    etag = first.headers["etag"]
+
+    def must_not_decode(path):
+        raise AssertionError("decoded a picture the browser already has")
+
+    monkeypatch.setattr(page_image, "open_original", must_not_decode)
+    again = client.get(f"{url}{params}", headers={**headers, "If-None-Match": etag})
+
+    assert again.status_code == 304 and again.content == b""
+    assert again.headers["etag"] == etag
+
+
+def test_the_thumbnail_etag_changes_whenever_the_picture_could(client, db_session, tmp_path, monkeypatch):
+    url, scan, headers = _thumbnail_scan(client, db_session, tmp_path, monkeypatch)
+    small = f"{url}?max_height=400"
+    etag = client.get(small, headers=headers).headers["etag"]
+    asking = {**headers, "If-None-Match": etag}
+
+    assert client.get(f"{url}?max_height=200", headers=asking).status_code == 200  # another size
+    assert client.get(url, headers=asking).status_code == 200  # full size
+
+    scan.rotation = 90
+    db_session.commit()
+    turned = client.get(small, headers=asking)
+    assert turned.status_code == 200 and turned.headers["etag"] != etag
+
+    scan.rotation = 0
+    db_session.commit()
+    _single_page_image(scan.source_ref, width=1000, height=1400)  # the original replaced
+    assert client.get(small, headers=asking).status_code == 200
+
+
+def test_not_changed_still_needs_the_scan_to_be_in_the_project(client, db_session, tmp_path, monkeypatch):
+    url, scan, headers = _thumbnail_scan(client, db_session, tmp_path, monkeypatch)
+    etag = client.get(url, headers=headers).headers["etag"]
+    other = Project(name="Other", source_type="local", source_path_or_folder_id=str(tmp_path))
+    db_session.add(other)
+    db_session.commit()
+
+    resp = client.get(f"/projects/{other.id}/scans/{scan.id}/thumbnail", headers={**headers, "If-None-Match": etag})
+
+    assert resp.status_code == 404
+
+
+def test_not_changed_isnt_said_about_a_missing_original(client, db_session, tmp_path, monkeypatch):
+    url, scan, headers = _thumbnail_scan(client, db_session, tmp_path, monkeypatch)
+    etag = client.get(url, headers=headers).headers["etag"]
+    Path(scan.source_ref).unlink()
+
+    resp = client.get(url, headers={**headers, "If-None-Match": etag})
+
+    assert resp.status_code == 404 and resp.headers["x-original-missing"] == "scan.jpg"
 
 
 def test_multiple_non_spread_scans_in_one_notebook_get_distinct_seq_numbers(client, db_session, tmp_path, monkeypatch):

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import math
 import os
 from dataclasses import dataclass
 from pathlib import Path
@@ -198,3 +199,44 @@ def page_picture_etag(page) -> str:
         raise OriginalMissingError(source) from None
     key = repr((source, stat.st_mtime_ns, stat.st_size, sorted(page.crop.items()), _RENDER_CODE_VERSION))
     return hashlib.sha256(key.encode()).hexdigest()[:32]
+
+
+def scan_preview_etag(scan, max_height: int | None) -> str:
+    """The same for a whole scan's preview (Split Review): a different
+    original file, rotation or size asked for, or a change to this code."""
+    source = scan.source_ref
+    try:
+        stat = os.stat(source)
+    except FileNotFoundError:
+        raise OriginalMissingError(source) from None
+    key = repr((source, stat.st_mtime_ns, stat.st_size, scan.rotation, max_height, _RENDER_CODE_VERSION))
+    return hashlib.sha256(key.encode()).hexdigest()[:32]
+
+
+def scan_preview_jpeg(scan, max_height: int | None) -> bytes:
+    """The whole scan turned by its rotation: at most `max_height` tall
+    when that's given (the Split Review grid's tiles), full size
+    otherwise (the spine-editing view)."""
+    image = apply_rotation(_open_for_height(scan.source_ref, scan.rotation, max_height), scan.rotation)
+    if max_height is not None and image.height > max_height:
+        scale = max_height / image.height
+        image = image.resize((round(image.width * scale), max_height))
+    buf = io.BytesIO()
+    image.convert("RGB").save(buf, "JPEG", quality=90 if max_height is None else 80)
+    return buf.getvalue()
+
+
+def _open_for_height(source_path: str, rotation: int, max_height: int | None) -> Image.Image:
+    """The original, set to decode at the smallest size JPEG allows (1/2,
+    1/4 or 1/8) that's still at least `max_height` tall once turned:
+    61 ms to 20 ms for a 400px tile, measured on this collection's scans
+    (audit #16). Any other format decodes whole, as before."""
+    image = open_original(source_path)
+    if max_height is None:
+        return image
+    width, height = image.size
+    upright_height = width if rotation % 180 == 90 else height
+    if upright_height > max_height:
+        scale = max_height / upright_height
+        image.draft(image.mode, (math.ceil(width * scale), math.ceil(height * scale)))
+    return image

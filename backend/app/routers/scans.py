@@ -1,10 +1,9 @@
-import io
 import logging
 import os
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi.responses import FileResponse, Response
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
@@ -18,10 +17,12 @@ from app.services.page_image import (
     OriginalMissingError,
     open_original,
     original_size,
+    scan_preview_etag,
+    scan_preview_jpeg,
     single_page_crop,
     spread_page_crops,
 )
-from app.services.split import SPLIT_ALGORITHM_VERSION, apply_rotation, score_split
+from app.services.split import SPLIT_ALGORITHM_VERSION, score_split
 
 log = logging.getLogger("journal.scans")
 
@@ -173,6 +174,7 @@ def get_scan_image(
     project_id: str,
     scan_id: str,
     max_height: int | None = None,
+    if_none_match: str | None = Header(default=None),
     current: CurrentUser = Depends(require_project_role("viewer")),
     db: Session = Depends(get_db),
 ):
@@ -194,19 +196,16 @@ def get_scan_image(
     which wants full resolution for precise placement.
     """
     scan = _get_scan_in_project(db, project_id, scan_id)
+    # Like a page's picture: the browser keeps its copy but asks again each
+    # time ("no-cache"), and gets a bodyless 304 -- nothing decoded --
+    # while the ETag still matches (audit #16).
+    etag = f'"{scan_preview_etag(scan, max_height)}"'
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    if if_none_match and etag in if_none_match:
+        return Response(status_code=304, headers=headers)
     if scan.rotation == 0 and max_height is None:
-        if not os.path.isfile(scan.source_ref):
-            raise OriginalMissingError(scan.source_ref)
-        return FileResponse(scan.source_ref)
-
-    image = apply_rotation(open_original(scan.source_ref), scan.rotation)
-    if max_height is not None and image.height > max_height:
-        scale = max_height / image.height
-        image = image.resize((round(image.width * scale), max_height))
-    buf = io.BytesIO()
-    image.convert("RGB").save(buf, "JPEG", quality=90 if max_height is None else 80)
-    buf.seek(0)
-    return StreamingResponse(buf, media_type="image/jpeg")
+        return FileResponse(scan.source_ref, headers=headers)
+    return Response(scan_preview_jpeg(scan, max_height), media_type="image/jpeg", headers=headers)
 
 
 @router.post("/{scan_id}/approve-split")
