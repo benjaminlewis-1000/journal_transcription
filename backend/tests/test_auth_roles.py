@@ -1,5 +1,5 @@
 from app.models import Notebook, Project, ProjectMember, User
-from tests.conftest import auth_headers
+from tests.conftest import add_user, auth_headers
 
 
 def _make_project(db):
@@ -90,7 +90,7 @@ def test_a_different_admin_without_membership_is_blocked_from_a_project_they_do_
     every admin -- an unrelated admin with no membership on this specific
     project is just a stranger here, same as a non-admin would be.
     """
-    project = Project(name="Mine", source_type="local", source_path_or_folder_id="/a", credential_owner_id="the-owner")
+    project = Project(name="Mine", source_type="local", source_path_or_folder_id="/a", credential_owner_id=add_user(db_session, "the-owner").id)
     db_session.add(project)
     db_session.flush()
     notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")
@@ -102,14 +102,14 @@ def test_a_different_admin_without_membership_is_blocked_from_a_project_they_do_
 
 
 def test_the_owning_admin_bypasses_project_role_checks_on_their_own_project(client, db_session):
-    project = Project(name="Mine", source_type="local", source_path_or_folder_id="/a", credential_owner_id="owner-id")
+    owner = User(id="owner-id", auth_subject="owner", display_name="owner", is_admin=True)
+    db_session.add(owner)
+    db_session.flush()
+    project = Project(name="Mine", source_type="local", source_path_or_folder_id="/a", credential_owner_id=owner.id)
     db_session.add(project)
     db_session.flush()
     notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")
     db_session.add(notebook)
-    db_session.commit()
-    owner = User(id="owner-id", auth_subject="owner", display_name="owner", is_admin=True)
-    db_session.add(owner)
     db_session.commit()
 
     resp = client.get(f"/projects/{project.id}/notebooks", headers=auth_headers("owner", "journal-admins"))
@@ -121,7 +121,7 @@ def test_a_different_admin_with_an_explicit_membership_uses_that_role_instead(cl
     only grants viewer rights, even though the invitee also happens to be
     an admin elsewhere.
     """
-    project = Project(name="Mine", source_type="local", source_path_or_folder_id="/a", credential_owner_id="the-owner")
+    project = Project(name="Mine", source_type="local", source_path_or_folder_id="/a", credential_owner_id=add_user(db_session, "the-owner").id)
     db_session.add(project)
     db_session.flush()
     notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")

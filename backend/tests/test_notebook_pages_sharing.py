@@ -7,8 +7,7 @@ while never being duplicated or destroyed.
 """
 from datetime import date, datetime, timedelta
 
-import pytest
-from sqlalchemy import event, text
+from sqlalchemy import text
 
 from app.models import Batch, DateMarker, Notebook, NotebookPage, OcrRun, Page, PageText, Project, ProjectMember, Run, Scan, User
 from app.services.project_delete import delete_project
@@ -16,16 +15,6 @@ from app.services.stitch import stitch_notebook
 from tests.conftest import TEST_CROP, auth_headers, write_test_original
 
 AUTH_SUBJECT = "editor-a"
-
-
-@pytest.fixture()
-def db_session(db_session):
-    """Foreign keys enforced, as on every live connection (app/db.py)."""
-    engine = db_session.get_bind()
-    event.listen(engine, "connect", lambda dbapi_connection, _: dbapi_connection.execute("PRAGMA foreign_keys=ON"))
-    engine.dispose()
-    assert db_session.execute(text("PRAGMA foreign_keys")).scalar() == 1
-    return db_session
 
 
 def _add_member(db, auth_subject, project_id, role):

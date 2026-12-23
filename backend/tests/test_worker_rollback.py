@@ -6,7 +6,7 @@ from sqlalchemy.orm import sessionmaker
 from app.config import Settings
 from app.models import Notebook, Page, Project, Scan
 from app.worker import worker
-from tests.conftest import TEST_CROP
+from tests.conftest import TEST_CROP, add_user
 
 
 def _break_session(db):
@@ -15,7 +15,7 @@ def _break_session(db):
 
 
 def _project(db, name):
-    project = Project(name=name, source_type="local", source_path_or_folder_id="/x", credential_owner_id="o")
+    project = Project(name=name, source_type="local", source_path_or_folder_id="/x", credential_owner_id=add_user(db, "o").id)
     db.add(project)
     db.commit()
     return project

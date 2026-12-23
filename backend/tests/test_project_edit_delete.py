@@ -1,7 +1,6 @@
 from datetime import date
 
-import pytest
-from sqlalchemy import event, text
+from sqlalchemy import text
 
 from app.db import Base
 from app.services.ocr_align import pack_word
@@ -27,16 +26,6 @@ from app.models import (
     Span,
 )
 from tests.conftest import TEST_CROP, auth_headers
-
-
-@pytest.fixture()
-def db_session(db_session):
-    """Foreign keys enforced, as on every live connection (app/db.py)."""
-    engine = db_session.get_bind()
-    event.listen(engine, "connect", lambda dbapi_connection, _: dbapi_connection.execute("PRAGMA foreign_keys=ON"))
-    engine.dispose()
-    assert db_session.execute(text("PRAGMA foreign_keys")).scalar() == 1
-    return db_session
 
 
 def _create_project(client, headers, **overrides):

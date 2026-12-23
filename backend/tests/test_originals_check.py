@@ -11,7 +11,7 @@ from app.config import Settings
 from app.models import Batch, CliCallLog, Notebook, Page, Project, Scan
 from app.services import originals_check as oc
 from app.services.ingest import originals_folder
-from tests.conftest import TEST_CROP
+from tests.conftest import TEST_CROP, add_user
 
 OWNER = "admin-a"
 NOW = datetime(2026, 12, 18, 12, 0, 0)
@@ -34,7 +34,7 @@ def _sha(data: bytes) -> str:
 
 
 def _project(db, source_type="drive"):
-    project = Project(name="p", source_type=source_type, source_path_or_folder_id="folder", credential_owner_id=OWNER)
+    project = Project(name="p", source_type=source_type, source_path_or_folder_id="folder", credential_owner_id=add_user(db, OWNER).id)
     db.add(project)
     db.flush()
     notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")
@@ -277,7 +277,7 @@ def test_many_missing_at_once_are_reported_not_downloaded(db_session, data_dir):
 
 
 def _ready_project(db, tmp_path, count):
-    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=OWNER)
+    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=add_user(db, OWNER).id)
     db.add(project)
     db.flush()
     notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")

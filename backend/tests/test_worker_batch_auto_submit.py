@@ -4,7 +4,7 @@ from app.config import Settings
 from app.models import Batch, Notebook, Page, Project, Scan
 from app.services.transcribe import UsageLimitError
 from app.worker import worker
-from tests.conftest import TEST_CROP, write_test_original
+from tests.conftest import TEST_CROP, add_user, write_test_original
 
 OWNER = "admin-a"
 
@@ -42,7 +42,7 @@ class _FakeCliEngineUsageLimit:
 
 
 def _make_project_with_ready_pages(db, tmp_path, count, created_at=None, human_reviewed=True):
-    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=OWNER)
+    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=add_user(db, OWNER).id)
     db.add(project)
     db.flush()
     notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")

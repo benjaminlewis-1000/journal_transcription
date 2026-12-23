@@ -2,13 +2,13 @@ from datetime import datetime, timedelta
 
 from app.models import Batch, Notebook, Page, Project, Run, Scan
 from app.worker import worker
-from tests.conftest import TEST_CROP, write_test_original
+from tests.conftest import TEST_CROP, add_user, write_test_original
 
 OWNER = "admin-a"
 
 
 def _make_batch_with_page(db, tmp_path, submitted_at=None, poll_failures=0):
-    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=OWNER)
+    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=add_user(db, OWNER).id)
     db.add(project)
     db.flush()
     notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")

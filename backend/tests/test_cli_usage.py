@@ -10,7 +10,7 @@ from zoneinfo import ZoneInfo
 from app.config import Settings
 from app.models import CliCallLog
 from app.services.cli_usage import check_cli_usage_caps, get_cli_usage_summary, record_cli_call
-from tests.conftest import TEST_CROP, write_test_original
+from tests.conftest import TEST_CROP, add_user, write_test_original
 
 
 def _settings(**overrides):
@@ -86,7 +86,7 @@ def test_submit_via_cli_stops_cleanly_when_the_daily_cap_is_already_reached(db_s
     from app.models import Notebook, Page, Project, Scan
     from app.services.batch_submit import submit_ready_pages_via_cli
 
-    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id="owner-a")
+    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=add_user(db_session, "owner-a").id)
     db_session.add(project)
     db_session.flush()
     notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")

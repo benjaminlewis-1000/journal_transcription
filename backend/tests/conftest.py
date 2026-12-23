@@ -2,7 +2,7 @@ import os
 import tempfile
 
 import pytest
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import sessionmaker
 
 from app import models  # noqa: F401  (registers all tables on Base.metadata)
@@ -19,6 +19,15 @@ def db_session():
     fd, path = tempfile.mkstemp(suffix=".db")
     os.close(fd)
     engine = create_engine(f"sqlite:///{path}", connect_args={"check_same_thread": False})
+
+    # Foreign keys on, as on every live connection (app/db.py). Without
+    # them the deletion tests passed while deleting a project failed live
+    # (audit #27). A test's project needs a real user as its credential
+    # owner: `add_user`.
+    @event.listens_for(engine, "connect")
+    def _foreign_keys_on(dbapi_connection, _):
+        dbapi_connection.execute("PRAGMA foreign_keys=ON")
+
     Base.metadata.create_all(engine)
     # autoflush=False like app/db.py's SessionLocal: with the default (True)
     # a query sees changes not yet flushed, so code that only works with
@@ -68,6 +77,20 @@ def auth_headers(user: str, groups: str = "") -> dict:
 # The right edge is wider than any test image; page_image.render clamps it
 # to the picture's real width.
 TEST_CROP = {"rotation": 0, "left": [0, 0], "right": [100000, 100000]}
+
+
+def add_user(db, user_id: str, admin: bool = True):
+    """The user `user_id`, made if it isn't there yet: a project's
+    credential owner (and anything else that names a user) must be a real
+    user, as live. Flushed, not committed."""
+    from app.models import User
+
+    user = db.get(User, user_id)
+    if user is None:
+        user = User(id=user_id, auth_subject=user_id, display_name=user_id, is_admin=admin)
+        db.add(user)
+        db.flush()
+    return user
 
 
 def write_test_original(path) -> str:

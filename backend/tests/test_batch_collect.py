@@ -9,7 +9,7 @@ from types import SimpleNamespace
 from app.models import Batch, Notebook, Page, PageText, Project, Run, Scan
 from app.services.batch_collect import collect_batch_results
 from app.services.transcribe import BatchEngine
-from tests.conftest import TEST_CROP, write_test_original
+from tests.conftest import TEST_CROP, add_user, write_test_original
 
 OWNER = "admin-a"
 
@@ -109,7 +109,7 @@ class _FakeBatchEngine:
 
 
 def _make_project_with_submitted_page(db, tmp_path):
-    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=OWNER)
+    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=add_user(db, OWNER).id)
     db.add(project)
     db.flush()
     notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")

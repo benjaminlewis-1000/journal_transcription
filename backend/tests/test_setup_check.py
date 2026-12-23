@@ -1,7 +1,7 @@
 from app.config import Settings
 from app.models import Project
 from app.services.setup_check import check_setup
-from tests.conftest import TEST_CROP
+from tests.conftest import TEST_CROP, add_user
 
 ADMIN_ID = "admin-1"
 
@@ -28,7 +28,7 @@ def test_no_projects_is_flagged(db_session, monkeypatch):
 
 
 def test_someone_elses_projects_dont_count_toward_no_projects(db_session, monkeypatch):
-    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id="a-different-admin"))
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=add_user(db_session, "a-different-admin").id))
     db_session.commit()
     _mock_settings(monkeypatch)
 
@@ -37,7 +37,7 @@ def test_someone_elses_projects_dont_count_toward_no_projects(db_session, monkey
 
 
 def test_local_only_project_never_triggers_a_drive_credential_check(db_session, monkeypatch):
-    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=add_user(db_session, ADMIN_ID).id))
     db_session.commit()
     _mock_settings(monkeypatch)
 
@@ -47,7 +47,7 @@ def test_local_only_project_never_triggers_a_drive_credential_check(db_session, 
 
 
 def test_drive_project_with_missing_service_account_file_is_an_error(db_session, monkeypatch):
-    db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=ADMIN_ID))
+    db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=add_user(db_session, ADMIN_ID).id))
     db_session.commit()
     _mock_settings(monkeypatch, google_auth_mode="service_account")
 
@@ -60,7 +60,7 @@ def test_drive_project_with_missing_service_account_file_is_an_error(db_session,
 def test_drive_project_with_service_account_file_present_is_fine(db_session, monkeypatch, tmp_path):
     key_file = tmp_path / "key.json"
     key_file.write_text("{}")
-    db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=ADMIN_ID))
+    db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=add_user(db_session, ADMIN_ID).id))
     db_session.commit()
     _mock_settings(monkeypatch, google_auth_mode="service_account", google_service_account_file=str(key_file))
 
@@ -69,7 +69,7 @@ def test_drive_project_with_service_account_file_present_is_fine(db_session, mon
 
 
 def test_drive_project_with_oauth_mode_and_no_cached_token_is_an_error(db_session, monkeypatch):
-    db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=ADMIN_ID))
+    db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=add_user(db_session, ADMIN_ID).id))
     db_session.commit()
     _mock_settings(monkeypatch, google_auth_mode="oauth")
 
@@ -78,7 +78,7 @@ def test_drive_project_with_oauth_mode_and_no_cached_token_is_an_error(db_sessio
 
 
 def test_missing_anthropic_key_is_a_warning_not_an_error(db_session, monkeypatch):
-    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=add_user(db_session, ADMIN_ID).id))
     db_session.commit()
     _mock_settings(monkeypatch, anthropic_api_key="")
 
@@ -89,7 +89,7 @@ def test_missing_anthropic_key_is_a_warning_not_an_error(db_session, monkeypatch
 
 
 def test_vision_disabled_never_triggers_a_credentials_check_without_a_drive_project(db_session, monkeypatch):
-    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=add_user(db_session, ADMIN_ID).id))
     db_session.commit()
     _mock_settings(monkeypatch, google_vision_enabled=False, google_service_account_file="/does/not/exist.json")
 
@@ -98,7 +98,7 @@ def test_vision_disabled_never_triggers_a_credentials_check_without_a_drive_proj
 
 
 def test_vision_enabled_with_no_drive_project_still_checks_the_shared_credential(db_session, monkeypatch):
-    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=add_user(db_session, ADMIN_ID).id))
     db_session.commit()
     _mock_settings(monkeypatch, google_vision_enabled=True, google_service_account_file="/does/not/exist.json")
 
@@ -111,7 +111,7 @@ def test_vision_enabled_with_no_drive_project_still_checks_the_shared_credential
 def test_vision_enabled_with_shared_credential_present_is_fine(db_session, monkeypatch, tmp_path):
     key_file = tmp_path / "service_account.json"
     key_file.write_text("{}")
-    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=add_user(db_session, ADMIN_ID).id))
     db_session.commit()
     _mock_settings(monkeypatch, google_vision_enabled=True, google_service_account_file=str(key_file))
 
@@ -120,7 +120,7 @@ def test_vision_enabled_with_shared_credential_present_is_fine(db_session, monke
 
 
 def test_inactive_cli_credential_is_flagged_as_an_error(db_session, monkeypatch):
-    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=add_user(db_session, ADMIN_ID).id))
     db_session.commit()
     _mock_settings(monkeypatch, cli_credential_error="Not logged in · Please run /login")
 
@@ -132,7 +132,7 @@ def test_inactive_cli_credential_is_flagged_as_an_error(db_session, monkeypatch)
 
 
 def test_no_cli_credential_error_recorded_is_fine(db_session, monkeypatch):
-    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=ADMIN_ID))
+    db_session.add(Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=add_user(db_session, ADMIN_ID).id))
     db_session.commit()
     _mock_settings(monkeypatch, cli_credential_error=None)
 
@@ -143,8 +143,8 @@ def test_no_cli_credential_error_recorded_is_fine(db_session, monkeypatch):
 def test_errored_pages_are_flagged_per_project_for_their_own_admin_only(db_session, monkeypatch):
     from app.models import Notebook, Page, Scan
 
-    project_a = Project(name="Mission", source_type="local", source_path_or_folder_id="/a", credential_owner_id=ADMIN_ID)
-    project_b = Project(name="Someone else's", source_type="local", source_path_or_folder_id="/b", credential_owner_id="a-different-admin")
+    project_a = Project(name="Mission", source_type="local", source_path_or_folder_id="/a", credential_owner_id=add_user(db_session, ADMIN_ID).id)
+    project_b = Project(name="Someone else's", source_type="local", source_path_or_folder_id="/b", credential_owner_id=add_user(db_session, "a-different-admin").id)
     db_session.add_all([project_a, project_b])
     db_session.flush()
     nb_a = Notebook(project_id=project_a.id, label="nb-a", sort_key="nb-a")
@@ -173,14 +173,14 @@ def test_auto_ingest_failure_is_flagged_for_its_own_admin_only(db_session, monke
         name="Mission",
         source_type="drive",
         source_path_or_folder_id="folder-a",
-        credential_owner_id=ADMIN_ID,
+        credential_owner_id=add_user(db_session, ADMIN_ID).id,
         last_ingest_error="HttpError 500: Unknown Error",
     )
     project_b = Project(
         name="Someone else's",
         source_type="drive",
         source_path_or_folder_id="folder-b",
-        credential_owner_id="a-different-admin",
+        credential_owner_id=add_user(db_session, "a-different-admin").id,
         last_ingest_error="also broken",
     )
     db_session.add_all([project_a, project_b])
@@ -196,7 +196,7 @@ def test_auto_ingest_failure_is_flagged_for_its_own_admin_only(db_session, monke
 
 def test_no_ingest_error_recorded_is_fine(db_session, monkeypatch):
     db_session.add(
-        Project(name="p", source_type="drive", source_path_or_folder_id="folder", credential_owner_id=ADMIN_ID, last_ingest_error=None)
+        Project(name="p", source_type="drive", source_path_or_folder_id="folder", credential_owner_id=add_user(db_session, ADMIN_ID).id, last_ingest_error=None)
     )
     db_session.commit()
     _mock_settings(monkeypatch)
@@ -207,7 +207,7 @@ def test_no_ingest_error_recorded_is_fine(db_session, monkeypatch):
 def test_fully_configured_project_has_no_issues(db_session, monkeypatch, tmp_path):
     key_file = tmp_path / "key.json"
     key_file.write_text("{}")
-    db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=ADMIN_ID))
+    db_session.add(Project(name="p", source_type="drive", source_path_or_folder_id="folder123", credential_owner_id=add_user(db_session, ADMIN_ID).id))
     db_session.commit()
     _write_backup_status(tmp_path, ok=True, hours_ago=3)
     _write_worker_heartbeat(tmp_path, minutes_ago=1)
@@ -277,7 +277,7 @@ def test_a_backup_that_stopped_running_is_an_error(db_session, monkeypatch, tmp_
 def _project_with_scans(db, count, owner=ADMIN_ID, name="Mission"):
     from app.models import Notebook, Scan
 
-    project = Project(name=name, source_type="drive", source_path_or_folder_id="f", credential_owner_id=owner)
+    project = Project(name=name, source_type="drive", source_path_or_folder_id="f", credential_owner_id=add_user(db, owner).id)
     db.add(project)
     db.flush()
     notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")

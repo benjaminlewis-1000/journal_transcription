@@ -4,6 +4,7 @@ from datetime import datetime, timedelta
 from app.config import Settings
 from app.models import Notebook, Project
 from app.worker import worker
+from tests.conftest import add_user
 
 OWNER = "admin-a"
 
@@ -27,7 +28,7 @@ def _verify(text, is_error):
 
 
 def _make_project(db, tmp_path):
-    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=OWNER)
+    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=add_user(db, OWNER).id)
     db.add(project)
     db.flush()
     db.add(Notebook(project_id=project.id, label="nb", sort_key="nb"))

@@ -1,5 +1,15 @@
-from app.models import ActivitySession
+import pytest
+
+from app.models import ActivitySession, Project
 from tests.conftest import auth_headers
+
+
+@pytest.fixture(autouse=True)
+def _projects(db_session):
+    """The projects the heartbeats below are for."""
+    for project_id in ("p1", "p2"):
+        db_session.add(Project(id=project_id, name=project_id, source_type="local", source_path_or_folder_id="/x"))
+    db_session.commit()
 
 
 def test_heartbeat_with_a_project_id_creates_a_session(client, db_session):

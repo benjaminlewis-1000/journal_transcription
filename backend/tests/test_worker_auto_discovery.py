@@ -1,5 +1,6 @@
 from app.models import Project
 from app.worker import worker
+from tests.conftest import add_user
 
 OWNER = "admin-a"
 
@@ -9,7 +10,7 @@ def _make_project(db, tmp_path, **overrides):
         name="p",
         source_type="drive",
         source_path_or_folder_id="folder-id",
-        credential_owner_id=OWNER,
+        credential_owner_id=add_user(db, OWNER).id,
         **overrides,
     )
     db.add(project)

@@ -12,7 +12,7 @@ from app.models import Notebook, OcrRun, Page, Project, Scan
 from app.services import vision_ocr
 from app.services.vision_ocr import VisionAccountError
 from app.worker import worker
-from tests.conftest import TEST_CROP, auth_headers
+from tests.conftest import TEST_CROP, add_user, auth_headers
 
 OWNER = "admin-a"
 
@@ -28,7 +28,7 @@ def store(monkeypatch):
 
 
 def _pages(db, count):
-    project = Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=OWNER)
+    project = Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=add_user(db, OWNER).id)
     db.add(project)
     db.flush()
     nb = Notebook(project_id=project.id, label="nb", sort_key="nb")

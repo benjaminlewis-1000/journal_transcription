@@ -6,7 +6,7 @@ cache is already populated but stale (the fusion algorithm changed).
 import cli
 from app.services.ocr_align import pack_word
 from app.models import Notebook, OcrRun, Page, PageText, Project, Run, Scan
-from tests.conftest import TEST_CROP, write_test_original
+from tests.conftest import TEST_CROP, add_user, write_test_original
 
 OWNER = "admin-a"
 
@@ -24,7 +24,7 @@ class _NonClosingSession:
 
 def _make_transcribed_page(db, tmp_path, notebook=None, project=None):
     if project is None:
-        project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=OWNER)
+        project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=add_user(db, OWNER).id)
         db.add(project)
         db.flush()
     if notebook is None:

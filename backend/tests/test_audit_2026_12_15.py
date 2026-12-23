@@ -16,7 +16,7 @@ from app.config import Settings
 from app.models import Batch, Notebook, Page, Project, Run, Scan, Span
 from app.routers.scans import score_pending_scans
 from app.services.page_image import page_picture
-from tests.conftest import TEST_CROP, auth_headers, write_test_original
+from tests.conftest import TEST_CROP, add_user, auth_headers, write_test_original
 
 
 def audit(item: str):
@@ -234,7 +234,7 @@ def test_vision_ocr_failures_are_bounded_per_tick(db_session, monkeypatch):
     from app.worker import worker
 
     monkeypatch.setattr(worker, "get_settings", lambda user_id=None: Settings(google_vision_enabled=True))
-    project = Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id="o")
+    project = Project(name="p", source_type="local", source_path_or_folder_id="/x", credential_owner_id=add_user(db_session, "o").id)
     db_session.add(project)
     db_session.flush()
     nb = Notebook(project_id=project.id, label="nb", sort_key="nb")

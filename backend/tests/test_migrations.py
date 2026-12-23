@@ -340,3 +340,12 @@ def test_the_upgrade_refuses_to_run_with_foreign_keys_on(built, tmp_path):
                 migration.upgrade()
     engine.dispose()
     assert _snapshot(db) == before
+
+
+def test_every_test_database_enforces_foreign_keys(db_session):
+    """As every live connection does (app/db.py), so a test can't pass on
+    something live refuses (audit #27)."""
+    assert db_session.execute(text("PRAGMA foreign_keys")).scalar() == 1
+    db_session.add(Project(name="P", source_type="local", source_path_or_folder_id="/x", credential_owner_id="nobody"))
+    with pytest.raises(IntegrityError):
+        db_session.commit()

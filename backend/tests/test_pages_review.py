@@ -8,7 +8,7 @@ from app.services.pages_review import (
     build_review_detail,
     ensure_review_cache,
 )
-from tests.conftest import TEST_CROP, write_test_original
+from tests.conftest import TEST_CROP, add_user, write_test_original
 
 OWNER = "admin-a"
 
@@ -32,7 +32,7 @@ def test_assemble_paragraph_text_skips_blank_lines():
 
 
 def _make_page_with_run(db, tmp_path, raw_json, spans=()):
-    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=OWNER)
+    project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path), credential_owner_id=add_user(db, OWNER).id)
     db.add(project)
     db.flush()
     notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")

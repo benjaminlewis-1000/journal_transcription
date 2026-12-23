@@ -1,14 +1,14 @@
 from app.config import Settings
 from app.models import Notebook, OcrRun, Page, Project, Scan
 from app.worker import worker
-from tests.conftest import TEST_CROP
+from tests.conftest import TEST_CROP, add_user
 
 ADMIN_A = "admin-a"
 ADMIN_B = "admin-b"
 
 
 def _make_page(db, seq, owner_id=ADMIN_A, status="transcribed", deferred=False):
-    project = Project(name=f"p-{owner_id}-{seq}", source_type="local", source_path_or_folder_id="/x", credential_owner_id=owner_id)
+    project = Project(name=f"p-{owner_id}-{seq}", source_type="local", source_path_or_folder_id="/x", credential_owner_id=add_user(db, owner_id).id)
     db.add(project)
     db.flush()
     notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")

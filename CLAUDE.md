@@ -245,7 +245,10 @@ public test with made-up text.
 
 Tests use a fresh temp-file SQLite DB per test (`tests/conftest.py`'s
 `db_session` fixture — not `:memory:`, since some code under test opens a
-second connection) and a `client` fixture (FastAPI `TestClient` with that
+second connection), with foreign keys on as on every live connection
+(until 2026-12-23 they were off, and the deletion tests passed while
+deleting a project failed live, audit #27; a test's project needs a real
+user as its credential owner, `add_user(db, id)`), and a `client` fixture (FastAPI `TestClient` with that
 same DB wired in via `dependency_overrides`). Identity is set via headers
 (`tests.conftest.auth_headers("user", "groups")`), matching how Authelia's
 forward-auth works in production, rather than mocking `get_current_user`.
