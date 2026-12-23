@@ -174,31 +174,38 @@ def require_project_role(min_role: str = "viewer"):
         current: CurrentUser = Depends(get_current_user),
         db: Session = Depends(get_db),
     ) -> CurrentUser:
-        from app.models import Project, ProjectMember
-
-        if current.is_admin:
-            project = db.get(Project, project_id)
-            # Only the admin who owns this project gets the automatic
-            # bypass -- a *different* admin (e.g. a sibling running their
-            # own side of the family journals) is just a regular member
-            # here, same as anyone else, so their own per-project role
-            # still applies below. An un-owned (pre-migration) project
-            # keeps the old blanket-admin-access behavior, and a
-            # nonexistent id is let through too so the route's own lookup
-            # produces a 404 instead of this masking it as a 403.
-            if project is None or project.credential_owner_id in (None, current.user.id):
-                return current
-
-        membership = (
-            db.query(ProjectMember)
-            .filter_by(project_id=project_id, user_id=current.user.id)
-            .one_or_none()
-        )
-        if membership is None or _ROLE_RANK[membership.role] < _ROLE_RANK[min_role]:
-            raise HTTPException(status_code=403, detail="Not a member of this project")
+        check_project_role(db, current, project_id, min_role)
         return current
 
     return _check
+
+
+def check_project_role(db: Session, current: CurrentUser, project_id: str, min_role: str = "viewer") -> None:
+    """`require_project_role`'s check, for a route that gets the project id
+    some other way (the activity heartbeat has it in its body). 403s unless
+    the user may see the project with at least `min_role`."""
+    from app.models import Project, ProjectMember
+
+    if current.is_admin:
+        project = db.get(Project, project_id)
+        # Only the admin who owns this project gets the automatic
+        # bypass -- a *different* admin (e.g. a sibling running their
+        # own side of the family journals) is just a regular member
+        # here, same as anyone else, so their own per-project role
+        # still applies below. An un-owned (pre-migration) project
+        # keeps the old blanket-admin-access behavior, and a
+        # nonexistent id is let through too so the route's own lookup
+        # produces a 404 instead of this masking it as a 403.
+        if project is None or project.credential_owner_id in (None, current.user.id):
+            return
+
+    membership = (
+        db.query(ProjectMember)
+        .filter_by(project_id=project_id, user_id=current.user.id)
+        .one_or_none()
+    )
+    if membership is None or _ROLE_RANK[membership.role] < _ROLE_RANK[min_role]:
+        raise HTTPException(status_code=403, detail="Not a member of this project")
 
 
 def require_credential_owner(project_id: str, current: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)) -> CurrentUser:

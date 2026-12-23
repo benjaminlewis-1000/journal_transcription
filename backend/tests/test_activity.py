@@ -1,7 +1,7 @@
 import pytest
 
-from app.models import ActivitySession, Project
-from tests.conftest import auth_headers
+from app.models import ActivitySession, Project, ProjectMember
+from tests.conftest import add_user, auth_headers
 
 
 @pytest.fixture(autouse=True)
@@ -13,11 +13,48 @@ def _projects(db_session):
 
 
 def test_heartbeat_with_a_project_id_creates_a_session(client, db_session):
+    add_user(db_session, "mom", admin=False)
+    db_session.add(ProjectMember(project_id="p1", user_id="mom", role="viewer"))
+    db_session.commit()
+
     resp = client.post("/activity/heartbeat", json={"project_id": "p1"}, headers=auth_headers("mom"))
     assert resp.status_code == 200
 
     session = db_session.query(ActivitySession).one()
     assert session.project_id == "p1"
+
+
+def test_a_heartbeat_for_a_project_that_isnt_there_records_nothing(client, db_session):
+    """A tab left open on a deleted project. It used to be recorded
+    against any id, and the database now refuses that (audit #28)."""
+    resp = client.post("/activity/heartbeat", json={"project_id": "gone"}, headers=auth_headers("root", "journal-admins"))
+
+    assert resp.status_code == 404
+    assert db_session.query(ActivitySession).count() == 0
+
+
+def test_a_heartbeat_for_someone_elses_project_records_nothing(client, db_session):
+    """Not a member: their time isn't counted in that project's usage."""
+    add_user(db_session, "mom", admin=False)
+    db_session.add(ProjectMember(project_id="p2", user_id="mom", role="editor"))
+    db_session.commit()
+
+    resp = client.post("/activity/heartbeat", json={"project_id": "p1"}, headers=auth_headers("mom"))
+
+    assert resp.status_code == 403
+    assert db_session.query(ActivitySession).count() == 0
+
+
+def test_a_heartbeat_for_another_admins_project_records_nothing(client, db_session):
+    owner = add_user(db_session, "owner")
+    db_session.add(Project(id="theirs", name="Theirs", source_type="local", source_path_or_folder_id="/t",
+                           credential_owner_id=owner.id))
+    db_session.commit()
+
+    other = auth_headers("other-admin", "journal-admins")
+    assert client.post("/activity/heartbeat", json={"project_id": "theirs"}, headers=other).status_code == 403
+    assert client.post("/activity/heartbeat", json={"project_id": "theirs"}, headers=auth_headers("owner", "journal-admins")).status_code == 200
+    assert [s.project_id for s in db_session.query(ActivitySession).all()] == ["theirs"]
 
 
 def test_heartbeat_with_no_project_id_tracks_admin_tasks(client, db_session):

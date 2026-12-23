@@ -1,11 +1,11 @@
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
-from app.auth import CurrentUser, get_current_user
+from app.auth import CurrentUser, check_project_role, get_current_user
 from app.db import get_db
-from app.models import ActivitySession
+from app.models import ActivitySession, Project
 from app.schemas import HeartbeatIn
 
 router = APIRouter(prefix="/activity", tags=["activity"])
@@ -59,7 +59,15 @@ def heartbeat(body: HeartbeatIn, current: CurrentUser = Depends(get_current_user
     in the usage report. (Matching on project_id too, as this used to,
     let simultaneous tabs/devices on different things each rack up their
     own session for the same real time span.)
+
+    Time is only recorded against a project the person can open (audit
+    #28): a project that isn't there (a tab left open on a deleted one)
+    is a 404, one they can't see a 403, and neither is recorded.
     """
+    if body.project_id is not None:
+        if db.get(Project, body.project_id) is None:
+            raise HTTPException(status_code=404, detail="No such project")
+        check_project_role(db, current, body.project_id)
     now = datetime.utcnow()
     session = db.query(ActivitySession).filter_by(user_id=current.user.id).order_by(ActivitySession.last_seen_at.desc()).first()
     if session and session.project_id == body.project_id and (now - session.last_seen_at) < IDLE_GAP:
