@@ -406,7 +406,11 @@ table list itself:
   every original each tick, re-hashes each against `scans.file_hash`
   about daily, and re-downloads a missing or changed Drive original only
   if Drive's copy has the ingested hash; problems land on
-  `scans.original_problem`. A page whose scan has one is left out of
+  `scans.original_problem`. Local-folder ingest reads a file again only
+  when its size or modified time changes (`scans.source_size`/
+  `source_mtime_ns`, audit #16), so that daily re-hash is the only thing
+  that catches a change keeping both: keep local scans in it. A page
+  whose scan has an `original_problem` is left out of
   transcription and Vision OCR -- a new consumer of page pictures should
   filter on it too, and treat `OriginalMissingError` (from
   `page_image`) as that page's problem, never a reason to stop the run. A page whose picture *is* its original (unrotated whole

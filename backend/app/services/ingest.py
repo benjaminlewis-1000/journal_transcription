@@ -43,6 +43,11 @@ STABLE_SECONDS = 30  # a file must be unchanged this long before ingest
 # partway keeps everything written so far.
 WRITE_BATCH = 50
 
+# Local files found to be copies of a scan already ingested under another
+# name: (project id, path) -> (size, mtime ns, sha256) as they were then.
+# Per process, so each is read again once after a restart.
+_KNOWN_DUPLICATES: dict[tuple[str, str], tuple[int, int, str]] = {}
+
 
 @dataclass
 class IngestProgress:
@@ -140,6 +145,8 @@ class _NewScan:
     file_hash: str
     drive_file_id: str | None = None
     drive_modified_time: str | None = None
+    source_size: int | None = None
+    source_mtime_ns: int | None = None
 
 
 @dataclass
@@ -152,6 +159,18 @@ class _ChangedScan:
     filename: str
     updates: dict
     once: bool = False
+
+
+@dataclass
+class _SeenScan:
+    """A local file read again because its size or time changed, with the
+    same bytes as before (touched, or copied back): just the new size and
+    time are noted, so it isn't read again next time."""
+
+    scan_id: str
+    file_hash: str
+    source_size: int
+    source_mtime_ns: int
 
 
 @dataclass
@@ -194,6 +213,8 @@ class _Writer:
                 self._write_new(item)
             elif isinstance(item, _ChangedScan):
                 self._write_changed(item)
+            elif isinstance(item, _SeenScan):
+                self._write_seen(item)
             else:
                 self._write_shared(item)
         db.commit()
@@ -212,6 +233,8 @@ class _Writer:
             file_hash=item.file_hash,
             drive_file_id=item.drive_file_id,
             drive_modified_time=item.drive_modified_time,
+            source_size=item.source_size,
+            source_mtime_ns=item.source_mtime_ns,
         )
         db.add(scan)
         db.flush()  # autoflush is off: the checks above must see it for the next file
@@ -227,6 +250,11 @@ class _Writer:
             setattr(scan, column, value)
         scan.content_changed_at = datetime.utcnow()
         self.changed_files.append(item.filename)
+
+    def _write_seen(self, item: _SeenScan) -> None:
+        scan = self.db.get(Scan, item.scan_id, populate_existing=True)
+        if scan is not None and scan.file_hash == item.file_hash:  # not changed meanwhile
+            scan.source_size, scan.source_mtime_ns = item.source_size, item.source_mtime_ns
 
     def _write_shared(self, item: _SharedScan) -> None:
         # Confirmed live, 2026-12-14: a second project pointed at the same
@@ -253,6 +281,8 @@ def ingest_local_folder(db: Session, project: Project, on_progress: ProgressCall
     files are already on a path the app can read directly -- which also
     means there's no "before" copy to preserve if one changes (see
     changed_files below): detection is hash-only, no before/after image.
+    A file is read (hashed) again only when its size or modified time
+    differs from when it last was (audit #16).
     """
     root = Path(project.source_path_or_folder_id)
     writer = _Writer(db, project)
@@ -269,27 +299,49 @@ def ingest_local_folder(db: Session, project: Project, on_progress: ProgressCall
         on_progress(IngestProgress(phase="adding", total_files=total, processed_files=0))
 
     for i, path in enumerate(candidates, start=1):
-        if _is_stable(path):  # a half-written scan waits until a later run
+        # Taken before the file is read, so a change made while it's being
+        # read shows as a new size or time next run rather than being missed.
+        stat = _stable_stat(path)
+        if stat is not None:
             label = (
                 path.parent.name
                 if project.grouping_rule == "subfolder"
                 else group_key(path.name, project.grouping_rule)
             )
-            new_hash = sha256_file(path)
             notebook = _find_notebook(db, project, label)
             existing_by_name = (
                 db.query(Scan).filter_by(notebook_id=notebook.id, filename=path.name).one_or_none() if notebook else None
             )
+            seen = (stat.st_size, stat.st_mtime_ns)
             if existing_by_name is not None:
-                # A filename we've already ingested, now hashing differently,
-                # means the file on disk changed since last ingest. Record the
-                # new hash (so this doesn't re-flag every future run) and mark
-                # it for a human to look at -- never touch the Page/transcription
-                # that already exists for it.
-                if existing_by_name.file_hash != new_hash:
-                    writer.add(_ChangedScan(existing_by_name.id, path.name, {"file_hash": new_hash}))
-            elif not _have_content(db, project, label, new_hash):
-                writer.add(_NewScan(label, path.name, path, new_hash))
+                # Read only if its size or time changed (audit #16): reading
+                # every file every minute doesn't scale to a large collection.
+                if (existing_by_name.source_size, existing_by_name.source_mtime_ns) != seen:
+                    new_hash = sha256_file(path)
+                    if existing_by_name.file_hash != new_hash:
+                        # A filename we've already ingested, now hashing
+                        # differently, means the file on disk changed since
+                        # last ingest. Record the new hash (so this doesn't
+                        # re-flag every future run) and mark it for a human to
+                        # look at -- never touch the Page/transcription that
+                        # already exists for it.
+                        updates = {"file_hash": new_hash, "source_size": seen[0], "source_mtime_ns": seen[1]}
+                        writer.add(_ChangedScan(existing_by_name.id, path.name, updates))
+                    else:
+                        writer.add(_SeenScan(existing_by_name.id, new_hash, *seen))
+            else:
+                # A copy of a scan ingested under another name gets no row of
+                # its own, so what it hashed to is remembered here rather than
+                # it being read again every minute -- and still checked against
+                # the database each time, in case that scan has gone.
+                key = (project.id, str(path))
+                known = _KNOWN_DUPLICATES.get(key)
+                new_hash = known[2] if known is not None and known[:2] == seen else sha256_file(path)
+                if _have_content(db, project, label, new_hash):
+                    _KNOWN_DUPLICATES[key] = (*seen, new_hash)
+                else:
+                    _KNOWN_DUPLICATES.pop(key, None)
+                    writer.add(_NewScan(label, path.name, path, new_hash, source_size=seen[0], source_mtime_ns=seen[1]))
         if on_progress:
             on_progress(IngestProgress(phase="adding", total_files=total, processed_files=i))
 
@@ -297,12 +349,14 @@ def ingest_local_folder(db: Session, project: Project, on_progress: ProgressCall
     return IngestOutcome(new_scans=writer.new_scans, changed_files=writer.changed_files)
 
 
-def _is_stable(path: Path, stable_seconds: int = STABLE_SECONDS) -> bool:
+def _stable_stat(path: Path, stable_seconds: int = STABLE_SECONDS) -> os.stat_result | None:
+    """The file's stat, or None when it's gone or was written to too
+    recently: a half-written scan waits until a later run."""
     try:
-        mtime = path.stat().st_mtime
+        stat = path.stat()
     except FileNotFoundError:
-        return False
-    return (time.time() - mtime) >= stable_seconds
+        return None
+    return stat if (time.time() - stat.st_mtime) >= stable_seconds else None
 
 
 def _walk_drive_folder(client, folder_id: str, folder_name: str | None):

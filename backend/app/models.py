@@ -2,6 +2,7 @@ import uuid
 from datetime import date, datetime
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Date,
     DateTime,
@@ -154,6 +155,13 @@ class Scan(Base):
     # so it's the only copy of the pixels the app has -- never delete it.
     source_ref: Mapped[str] = mapped_column(String, nullable=False)
     file_hash: Mapped[str] = mapped_column(String, nullable=False, index=True)
+    # The source file's size and modified time (ns) when file_hash was
+    # last taken. Local-folder ingest reads a file again only when either
+    # has changed (audit #16); the originals check's daily re-hash still
+    # catches a change that kept both. None for Drive scans, and for a
+    # local scan until the first ingest after this was added.
+    source_size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
+    source_mtime_ns: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     discovered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
     is_spread: Mapped[bool] = mapped_column(Boolean, default=False)
     # None: trust the auto-detected width>height heuristic. True/False:
