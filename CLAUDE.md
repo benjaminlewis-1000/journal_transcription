@@ -381,8 +381,9 @@ different admin through via some membership row.
 table list itself:
 - `pages.seq` is written only when pages are created or deleted
   (`insert_seq_for_scan` / `close_seq_gaps` in
-  `app/services/notebook_pages.py`: filename order, no gaps) and by the
-  manual reorder endpoint (`notebooks.py`'s `reorder_pages`). Never derive
+  `app/services/notebook_pages.py`: filename order, no gaps), so naming
+  scans in order is what orders the pages (a hand-reorder endpoint was
+  removed 2026-12-22, audit #6b). Never derive
   page order from processing/batch-completion order — batches return in
   any order, and every result attaches back to its page by ID (`custom_id`
   = page ID). Shift seqs only through `_shift_seqs`: a one-step `UPDATE

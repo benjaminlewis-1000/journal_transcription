@@ -246,7 +246,7 @@ class Page(Base):
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
     scan_id: Mapped[str] = mapped_column(ForeignKey("scans.id"), nullable=False, index=True)
     notebook_id: Mapped[str] = mapped_column(ForeignKey("notebooks.id"), nullable=False)
-    seq: Mapped[int] = mapped_column(Integer, nullable=False)  # set at ingest / manual reorder only
+    seq: Mapped[int] = mapped_column(Integer, nullable=False)  # set only when pages are created or deleted
     side: Mapped[str] = mapped_column(String, default="single")  # L | R | single
     # Where this page sits on its scan's original -- {"rotation", "left",
     # "right"}, see app/services/page_image.py's PageCrop. The page's

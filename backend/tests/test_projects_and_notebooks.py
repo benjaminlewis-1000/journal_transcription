@@ -128,41 +128,6 @@ def test_get_project_404s_for_unknown_id(client, db_session):
     assert resp.status_code == 404
 
 
-def test_reorder_pages_is_the_only_other_writer_of_seq(client, db_session):
-    from app.models import Project
-
-    project = Project(name="Mine", source_type="local", source_path_or_folder_id="/a")
-    db_session.add(project)
-    db_session.flush()
-    notebook = Notebook(project_id=project.id, label="nb", sort_key="nb")
-    db_session.add(notebook)
-    db_session.flush()
-
-    pages = []
-    for seq in range(3):
-        scan = Scan(notebook_id=notebook.id, filename=f"s{seq}.jpg", source_ref=f"/x/s{seq}.jpg", file_hash=f"h{seq}")
-        db_session.add(scan)
-        db_session.flush()
-        page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=seq, crop=TEST_CROP, status="ready")
-        db_session.add(page)
-        db_session.flush()
-        pages.append(page)
-    db_session.add(ProjectMember(project_id=project.id, user_id=_make_editor(db_session).id, role="editor"))
-    db_session.commit()
-
-    reversed_order = [p.id for p in reversed(pages)]
-    resp = client.post(
-        f"/projects/{project.id}/notebooks/{notebook.id}/reorder",
-        json=reversed_order,
-        headers=auth_headers("mom"),
-    )
-    assert resp.status_code == 200
-
-    reloaded = {p.id: db_session.get(Page, p.id).seq for p in pages}
-    assert reloaded[pages[0].id] == 2
-    assert reloaded[pages[2].id] == 0
-
-
 def test_list_notebooks_flags_whether_any_page_has_been_reviewed(client, db_session):
     # The reading screen only ever shows stitched entries, which are
     # built exclusively from "reviewed" pages (see stitch.py) -- a
@@ -199,43 +164,6 @@ def test_list_notebooks_flags_whether_any_page_has_been_reviewed(client, db_sess
     assert resp.status_code == 200
     by_label = {nb["label"]: nb["has_reviewed_pages"] for nb in resp.json()}
     assert by_label == {"untranscribed": False, "transcribed_only": False, "reviewed": True}
-
-
-def test_reorder_rejects_a_page_from_a_different_notebook(client, db_session):
-    from app.models import Project
-
-    project = Project(name="Mine", source_type="local", source_path_or_folder_id="/a")
-    db_session.add(project)
-    db_session.flush()
-    notebook_a = Notebook(project_id=project.id, label="nb-a", sort_key="nb-a")
-    notebook_b = Notebook(project_id=project.id, label="nb-b", sort_key="nb-b")
-    db_session.add_all([notebook_a, notebook_b])
-    db_session.flush()
-
-    scan = Scan(notebook_id=notebook_b.id, filename="s.jpg", source_ref="/x/s.jpg", file_hash="h")
-    db_session.add(scan)
-    db_session.flush()
-    foreign_page = Page(scan_id=scan.id, notebook_id=notebook_b.id, seq=0, crop=TEST_CROP, status="ready")
-    db_session.add(foreign_page)
-    db_session.add(ProjectMember(project_id=project.id, user_id=_make_editor(db_session).id, role="editor"))
-    db_session.commit()
-
-    resp = client.post(
-        f"/projects/{project.id}/notebooks/{notebook_a.id}/reorder",
-        json=[foreign_page.id],
-        headers=auth_headers("mom"),
-    )
-    assert resp.status_code == 400
-
-
-def _make_editor(db):
-    existing = db.query(User).filter_by(auth_subject="mom").one_or_none()
-    if existing:
-        return existing
-    user = User(auth_subject="mom", display_name="mom")
-    db.add(user)
-    db.flush()
-    return user
 
 
 def test_list_my_projects_reports_review_progress(client, db_session):

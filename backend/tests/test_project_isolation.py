@@ -159,21 +159,6 @@ def test_outsider_cannot_approve_row_in_another_project(client, db_session, tmp_
     assert db_session.query(Page).filter_by(scan_id=scan.id).count() == 0
 
 
-def test_outsider_cannot_reorder_another_projects_notebook(client, db_session, tmp_path, monkeypatch):
-    a, b, nb, scan = _two_projects_with_outsider(client, db_session, tmp_path, monkeypatch)
-    r = client.post(f"/projects/{a}/scans/{scan.id}/approve-split", headers=auth_headers("root", "journal-admins"))
-    assert r.status_code == 200
-    pages = db_session.query(Page).filter_by(notebook_id=nb.id).order_by(Page.seq).all()
-    before = {p.id: p.seq for p in pages}
-    r = client.post(
-        f"/projects/{b}/notebooks/{nb.id}/reorder", json=[p.id for p in reversed(pages)], headers=auth_headers("mallory")
-    )
-    assert r.status_code == 404
-    for p in pages:
-        db_session.refresh(p)
-    assert {p.id: p.seq for p in pages} == before
-
-
 def test_outsider_cannot_collect_another_projects_batch(client, db_session, tmp_path, monkeypatch):
     a, b, nb, scan = _two_projects_with_outsider(client, db_session, tmp_path, monkeypatch)
     batch = Batch(project_id=a, api_batch_id="msgbatch_a", model="claude-test", status="submitted")
