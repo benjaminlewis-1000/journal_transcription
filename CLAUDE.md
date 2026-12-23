@@ -282,6 +282,17 @@ first; `docker cp` the new migration file into `journal_api` if the image
 hasn't been rebuilt yet), graceful-restart the api, and start the worker
 again *before* the work moves on to anything else.
 
+**Every other test builds its tables from models.py, so only
+`tests/test_migrations.py` sees what the migrations build.** It runs them
+all on a blank database and compares the result with models.py (what
+`alembic check` does): a model change without its migration fails it.
+SQLite adds a foreign key or NOT NULL to an existing table only by
+rebuilding it (`batch_alter_table`). A plain ADD COLUMN silently leaves
+the foreign key out, which is how `projects.credential_owner_id` went
+without one until d2f4a6c8e0b3. Rebuilding a table other tables point at
+needs foreign keys off, as alembic's own connection has them (the app's
+turns them on).
+
 **Migrations also run against old restored backups** (`backend/scripts/
 restore.py` migrates the snapshot it restores). A migration that reads
 files must still work after later changes have moved them: rehearsing a
