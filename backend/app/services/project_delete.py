@@ -20,6 +20,7 @@ from sqlalchemy.orm import Session
 from app.models import (
     ActivitySession,
     Batch,
+    DateMarker,
     Entry,
     EntryPage,
     IngestRun,
@@ -86,22 +87,28 @@ def delete_project(db: Session, project: Project) -> None:
     entry_ids = [e.id for e in db.query(Entry.id).filter(Entry.notebook_id.in_(notebook_ids)).all()]
     person_ids = [p.id for p in db.query(Person.id).filter_by(project_id=project.id).all()]
 
+    # From here on every step is one statement, run at once and in this
+    # order. An ORM delete or change waits for a flush, which the app's
+    # sessions never do by themselves (autoflush=False), so it once left
+    # the scans in place until after their notebooks were deleted.
     db.query(Mention).filter(Mention.person_id.in_(person_ids)).delete(synchronize_session=False)
     db.query(Span).filter(Span.run_id.in_(run_ids)).delete(synchronize_session=False)
     db.query(PageText).filter(PageText.page_id.in_(doomed_page_ids)).delete(synchronize_session=False)
     db.query(PagePicture).filter(PagePicture.page_id.in_(doomed_page_ids)).delete(synchronize_session=False)
+    db.query(DateMarker).filter(DateMarker.page_id.in_(doomed_page_ids)).delete(synchronize_session=False)
     db.query(OcrRun).filter(OcrRun.id.in_(ocr_run_ids)).delete(synchronize_session=False)
     db.query(Run).filter(Run.id.in_(run_ids)).delete(synchronize_session=False)
     db.query(EntryPage).filter(EntryPage.entry_id.in_(entry_ids)).delete(synchronize_session=False)
     db.query(Entry).filter(Entry.id.in_(entry_ids)).delete(synchronize_session=False)
     db.query(Page).filter(Page.id.in_(doomed_page_ids)).delete(synchronize_session=False)
 
-    for scan in db.query(Scan).filter(Scan.notebook_id.in_(notebook_ids)).all():
-        promoted_to = promoted_scan_notebook.get(scan.id)
-        if promoted_to is not None:
-            scan.notebook_id = promoted_to
-        else:
-            db.delete(scan)
+    scan_ids = [s.id for s in db.query(Scan.id).filter(Scan.notebook_id.in_(notebook_ids)).all()]
+    for scan_id, notebook_id in promoted_scan_notebook.items():
+        db.query(Scan).filter_by(id=scan_id).update({Scan.notebook_id: notebook_id}, synchronize_session=False)
+    db.query(Scan).filter(
+        Scan.id.in_([s for s in scan_ids if s not in promoted_scan_notebook])
+    ).delete(synchronize_session=False)
+    _let_go_of_kept_pages(db, project)
     db.query(Person).filter(Person.id.in_(person_ids)).delete(synchronize_session=False)
     db.query(Batch).filter_by(project_id=project.id).delete(synchronize_session=False)
     db.query(Notebook).filter(Notebook.id.in_(notebook_ids)).delete(synchronize_session=False)
@@ -109,6 +116,28 @@ def delete_project(db: Session, project: Project) -> None:
     db.query(ActivitySession).filter_by(project_id=project.id).delete(synchronize_session=False)
     db.query(IngestRun).filter_by(project_id=project.id).delete(synchronize_session=False)
     db.delete(project)
+
+
+def _let_go_of_kept_pages(db: Session, project: Project) -> None:
+    """A page that outlives the project (one another project shows, or owns
+    and this one only showed) can have been sent in one of the project's
+    batches, which go with it. A run with an answer, or the one the page's
+    text hangs off, stays with its page, no longer tied to a batch. Any
+    other is empty (still waiting, or a batch that never returned it) and
+    is removed, and its page goes back to `ready` if it was waiting on that
+    run (as batch_uploads.forget_upload does): the answer will never be
+    collected now. Runs of the project's own deleted pages are already
+    gone, and spans are only ever made from a run's answer."""
+    batch_ids = [b.id for b in db.query(Batch.id).filter_by(project_id=project.id).all()]
+    for run in db.query(Run).filter(Run.batch_id.in_(batch_ids)).all():
+        if run.raw_json or db.query(PageText).filter_by(run_id=run.id).count():
+            db.query(Run).filter_by(id=run.id).update({Run.batch_id: None}, synchronize_session=False)
+            continue
+        page = db.get(Page, run.page_id)
+        newest = db.query(Run.id).filter_by(page_id=run.page_id).order_by(Run.created_at.desc()).first()
+        if page.status == "submitted" and newest.id == run.id:
+            db.query(Page).filter_by(id=page.id).update({Page.status: "ready"}, synchronize_session=False)
+        db.query(Run).filter_by(id=run.id).delete(synchronize_session=False)
 
 
 def remove_unused_originals(db: Session, project_id: str, dry_run: bool = False) -> list[Path]:

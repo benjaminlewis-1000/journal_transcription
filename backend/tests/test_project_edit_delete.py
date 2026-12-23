@@ -1,13 +1,23 @@
+from datetime import date
+
+import pytest
+from sqlalchemy import event, text
+
+from app.db import Base
 from app.services.ocr_align import pack_word
 from app.models import (
     ActivitySession,
     Batch,
+    DateMarker,
     Entry,
     EntryPage,
+    IngestRun,
     Mention,
     Notebook,
+    NotebookPage,
     OcrRun,
     Page,
+    PagePicture,
     PageText,
     Person,
     Project,
@@ -17,6 +27,16 @@ from app.models import (
     Span,
 )
 from tests.conftest import TEST_CROP, auth_headers
+
+
+@pytest.fixture()
+def db_session(db_session):
+    """Foreign keys enforced, as on every live connection (app/db.py)."""
+    engine = db_session.get_bind()
+    event.listen(engine, "connect", lambda dbapi_connection, _: dbapi_connection.execute("PRAGMA foreign_keys=ON"))
+    engine.dispose()
+    assert db_session.execute(text("PRAGMA foreign_keys")).scalar() == 1
+    return db_session
 
 
 def _create_project(client, headers, **overrides):
@@ -82,86 +102,96 @@ def test_a_different_admin_cannot_delete_a_project_they_do_not_own(client, db_se
     assert db_session.get(Project, project["id"]) is not None
 
 
-def test_delete_cascades_through_every_dependent_row(client, db_session):
-    """Builds one of everything under a project -- notebook, scan, page,
-    run (with a span and page_text), ocr_run (with a word), entry (with
-    an entry_page), person (with a mention), batch, member, and an
-    activity session -- then deletes the project and confirms none of
-    it survives, with no FK violation along the way.
-    """
-    headers = auth_headers("root", "journal-admins")
-    project_out = _create_project(client, headers, name="Everything")
-    project_id = project_out["id"]
+def _tables_under_a_project() -> set[str]:
+    """Every table whose rows belong to some project: it points at
+    projects, or at a table that does, and so on. A new one fails the test
+    below until the test puts a row in it and delete_project deletes it."""
+    under = {"projects"}
+    grew = True
+    while grew:
+        grew = False
+        for table in Base.metadata.sorted_tables:
+            if table.name not in under and any(fk.column.table.name in under for fk in table.foreign_keys):
+                under.add(table.name)
+                grew = True
+    return under
 
-    notebook = Notebook(project_id=project_id, label="nb", sort_key="nb")
-    db_session.add(notebook)
-    db_session.flush()
 
-    scan = Scan(notebook_id=notebook.id, filename="s.jpg", source_ref="/x/s.jpg", file_hash="h")
-    db_session.add(scan)
-    db_session.flush()
+def _counts(db, tables):
+    return {t: db.execute(text(f'SELECT count(*) FROM "{t}"')).scalar() for t in sorted(tables)}
 
-    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, crop=TEST_CROP, status="transcribed")
-    db_session.add(page)
-    db_session.flush()
 
-    batch = Batch(project_id=project_id, model="claude-sonnet-5-5", status="submitted")
-    db_session.add(batch)
-    db_session.flush()
-
-    run = Run(page_id=page.id, batch_id=batch.id, engine="batch", model="claude-sonnet-5-5", raw_json={})
-    db_session.add(run)
-    db_session.flush()
-
-    db_session.add(Span(run_id=run.id, line=1, text="x", alts=[], reason="unclear", source="model"))
-    db_session.add(PageText(page_id=page.id, run_id=run.id, text="hello"))
-
+def _one_of_everything(db, project_id, label):
+    """A notebook, scan and page in the project, and a row in every table
+    under them."""
+    notebook = Notebook(project_id=project_id, label=label, sort_key=label)
+    db.add(notebook)
+    db.flush()
+    scan = Scan(notebook_id=notebook.id, filename=f"{label}.jpg", source_ref=f"/x/{label}.jpg", file_hash=label)
+    db.add(scan)
+    db.flush()
+    page = Page(scan_id=scan.id, notebook_id=notebook.id, seq=0, crop=TEST_CROP, status="reviewed")
+    db.add(page)
+    db.flush()
+    batch = Batch(project_id=project_id, model="claude-sonnet-5-5", status="collected")
+    db.add(batch)
+    db.flush()
+    run = Run(page_id=page.id, batch_id=batch.id, engine="batch", model="claude-sonnet-5-5", raw_json={"lines": []})
     ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
-    db_session.add(ocr_run)
-    db_session.flush()
-    ocr_run.words = [pack_word("hello", {}, 0.9)]  # deleted along with its run
-
     entry = Entry(notebook_id=notebook.id, date=None, date_source="inferred", text="hello")
-    db_session.add(entry)
-    db_session.flush()
-    db_session.add(EntryPage(entry_id=entry.id, page_id=page.id, order=0))
-
     person = Person(project_id=project_id, canonical_name="Grandpa")
-    db_session.add(person)
-    db_session.flush()
-    db_session.add(Mention(person_id=person.id, entry_id=entry.id, page_id=page.id, surface_form="Grandpa"))
+    db.add_all([run, ocr_run, entry, person])
+    db.flush()
+    ocr_run.words = [pack_word("hello", {}, 0.9)]
+    member_user_id = db.query(ProjectMember).filter_by(project_id=project_id).first().user_id
+    db.add_all([
+        Span(run_id=run.id, line=1, text="x", alts=[], reason="unclear", source="model"),
+        PageText(page_id=page.id, run_id=run.id, text="hello"),
+        PagePicture(page_id=page.id, x0=1, y0=1, x1=5, y1=5),
+        DateMarker(page_id=page.id, line_n=1, date=date(2010, 3, 1)),
+        EntryPage(entry_id=entry.id, page_id=page.id, order=0),
+        Mention(person_id=person.id, entry_id=entry.id, page_id=page.id, surface_form="Grandpa"),
+        ActivitySession(user_id=member_user_id, project_id=project_id),
+        IngestRun(project_id=project_id),
+    ])
+    db.commit()
+    return notebook, page
 
-    member_user_id = db_session.query(ProjectMember).filter_by(project_id=project_id).first().user_id
-    db_session.add(ActivitySession(user_id=member_user_id, project_id=project_id))
+
+def test_deleting_a_project_deletes_its_rows_in_every_table_and_nothing_else(client, db_session):
+    """With foreign keys on, as live. Before 2026-12-23 this failed live:
+    date markers were never deleted, and the scans were still there when
+    their notebooks went (an ORM delete waiting for a flush)."""
+    headers = auth_headers("root", "journal-admins")
+    kept = _create_project(client, headers, name="Kept")
+    _, kept_page = _one_of_everything(db_session, kept["id"], "kept")
+    tables = _tables_under_a_project()
+    before = _counts(db_session, tables)
+
+    doomed = _create_project(client, headers, name="Everything")
+    doomed_notebook, _ = _one_of_everything(db_session, doomed["id"], "doomed")
+    # It also shows a page the other project owns.
+    db_session.add(NotebookPage(notebook_id=doomed_notebook.id, page_id=kept_page.id, seq=1))
     db_session.commit()
+    filled = _counts(db_session, tables)
+    assert [t for t in sorted(tables) if filled[t] <= before[t]] == []  # a row in every table
 
-    # Capture ids before the delete -- the ORM objects themselves become
-    # stale once their rows are bulk-deleted (synchronize_session=False
-    # deliberately doesn't keep in-memory objects in sync), and accessing
-    # an attribute on a stale instance afterward triggers SQLAlchemy to
-    # try refreshing it, which raises ObjectDeletedError instead of
-    # telling us anything about whether the delete actually worked.
-    notebook_id, scan_id, page_id = notebook.id, scan.id, page.id
-    run_id, ocr_run_id, entry_id, person_id = run.id, ocr_run.id, entry.id, person.id
+    resp = client.delete(f"/projects/{doomed['id']}?confirm_name=Everything", headers=headers)
 
-    resp = client.delete(f"/projects/{project_id}?confirm_name=Everything", headers=headers)
-    assert resp.status_code == 200
+    assert resp.status_code == 200, resp.text
+    db_session.expire_all()
+    assert _counts(db_session, tables) == before
+    assert db_session.execute(text("PRAGMA foreign_key_check")).fetchall() == []
+    assert db_session.get(Project, kept["id"]) is not None
 
-    assert db_session.get(Project, project_id) is None
-    assert db_session.query(Notebook).filter_by(id=notebook_id).count() == 0
-    assert db_session.query(Scan).filter_by(id=scan_id).count() == 0
-    assert db_session.query(Page).filter_by(id=page_id).count() == 0
-    assert db_session.query(Batch).filter_by(project_id=project_id).count() == 0
-    assert db_session.query(Run).filter_by(id=run_id).count() == 0
-    assert db_session.query(Span).filter_by(run_id=run_id).count() == 0
-    assert db_session.query(PageText).filter_by(page_id=page_id).count() == 0
-    assert db_session.query(OcrRun).filter_by(id=ocr_run_id).count() == 0
-    assert db_session.query(Entry).filter_by(id=entry_id).count() == 0
-    assert db_session.query(EntryPage).filter_by(entry_id=entry_id).count() == 0
-    assert db_session.query(Person).filter_by(id=person_id).count() == 0
-    assert db_session.query(Mention).filter_by(person_id=person_id).count() == 0
-    assert db_session.query(ProjectMember).filter_by(project_id=project_id).count() == 0
-    assert db_session.query(ActivitySession).filter_by(project_id=project_id).count() == 0
+
+def test_every_table_under_a_project_is_found():
+    """The search above isn't missing the tables it was written for."""
+    assert _tables_under_a_project() >= {
+        "projects", "notebooks", "scans", "pages", "runs", "spans", "page_text", "ocr_runs", "entries",
+        "entry_pages", "people", "mentions", "batches", "project_members", "activity_sessions",
+        "ingest_runs", "notebook_pages", "page_pictures", "date_markers",
+    }
 
 
 def _drive_project_with_originals(client, db_session, tmp_path, monkeypatch, headers, name, files):

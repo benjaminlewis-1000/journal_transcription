@@ -5,12 +5,27 @@ show up in that project's own review/failed/deferred queues and be
 reachable through its own page routes, exactly as if it were primary,
 while never being duplicated or destroyed.
 """
-from app.models import DateMarker, Notebook, NotebookPage, OcrRun, Page, PageText, Project, ProjectMember, Run, Scan, User
+from datetime import date, datetime, timedelta
+
+import pytest
+from sqlalchemy import event, text
+
+from app.models import Batch, DateMarker, Notebook, NotebookPage, OcrRun, Page, PageText, Project, ProjectMember, Run, Scan, User
 from app.services.project_delete import delete_project
 from app.services.stitch import stitch_notebook
 from tests.conftest import TEST_CROP, auth_headers, write_test_original
 
 AUTH_SUBJECT = "editor-a"
+
+
+@pytest.fixture()
+def db_session(db_session):
+    """Foreign keys enforced, as on every live connection (app/db.py)."""
+    engine = db_session.get_bind()
+    event.listen(engine, "connect", lambda dbapi_connection, _: dbapi_connection.execute("PRAGMA foreign_keys=ON"))
+    engine.dispose()
+    assert db_session.execute(text("PRAGMA foreign_keys")).scalar() == 1
+    return db_session
 
 
 def _add_member(db, auth_subject, project_id, role):
@@ -155,6 +170,11 @@ def test_vision_ocr_does_not_run_twice_for_a_page_visible_to_two_projects(db_ses
     from app.worker import worker
 
     owner, owner_notebook, page = _make_owning_project_with_page(db_session, tmp_path, status="ready")
+    db_session.add_all([
+        User(id="admin-a", auth_subject="admin-a", display_name="A", is_admin=True),
+        User(id="admin-b", auth_subject="admin-b", display_name="B", is_admin=True),
+    ])
+    db_session.flush()
     owner.credential_owner_id = "admin-a"
     pointer_project, _ = _make_pointing_project(db_session, tmp_path, page)
     pointer_project.credential_owner_id = "admin-b"
@@ -200,6 +220,167 @@ def test_deleting_the_pointing_project_leaves_the_owners_page_untouched(db_sessi
     assert survivor.notebook_id == owner_notebook.id
     assert db_session.query(NotebookPage).count() == 0
     assert db_session.get(Project, owner.id) is not None
+
+
+def _sent_in_a_batch(db, project, page, answered, at=None):
+    """The page went out in one of `project`'s batches: answered (the run
+    has its result and is the accepted text), or still waiting on it."""
+    batch = Batch(project_id=project.id, model="claude-sonnet-5-5", status="collected" if answered else "submitted")
+    db.add(batch)
+    db.flush()
+    run = Run(
+        page_id=page.id, batch_id=batch.id, engine="batch", model="claude-sonnet-5-5",
+        raw_json={"lines": [{"n": 1, "text": "hi", "new_paragraph": True}]} if answered else {},
+        created_at=at or datetime.utcnow(),
+    )
+    db.add(run)
+    db.flush()
+    if answered:
+        db.add(PageText(page_id=page.id, run_id=run.id, text="hi"))
+        page.status = "transcribed"
+    else:
+        page.status = "submitted"
+    db.commit()
+    return batch.id, run.id
+
+
+def _no_broken_links(db):
+    return db.execute(text("PRAGMA foreign_key_check")).fetchall() == []
+
+
+def test_a_kept_page_keeps_its_answer_from_the_deleted_projects_batch(db_session, tmp_path):
+    owner, _, page = _make_owning_project_with_page(db_session, tmp_path)
+    _, pointer_notebook = _make_pointing_project(db_session, tmp_path, page, seq=3)
+    batch_id, run_id = _sent_in_a_batch(db_session, owner, page, answered=True)
+    db_session.add(DateMarker(page_id=page.id, line_n=1, date=date(2010, 3, 1)))
+    db_session.commit()
+
+    delete_project(db_session, owner)
+    db_session.commit()
+    db_session.expire_all()
+
+    survivor = db_session.get(Page, page.id)
+    assert survivor.notebook_id == pointer_notebook.id
+    assert survivor.status == "transcribed"
+    run = db_session.get(Run, run_id)
+    assert run is not None and run.batch_id is None  # the batch went with its project
+    assert db_session.get(PageText, page.id).run_id == run_id
+    assert db_session.query(DateMarker).filter_by(page_id=page.id).count() == 1  # the page's, so kept
+    assert db_session.get(Batch, batch_id) is None
+    assert _no_broken_links(db_session)
+
+
+def test_the_run_a_kept_pages_text_hangs_off_is_never_removed(db_session, tmp_path):
+    """Even with no answer of its own: removing it would take the page's
+    accepted text with it."""
+    owner, _, page = _make_owning_project_with_page(db_session, tmp_path)
+    _make_pointing_project(db_session, tmp_path, page)
+    _, run_id = _sent_in_a_batch(db_session, owner, page, answered=True)
+    db_session.get(Run, run_id).raw_json = {}
+    db_session.commit()
+
+    delete_project(db_session, owner)
+    db_session.commit()
+    db_session.expire_all()
+
+    assert db_session.get(Run, run_id).batch_id is None
+    assert db_session.get(PageText, page.id).text == "hi"
+    assert _no_broken_links(db_session)
+
+
+def test_a_kept_pages_earlier_answer_is_kept_too(db_session, tmp_path):
+    """Transcribed again since, from the project that keeps it: the earlier
+    answer, paid for in the deleted project's batch, stays as history."""
+    owner, _, page = _make_owning_project_with_page(db_session, tmp_path)
+    _make_pointing_project(db_session, tmp_path, page)
+    _, earlier_run_id = _sent_in_a_batch(db_session, owner, page, answered=True, at=datetime.utcnow() - timedelta(days=1))
+    later = Run(page_id=page.id, engine="cli", model="claude-sonnet-5-5", raw_json={"lines": []})
+    db_session.add(later)
+    db_session.flush()
+    db_session.get(PageText, page.id).run_id = later.id
+    db_session.commit()
+
+    delete_project(db_session, owner)
+    db_session.commit()
+    db_session.expire_all()
+
+    assert db_session.get(Run, earlier_run_id).batch_id is None
+    assert db_session.get(PageText, page.id).run_id == later.id
+    assert _no_broken_links(db_session)
+
+
+def test_a_kept_page_that_is_done_waiting_keeps_its_status(db_session, tmp_path):
+    """The deleted project's batch never returned it (an empty run left
+    behind, as 805 live pages have), but the page has its text from an
+    earlier run: the empty run goes, the page stays as it is."""
+    owner, _, page = _make_owning_project_with_page(db_session, tmp_path)
+    _make_pointing_project(db_session, tmp_path, page)
+    _, answered_run_id = _sent_in_a_batch(db_session, owner, page, answered=True, at=datetime.utcnow() - timedelta(days=1))
+    _, empty_run_id = _sent_in_a_batch(db_session, owner, page, answered=False)
+    db_session.get(Page, page.id).status = "transcribed"
+    db_session.commit()
+
+    delete_project(db_session, owner)
+    db_session.commit()
+    db_session.expire_all()
+
+    assert db_session.get(Page, page.id).status == "transcribed"
+    assert db_session.get(Run, empty_run_id) is None
+    assert db_session.get(PageText, page.id).run_id == answered_run_id
+    assert _no_broken_links(db_session)
+
+
+def test_a_kept_page_waiting_on_the_deleted_projects_batch_goes_back_to_ready(db_session, tmp_path):
+    """Its answer will never be collected now, so it's sent again from the
+    project that keeps it."""
+    owner, _, page = _make_owning_project_with_page(db_session, tmp_path)
+    _make_pointing_project(db_session, tmp_path, page)
+    batch_id, run_id = _sent_in_a_batch(db_session, owner, page, answered=False)
+
+    delete_project(db_session, owner)
+    db_session.commit()
+    db_session.expire_all()
+
+    assert db_session.get(Page, page.id).status == "ready"
+    assert db_session.get(Run, run_id) is None
+    assert db_session.get(Batch, batch_id) is None
+    assert _no_broken_links(db_session)
+
+
+def test_the_owners_page_sent_in_the_pointing_projects_batch_keeps_its_answer(db_session, tmp_path):
+    owner, owner_notebook, page = _make_owning_project_with_page(db_session, tmp_path)
+    pointer_project, _ = _make_pointing_project(db_session, tmp_path, page)
+    batch_id, run_id = _sent_in_a_batch(db_session, pointer_project, page, answered=True)
+
+    delete_project(db_session, pointer_project)
+    db_session.commit()
+    db_session.expire_all()
+
+    survivor = db_session.get(Page, page.id)
+    assert survivor.notebook_id == owner_notebook.id and survivor.status == "transcribed"
+    assert db_session.get(Run, run_id).batch_id is None
+    assert db_session.get(PageText, page.id).run_id == run_id
+    assert db_session.get(Batch, batch_id) is None
+    assert _no_broken_links(db_session)
+
+
+def test_a_page_waiting_on_a_newer_run_is_left_waiting(db_session, tmp_path):
+    """Only the run a page is waiting on sends it back to ready: here it was
+    sent again, in the other project's batch, after the deleted one's."""
+    owner, _, page = _make_owning_project_with_page(db_session, tmp_path)
+    pointer_project, _ = _make_pointing_project(db_session, tmp_path, page)
+    earlier = datetime.utcnow() - timedelta(hours=1)
+    _, old_run_id = _sent_in_a_batch(db_session, owner, page, answered=False, at=earlier)
+    other_batch_id, new_run_id = _sent_in_a_batch(db_session, pointer_project, page, answered=False)
+
+    delete_project(db_session, owner)
+    db_session.commit()
+    db_session.expire_all()
+
+    assert db_session.get(Page, page.id).status == "submitted"
+    assert db_session.get(Run, old_run_id) is None
+    assert db_session.get(Run, new_run_id).batch_id == other_batch_id
+    assert _no_broken_links(db_session)
 
 
 def test_stitching_a_pointer_only_notebook_still_produces_entries(db_session, tmp_path):
