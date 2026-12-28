@@ -1,7 +1,9 @@
 import { Box, Group, Modal, Text } from "@mantine/core";
+import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { useEffect, useRef, useState } from "react";
 import { api, PictureBox } from "../api/client";
+import { PHONE_QUERY } from "./review/PhoneReview";
 import { LatestValueSender } from "../utils/latestValueSender";
 
 // Drawing boxed pictures on a page's picture (backend PagePicture): drag on
@@ -15,7 +17,7 @@ type Corner = "nw" | "ne" | "sw" | "se";
 export type Drag =
   | { kind: "new"; id: string; fromX: number; fromY: number }
   | { kind: "move"; id: string; fromX: number; fromY: number; orig: PictureBox }
-  | { kind: "resize"; id: string; corner: Corner; orig: PictureBox };
+  | { kind: "resize"; id: string; corner: Corner; fromX: number; fromY: number; orig: PictureBox };
 
 // Smaller than this (picture pixels) on either side is a slip of the
 // mouse, not a picture -- the same limit the server applies.
@@ -37,12 +39,23 @@ export function dragTo(drag: Drag, x: number, y: number, size: { w: number; h: n
     const dy = clamp(py - drag.fromY, -orig.y0, size.h - orig.y1);
     return { ...orig, x0: orig.x0 + dx, y0: orig.y0 + dy, x1: orig.x1 + dx, y1: orig.y1 + dy };
   }
-  const left = drag.corner === "nw" || drag.corner === "sw" ? px : orig.x0;
-  const right = drag.corner === "ne" || drag.corner === "se" ? px : orig.x1;
-  const top = drag.corner === "nw" || drag.corner === "ne" ? py : orig.y0;
-  const bottom = drag.corner === "sw" || drag.corner === "se" ? py : orig.y1;
+  // The corner moves as far as the pointer has, not to the pointer: a
+  // finger grabs it from a little way off (its grab area is bigger than
+  // the square shown), and it mustn't jump there.
+  const dx = Math.round(x) - drag.fromX;
+  const dy = Math.round(y) - drag.fromY;
+  const across = (edge: number) => clamp(edge + dx, 0, size.w);
+  const down = (edge: number) => clamp(edge + dy, 0, size.h);
+  const left = drag.corner === "nw" || drag.corner === "sw" ? across(orig.x0) : orig.x0;
+  const right = drag.corner === "ne" || drag.corner === "se" ? across(orig.x1) : orig.x1;
+  const top = drag.corner === "nw" || drag.corner === "ne" ? down(orig.y0) : orig.y0;
+  const bottom = drag.corner === "sw" || drag.corner === "se" ? down(orig.y1) : orig.y1;
   return { ...orig, x0: Math.min(left, right), y0: Math.min(top, bottom), x1: Math.max(left, right), y1: Math.max(top, bottom) };
 }
+
+// A finger-sized grab area round each corner on a touch screen (CSS px).
+export const TOUCH_GRAB = 40;
+export const COARSE_POINTER = "(pointer: coarse)";
 
 const CORNERS: Corner[] = ["nw", "ne", "sw", "se"];
 const CORNER_CURSOR: Record<Corner, string> = { nw: "nwse-resize", se: "nwse-resize", ne: "nesw-resize", sw: "nesw-resize" };
@@ -64,6 +77,11 @@ export default function PictureBoxEditor({
   onClose: () => void;
   onChanged?: (boxes: PictureBox[]) => void;
 }) {
+  // A phone, or any touch screen: full screen, and corners a finger can grab.
+  const small = useMediaQuery(PHONE_QUERY, undefined, { getInitialValueInEffect: false });
+  const coarse = useMediaQuery(COARSE_POINTER, undefined, { getInitialValueInEffect: false });
+  const touch = Boolean(small || coarse);
+  const grab = touch ? TOUCH_GRAB : 12;
   const [boxes, setBoxes] = useState<PictureBox[]>([]);
   const [draft, setDraft] = useState<PictureBox | null>(null);
   const [size, setSize] = useState<{ w: number; h: number } | null>(null);
@@ -177,10 +195,10 @@ export default function PictureBoxEditor({
   const shown = draft ? [...boxes.filter((b) => b.id !== draft.id), draft] : boxes;
 
   return (
-    <Modal opened={opened} onClose={close} size="auto" title="Pictures on this page">
+    <Modal opened={opened} onClose={close} size="auto" fullScreen={touch} title="Pictures on this page">
       <Text size="sm" c="dimmed" mb="xs">
-        Drag on the page to box a picture; drag a box to move it, or a corner to resize it. It's shown right after the last
-        line it reaches, alongside the text.
+        {touch ? "Drag a finger across the page" : "Drag on the page"} to box a picture; drag a box to move it, or a corner to
+        resize it. It's shown right after the last line it reaches, alongside the text.
       </Text>
       <Box pos="relative" style={{ display: "inline-block", lineHeight: 0 }}>
         <img
@@ -188,7 +206,9 @@ export default function PictureBoxEditor({
           src={`/api/projects/${projectId}/pages/${pageId}/image`}
           alt="page"
           draggable={false}
-          style={{ display: "block", maxWidth: "100%", maxHeight: "75vh", userSelect: "none" }}
+          // On a phone, the whole page on one screen: a finger on it
+          // draws, so it can't scroll the page.
+          style={{ display: "block", maxWidth: "100%", maxHeight: touch ? "calc(100dvh - 190px)" : "75vh", userSelect: "none" }}
           onLoad={(e) => setSize({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })}
         />
         {size && (
@@ -220,28 +240,41 @@ export default function PictureBoxEditor({
                 }
               >
                 {CORNERS.map((corner) => (
+                  // The square shown is small; what a finger can grab
+                  // around it is bigger on a touch screen.
                   <div
                     key={corner}
                     data-testid={`picture-corner-${corner}`}
                     style={{
                       position: "absolute",
-                      width: 12,
-                      height: 12,
-                      background: "var(--mantine-color-grape-6)",
-                      left: corner.endsWith("w") ? -7 : undefined,
-                      right: corner.endsWith("e") ? -7 : undefined,
-                      top: corner.startsWith("n") ? -7 : undefined,
-                      bottom: corner.startsWith("s") ? -7 : undefined,
+                      width: grab,
+                      height: grab,
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      left: corner.endsWith("w") ? -grab / 2 - 1 : undefined,
+                      right: corner.endsWith("e") ? -grab / 2 - 1 : undefined,
+                      top: corner.startsWith("n") ? -grab / 2 - 1 : undefined,
+                      bottom: corner.startsWith("s") ? -grab / 2 - 1 : undefined,
                       cursor: CORNER_CURSOR[corner],
                     }}
-                    onPointerDown={(e) => begin(e, () => ({ kind: "resize", id: box.id, corner, orig: box }))}
-                  />
+                    onPointerDown={(e) =>
+                      begin(e, (at) => ({ kind: "resize", id: box.id, corner, fromX: Math.round(at.x), fromY: Math.round(at.y), orig: box }))
+                    }
+                  >
+                    <div style={{ width: 12, height: 12, flex: "none", background: "var(--mantine-color-grape-6)" }} />
+                  </div>
                 ))}
                 <button
                   type="button"
                   aria-label="Delete this picture box"
                   title="Delete this picture box"
-                  style={{ position: "absolute", top: 2, right: 2, lineHeight: 1, padding: "0 4px", cursor: "pointer" }}
+                  style={
+                    touch
+                      ? // Clear of the top right corner's grab area.
+                        { position: "absolute", top: 4, right: grab / 2 + 4, width: 36, height: 36, fontSize: 22, lineHeight: 1, padding: 0, cursor: "pointer" }
+                      : { position: "absolute", top: 2, right: 2, lineHeight: 1, padding: "0 4px", cursor: "pointer" }
+                  }
                   onPointerDown={(e) => e.stopPropagation()}
                   onClick={() => remove(box.id)}
                 >

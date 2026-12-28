@@ -1,7 +1,8 @@
 import { MantineProvider } from "@mantine/core";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import PictureBoxEditor, { dragTo } from "./PictureBoxEditor";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import PictureBoxEditor, { COARSE_POINTER, dragTo, TOUCH_GRAB } from "./PictureBoxEditor";
+import { PHONE_QUERY } from "./review/PhoneReview";
 import { api, PictureBox } from "../api/client";
 import { theme } from "../theme";
 
@@ -37,10 +38,24 @@ describe("dragTo", () => {
 
   it("resizes from the dragged corner, the opposite one staying put", () => {
     const orig: PictureBox = { id: "b", x0: 100, y0: 100, x1: 300, y1: 200 };
-    expect(dragTo({ kind: "resize", id: "b", corner: "se", orig }, 400, 260, SIZE)).toEqual({ ...orig, x1: 400, y1: 260 });
-    expect(dragTo({ kind: "resize", id: "b", corner: "nw", orig }, 50, -20, SIZE)).toEqual({ ...orig, x0: 50, y0: 0 });
+    const se = { kind: "resize", id: "b", corner: "se", fromX: 300, fromY: 200, orig } as const;
+    const nw = { kind: "resize", id: "b", corner: "nw", fromX: 100, fromY: 100, orig } as const;
+    expect(dragTo(se, 400, 260, SIZE)).toEqual({ ...orig, x1: 400, y1: 260 });
+    expect(dragTo(nw, 50, -20, SIZE)).toEqual({ ...orig, x0: 50, y0: 0 });
     // dragged past the opposite corner: the box flips rather than going negative
-    expect(dragTo({ kind: "resize", id: "b", corner: "nw", orig }, 350, 250, SIZE)).toEqual({ ...orig, x0: 300, y0: 200, x1: 350, y1: 250 });
+    expect(dragTo(nw, 350, 250, SIZE)).toEqual({ ...orig, x0: 300, y0: 200, x1: 350, y1: 250 });
+    // never off the picture
+    expect(dragTo(se, 5000, 5000, SIZE)).toEqual({ ...orig, x1: 800, y1: 1000 });
+  });
+
+  it("moves a corner grabbed from a little way off as far as the pointer goes, without jumping to it", () => {
+    const orig: PictureBox = { id: "b", x0: 100, y0: 100, x1: 300, y1: 200 };
+    // Grabbed 20 px beyond the bottom right corner (a finger's grab area).
+    const se = { kind: "resize", id: "b", corner: "se", fromX: 320, fromY: 220, orig } as const;
+    expect(dragTo(se, 320, 220, SIZE)).toEqual(orig);
+    expect(dragTo(se, 350, 240, SIZE)).toEqual({ ...orig, x1: 330, y1: 220 });
+    const nw = { kind: "resize", id: "b", corner: "nw", fromX: 85, fromY: 90, orig } as const;
+    expect(dragTo(nw, 75, 70, SIZE)).toEqual({ ...orig, x0: 90, y0: 80 });
   });
 });
 
@@ -109,6 +124,65 @@ describe("PictureBoxEditor", () => {
     act(() => drag(screen.getByTestId("picture-corner-se"), overlay, [160, 110], [200, 150]));
     await waitFor(() => expect(api.updatePicture).toHaveBeenLastCalledWith("p1", "pg1", { id: "b1", x0: 120, y0: 120, x1: 400, y1: 300 }));
     expect(api.createPicture).not.toHaveBeenCalled();
+  });
+
+  it("resizes from a corner grabbed off its point by how far it's dragged", async () => {
+    const { overlay } = await openEditor([{ id: "b1", x0: 100, y0: 100, x1: 300, y1: 200 }]);
+    await screen.findByTestId("picture-box");
+    // The corner is at (150, 100) on screen; grabbed 5 px right and below it.
+    act(() => drag(screen.getByTestId("picture-corner-se"), overlay, [155, 105], [175, 115]));
+    await waitFor(() => expect(api.updatePicture).toHaveBeenCalledWith("p1", "pg1", { id: "b1", x0: 100, y0: 100, x1: 340, y1: 220 }));
+  });
+
+  it("is small and in a box on a computer, with a mouse-sized corner and ×", async () => {
+    await openEditor([{ id: "b1", x0: 100, y0: 100, x1: 300, y1: 200 }]);
+    await screen.findByTestId("picture-box");
+    expect(screen.getByRole("dialog").closest("[data-full-screen]")).toBeNull();
+    expect(screen.getByTestId("picture-corner-se").style.width).toBe("12px");
+    expect(screen.getByRole("button", { name: "Delete this picture box" }).style.width).toBe("");
+    expect(screen.getByText(/^Drag on the page/)).toBeInTheDocument();
+  });
+
+  describe("on a phone or touch screen", () => {
+    const realMatchMedia = window.matchMedia;
+    const matching = (wanted: string) =>
+      ((query: string) => ({
+        matches: query === wanted,
+        media: query,
+        onchange: null,
+        addListener: () => {},
+        removeListener: () => {},
+        addEventListener: () => {},
+        removeEventListener: () => {},
+        dispatchEvent: () => false,
+      })) as typeof window.matchMedia;
+    afterEach(() => {
+      window.matchMedia = realMatchMedia;
+    });
+
+    for (const [what, query] of [
+      ["a phone", PHONE_QUERY],
+      ["a touch screen", COARSE_POINTER],
+    ]) {
+      it(`fills the screen on ${what}, with corners and a × a finger can hit`, async () => {
+        window.matchMedia = matching(query);
+        await openEditor([{ id: "b1", x0: 100, y0: 100, x1: 300, y1: 200 }]);
+        await screen.findByTestId("picture-box");
+        expect(document.querySelector(".mantine-Modal-content[data-full-screen]")).not.toBeNull();
+        const corner = screen.getByTestId("picture-corner-se");
+        expect(corner.style.width).toBe(`${TOUCH_GRAB}px`);
+        expect(corner.style.height).toBe(`${TOUCH_GRAB}px`);
+        // centred on the box's corner, the square shown inside it
+        expect(corner.style.right).toBe(`${-TOUCH_GRAB / 2 - 1}px`);
+        expect(corner.style.bottom).toBe(`${-TOUCH_GRAB / 2 - 1}px`);
+        expect((corner.firstChild as HTMLElement).style.width).toBe("12px");
+        const del = screen.getByRole("button", { name: "Delete this picture box" });
+        expect(del.style.width).toBe("36px");
+        // clear of the top right corner's grab area
+        expect(parseFloat(del.style.right)).toBeGreaterThanOrEqual(TOUCH_GRAB / 2);
+        expect(screen.getByText(/^Drag a finger across the page/)).toBeInTheDocument();
+      });
+    }
   });
 
   it("deletes a box with its ×, without starting a drag", async () => {
