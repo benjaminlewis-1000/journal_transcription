@@ -1,8 +1,9 @@
-import { Badge, Box, Button, Drawer, Group, Modal, Stack, Text } from "@mantine/core";
-import { ReactNode, useEffect, useState } from "react";
+import { Badge, Box, Button, Drawer, Group, Modal, Stack, Text, Textarea } from "@mantine/core";
+import { ReactNode, useEffect, useRef, useState } from "react";
 import type { DateCandidate, DateMarker, PageNeighbor, PageNeighbors, ReviewFlag, ReviewLine } from "../../api/client";
 import { dateChipLook } from "./DateChoices";
-import { FLAG_COLOR, FlagChoices, flagGroupColor, flagShowsStruck } from "./FlagChoices";
+import { clickedCharIndex } from "../../utils/caret";
+import { FLAG_COLOR, FlagChoices, flagGroupColor, flagShowsStruck, LanguageSelect } from "./FlagChoices";
 
 /** The review screen switches to this layout below this width -- the
  * width the rest of the app (Mantine's "sm") treats as a phone. */
@@ -203,7 +204,8 @@ const TEXT_STYLE: React.CSSProperties = {
 };
 
 /** A typed line: its words, flagged ones highlighted, a ¶ where it starts
- * a paragraph, and its date chip if it has a date. */
+ * a paragraph, and its date chip if it has a date. Tapping its words
+ * (not a flagged one) starts editing it there. */
 function TypedLine({
   line,
   layout,
@@ -211,6 +213,7 @@ function TypedLine({
   marker,
   candidate,
   onTapFlag,
+  onTapText,
 }: {
   line: ReviewLine;
   layout: LineLayout | undefined;
@@ -218,6 +221,7 @@ function TypedLine({
   marker: DateMarker | null;
   candidate: DateCandidate | null;
   onTapFlag: (key: string) => void;
+  onTapText?: (e: React.MouseEvent<HTMLElement>) => void;
 }) {
   const date = marker || candidate ? dateChipLook(marker, candidate) : null;
   return (
@@ -227,6 +231,8 @@ function TypedLine({
           ¶{" "}
         </Text>
       )}
+      {/* Only the line's own words, so a tap maps to a place in its text. */}
+      <span onClick={onTapText} style={{ cursor: onTapText ? "text" : undefined }} data-testid={`words-${line.n}`}>
       {layout
         ? layout.segments.map((seg, i) =>
             seg.group ? (
@@ -242,6 +248,7 @@ function TypedLine({
             )
           )
         : line.text}
+      </span>
       {layout?.unlocated
         .filter((group) => group.some((f) => f.status === "open"))
         .map((group) => (
@@ -259,6 +266,110 @@ function TypedLine({
         </Badge>
       )}
     </Text>
+  );
+}
+
+/** Editing one line on a phone: a box that wraps (lines wrap on a phone),
+ * with the cursor where the line was tapped, the handwriting staying in
+ * view above it. Typing goes to `liveEditTextRef` only, as on the
+ * computer; Done, the keyboard's Enter, or leaving the box saves it --
+ * except while a language is being picked for some of its words. */
+function LineEditor({
+  line,
+  cursorAt,
+  liveEditTextRef,
+  langTagText,
+  onCommit,
+  onStartLangTag,
+  onSelectLangTag,
+  onCancelLangTag,
+}: {
+  line: ReviewLine;
+  cursorAt: number | null;
+  liveEditTextRef: React.MutableRefObject<string | null>;
+  langTagText: string | null;
+  onCommit: () => void;
+  onStartLangTag: (text: string) => void;
+  onSelectLangTag: (text: string, code: string) => void;
+  onCancelLangTag: () => void;
+}) {
+  const boxRef = useRef<HTMLTextAreaElement>(null);
+  const selectionRef = useRef<[number, number]>([0, 0]);
+  const [needsSelection, setNeedsSelection] = useState(false);
+  useEffect(() => {
+    const box = boxRef.current;
+    if (!box) return;
+    // The line to the top of the screen first, so the keyboard coming up
+    // doesn't cover it; then the cursor where it was tapped.
+    box.closest("[data-phone-line]")?.scrollIntoView({ block: "start" });
+    box.focus({ preventScroll: true });
+    const at = cursorAt ?? box.value.length;
+    box.setSelectionRange(at, at);
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // A button pressed while typing mustn't take the focus from the box
+  // (that would save the line, and lose the selected words).
+  const keepFocus = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const box = boxRef.current;
+    if (box) selectionRef.current = [box.selectionStart, box.selectionEnd];
+  };
+  return (
+    <Stack gap={6} data-testid={`editor-${line.n}`}>
+      <Textarea
+        ref={boxRef}
+        autosize
+        minRows={1}
+        defaultValue={line.text}
+        enterKeyHint="done"
+        aria-label={`Line ${line.n}`}
+        onChange={(e) => {
+          liveEditTextRef.current = e.currentTarget.value;
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== "Enter") return;
+          e.preventDefault();
+          onCommit();
+        }}
+        onBlur={() => {
+          if (langTagText !== null) return;
+          onCommit();
+        }}
+        styles={{ input: { fontFamily: "monospace", fontSize: 16, lineHeight: 1.45 } }}
+      />
+      {langTagText !== null ? (
+        <Group gap="xs" align="center">
+          <Text size="sm">Tag “{langTagText}” as:</Text>
+          <LanguageSelect size="md" w={210} value={null} onSelect={(code) => onSelectLangTag(langTagText, code)} />
+          <Button variant="subtle" color="gray" onClick={onCancelLangTag}>
+            Cancel
+          </Button>
+        </Group>
+      ) : (
+        <Group gap="xs">
+          <Button
+            variant="default"
+            onMouseDown={keepFocus}
+            onClick={() => {
+              const [from, to] = selectionRef.current;
+              const words = (boxRef.current?.value ?? "").slice(from, to).trim();
+              setNeedsSelection(!words);
+              if (words) onStartLangTag(words);
+            }}
+          >
+            🌐 Another language
+          </Button>
+          <Button onMouseDown={keepFocus} onClick={onCommit}>
+            Done
+          </Button>
+        </Group>
+      )}
+      {needsSelection && (
+        <Text size="sm" c="dimmed">
+          Select the words first (press and hold on one), then tap 🌐 again.
+        </Text>
+      )}
+    </Stack>
   );
 }
 
@@ -315,6 +426,15 @@ export interface PhoneReviewProps {
   // Opens a flag group's choices (its key), or closes them (null).
   onSetActiveGroup: (key: string | null) => void;
   onResolveGroup: (group: ReviewFlag[], replacement: string | null, lang?: string | null) => void;
+  // Editing a line: the same state and handlers as the computer's.
+  editingLineN: number | null;
+  liveEditTextRef: React.MutableRefObject<string | null>;
+  langTagPrompt: { lineN: number; text: string } | null;
+  onStartEdit: (n: number, lineText: string, e: React.MouseEvent<HTMLElement>) => void;
+  onCommitEdit: (n: number) => void;
+  onStartLangTag: (n: number, text: string) => void;
+  onSelectLangTag: (n: number, text: string, code: string) => void;
+  onCancelLangTag: () => void;
 }
 
 const LOCKED_STYLE: React.CSSProperties = { pointerEvents: "none", opacity: 0.35, filter: "grayscale(1)" };
@@ -369,7 +489,24 @@ export default function PhoneReview(props: PhoneReviewProps) {
       />
     ) : null;
 
-  const typed = (line: ReviewLine) => {
+  // Where in its text a line was tapped to start editing it.
+  const cursorAtRef = useRef<number | null>(null);
+  // `interactive` false: shown for reading only (the zoomed line).
+  const typed = (line: ReviewLine, interactive = true) => {
+    if (interactive && props.editingLineN === line.n) {
+      return (
+        <LineEditor
+          line={line}
+          cursorAt={cursorAtRef.current}
+          liveEditTextRef={props.liveEditTextRef}
+          langTagText={props.langTagPrompt?.lineN === line.n ? props.langTagPrompt.text : null}
+          onCommit={() => props.onCommitEdit(line.n)}
+          onStartLangTag={(text) => props.onStartLangTag(line.n, text)}
+          onSelectLangTag={(text, code) => props.onSelectLangTag(line.n, text, code)}
+          onCancelLangTag={props.onCancelLangTag}
+        />
+      );
+    }
     const marker = props.dateMarkers.find((m) => m.line_n === line.n) ?? null;
     const candidate =
       marker || props.dismissedCandidateLines.has(line.n) ? null : props.dateCandidates.find((c) => c.line_n === line.n) ?? null;
@@ -380,7 +517,15 @@ export default function PhoneReview(props: PhoneReviewProps) {
         activeFlagId={props.activeFlagId}
         marker={marker}
         candidate={candidate}
-        onTapFlag={props.onSetActiveGroup}
+        onTapFlag={interactive ? props.onSetActiveGroup : () => undefined}
+        onTapText={
+          interactive
+            ? (e) => {
+                cursorAtRef.current = clickedCharIndex(e, line.text);
+                props.onStartEdit(line.n, line.text, e);
+              }
+            : undefined
+        }
       />
     );
   };
@@ -449,7 +594,7 @@ export default function PhoneReview(props: PhoneReviewProps) {
         <Stack gap={12} mt="xs">
           {lines.map((line) => (
             // The scroll margin keeps a line scrolled to clear of the bars at the top.
-            <Box key={line.n} data-testid={`phone-line-${line.n}`} style={{ scrollMarginTop: 110 }}>
+            <Box key={line.n} data-testid={`phone-line-${line.n}`} data-phone-line style={{ scrollMarginTop: 110 }}>
               {line.y !== null && natural && pitch ? (
                 <Box onClick={() => setZoomLineN(line.n)} style={{ cursor: "zoom-in" }} aria-label={`Zoom into line ${line.n}`}>
                   {strip(line)}
@@ -561,7 +706,7 @@ export default function PhoneReview(props: PhoneReviewProps) {
         {zoomLine && (
           <>
             {zoomed(zoomLine, flags.filter((f) => f.line === zoomLine.n), true)}
-            <Box mt="md">{typed(zoomLine)}</Box>
+            <Box mt="md">{typed(zoomLine, false)}</Box>
           </>
         )}
       </Modal>

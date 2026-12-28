@@ -468,6 +468,152 @@ describe("Flags on a phone", () => {
   });
 });
 
+describe("Editing lines on a phone", () => {
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === PHONE_QUERY,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    vi.mocked(api.me).mockResolvedValue({ id: "me", auth_subject: "me", display_name: "Me", is_admin: false, timezone: "UTC" });
+    vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.updatePageText).mockReset();
+    vi.mocked(api.updatePageText).mockResolvedValue({ ok: true });
+    vi.mocked(api.createNonEnglishFlag).mockReset();
+    vi.mocked(api.pageNeighbors).mockResolvedValue({ previous: null, next: null });
+    vi.mocked(api.listPictures).mockResolvedValue([]);
+  });
+  afterEach(() => {
+    window.matchMedia = realMatchMedia;
+  });
+
+  const lastSavedLines = () => {
+    const calls = vi.mocked(api.updatePageText).mock.calls;
+    return calls[calls.length - 1]?.[2] as { n: number; text: string }[];
+  };
+
+  it("opens a line for editing when its words are tapped, under its handwriting, cursor where tapped", async () => {
+    await openPhonePage();
+    const user = userEvent.setup();
+    await user.click(screen.getByText("second line"));
+    const box = within(screen.getByTestId("phone-line-2")).getByRole("textbox", { name: "Line 2" }) as HTMLTextAreaElement;
+    expect(box).toHaveValue("second line");
+    expect(box).toHaveFocus();
+    expect(box.selectionStart).toBe("second line".length); // jsdom can't say where: the end
+    // The handwriting stays above the box.
+    const line = screen.getByTestId("phone-line-2");
+    expect(within(line).getByTestId("strip-2").compareDocumentPosition(box) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  });
+
+  it("puts the cursor at the tapped letter, not counting the paragraph mark in front", async () => {
+    await openPhonePage({ ...PAGE, flags: [] });
+    const words = screen.getByTestId("words-1");
+    const textNode = words.firstChild!.nodeType === Node.TEXT_NODE ? words.firstChild! : words.querySelector("span")!.firstChild!;
+    const doc = document as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null };
+    doc.caretRangeFromPoint = () => {
+      const range = document.createRange();
+      range.setStart(textNode, 3);
+      return range;
+    };
+    try {
+      fireEvent.click(words);
+      const box = (await screen.findByRole("textbox", { name: "Line 1" })) as HTMLTextAreaElement;
+      expect(box.selectionStart).toBe(3);
+    } finally {
+      Reflect.deleteProperty(doc, "caretRangeFromPoint");
+    }
+  });
+
+  it("saves the edited line with Done, as the computer does", async () => {
+    await openPhonePage();
+    const user = userEvent.setup();
+    await user.click(screen.getByText("second line"));
+    const box = screen.getByRole("textbox", { name: "Line 2" });
+    await user.clear(box);
+    await user.type(box, "second line, edited");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.queryByRole("textbox", { name: "Line 2" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("typed-2")).toHaveTextContent("second line, edited");
+    await waitFor(() => expect(lastSavedLines().find((l) => l.n === 2)?.text).toBe("second line, edited"));
+    expect(vi.mocked(api.updatePageText)).toHaveBeenCalledTimes(1); // once: Done didn't also save on leaving the box
+  });
+
+  it("saves with the keyboard's Enter, and on leaving the box", async () => {
+    await openPhonePage();
+    const user = userEvent.setup();
+    await user.click(screen.getByText("second line"));
+    await user.type(screen.getByRole("textbox", { name: "Line 2" }), " more{Enter}");
+    expect(screen.getByTestId("typed-2")).toHaveTextContent("second line more");
+
+    await user.click(screen.getByText("third line"));
+    await user.type(screen.getByRole("textbox", { name: "Line 3" }), " too");
+    fireEvent.blur(screen.getByRole("textbox", { name: "Line 3" }));
+    expect(screen.getByTestId("typed-3")).toHaveTextContent("third line too");
+    await waitFor(() => expect(lastSavedLines().find((l) => l.n === 3)?.text).toBe("third line too"));
+  });
+
+  it("tags the selected words as another language, saving the line as it is", async () => {
+    vi.mocked(api.createNonEnglishFlag).mockResolvedValue({
+      id: "f-pt", line: 2, text: "line", alts: [], reason: "", status: "accepted", kind: "non_english", lang: "pt", bbox: null, bbox_approx: false,
+    });
+    await openPhonePage();
+    const user = userEvent.setup();
+    await user.click(screen.getByText("second line"));
+    const box = screen.getByRole("textbox", { name: "Line 2" }) as HTMLTextAreaElement;
+    box.setSelectionRange(7, 11); // "line"
+    await user.click(screen.getByRole("button", { name: /Another language/ }));
+    expect(box).toHaveFocus(); // still typing: not saved and closed by the button
+    expect(screen.getByText("Tag “line” as:")).toBeInTheDocument();
+    const select = screen.getByPlaceholderText("Search language...");
+    await user.click(select);
+    await user.type(select, "Portug");
+    await user.click(await screen.findByText("Portuguese"));
+    await waitFor(() => expect(api.createNonEnglishFlag).toHaveBeenCalledWith("p1", "pg1", 2, "line", "pt"));
+    await waitFor(() => expect(screen.queryByRole("textbox", { name: "Line 2" })).not.toBeInTheDocument());
+  });
+
+  it("asks for words to be selected first, and lets a tag be called off", async () => {
+    await openPhonePage();
+    const user = userEvent.setup();
+    await user.click(screen.getByText("second line"));
+    const box = screen.getByRole("textbox", { name: "Line 2" }) as HTMLTextAreaElement;
+    box.setSelectionRange(3, 3);
+    await user.click(screen.getByRole("button", { name: /Another language/ }));
+    expect(screen.getByText(/Select the words first/)).toBeInTheDocument();
+    expect(screen.queryByText(/as:/)).not.toBeInTheDocument();
+
+    box.setSelectionRange(0, 6);
+    await user.click(screen.getByRole("button", { name: /Another language/ }));
+    expect(screen.queryByText(/Select the words first/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByText(/as:/)).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Line 2" })).toBeInTheDocument();
+    expect(api.createNonEnglishFlag).not.toHaveBeenCalled();
+  });
+
+  it("opens a flagged word's choices instead of editing its line", async () => {
+    await openPhonePage();
+    const user = userEvent.setup();
+    await user.click(screen.getByText("wrld"));
+    expect(await screen.findByTestId("flag-sheet-body")).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "Line 1" })).not.toBeInTheDocument();
+  });
+
+  it("doesn't edit from the zoomed handwriting", async () => {
+    await openPhonePage();
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("strip-2"));
+    const dialog = await screen.findByRole("dialog");
+    await user.click(within(dialog).getByText("second line"));
+    expect(screen.queryByRole("textbox", { name: "Line 2" })).not.toBeInTheDocument();
+  });
+});
+
 describe("zoomScrollFor", () => {
   const f = (x0: number, x1: number, status = "open") =>
     ({ ...PAGE.flags[0], id: `${x0}`, status, bbox: { x0, y0: 0, x1, y1: 10 } });
