@@ -4,7 +4,9 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TranscriptionReview from "./TranscriptionReview";
 import { api, ReviewPage } from "../api/client";
-import { PHONE_QUERY, boxInStrip, stripBand, zoomScrollFor } from "../components/review/PhoneReview";
+import { FLASH_MS, PHONE_QUERY, stripBand, zoomScrollFor } from "../components/review/PhoneReview";
+import { lineAt, MAX_PAGE_ZOOM, pinchTo, ZOOM_STEP } from "../components/review/WholePage";
+import { boxInStrip } from "../components/review/PageBand";
 import { theme } from "../theme";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
@@ -201,19 +203,19 @@ describe("TranscriptionReview on a phone", () => {
     expect(within(screen.getByRole("dialog")).getByText("second line")).toBeInTheDocument();
   });
 
-  it("keeps Save & mark reviewed off while anything is open, and says what", async () => {
+  it("keeps Mark reviewed off while anything is open, and says what", async () => {
     await openPhonePage({
       ...PAGE,
       date_candidates: [{ line_n: 2, raw: "second line", iso: "2010-03-25", confidence: "high", ambiguous_isos: null, weekday_note: null }],
     });
-    expect(screen.getByRole("button", { name: /Save & mark reviewed/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeDisabled();
     expect(screen.getByTestId("phone-bottom-bar")).toHaveTextContent("Still open: 1 flagged word, 1 date");
   });
 
   it("saves the page and marks it reviewed once nothing is open", async () => {
     await openPhonePage({ ...PAGE, flags: [] });
     const user = userEvent.setup();
-    const button = screen.getByRole("button", { name: /Save & mark reviewed/ });
+    const button = screen.getByRole("button", { name: "Mark reviewed" });
     expect(button).toBeEnabled();
     expect(screen.getByTestId("phone-bottom-bar")).not.toHaveTextContent("Still open");
     await user.click(button);
@@ -231,7 +233,7 @@ describe("TranscriptionReview on a phone", () => {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(await screen.findByTestId("lost-page-banner")).toHaveTextContent("already being reviewed by Mom");
       expect(screen.getByTestId("page-content")).toHaveStyle({ pointerEvents: "none" });
-      expect(screen.getByRole("button", { name: /Save & mark reviewed/ })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeDisabled();
       expect(screen.getByTestId("phone-bottom-bar")).toHaveTextContent("read-only in this window");
     } finally {
       vi.useRealTimers();
@@ -345,11 +347,11 @@ describe("Flags on a phone", () => {
   it("closes the choices after the last flag, and the page can be saved", async () => {
     await openPhonePage(PAGE);
     const user = userEvent.setup();
-    expect(screen.getByRole("button", { name: /Save & mark reviewed/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeDisabled();
     await user.click(screen.getByText("wrld"));
     await user.click(within(await sheet()).getByRole("button", { name: "Accept as-is" }));
     await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
-    expect(screen.getByRole("button", { name: /Save & mark reviewed/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeEnabled();
     expect(screen.queryByRole("button", { name: "Next flag" })).not.toBeInTheDocument();
   });
 
@@ -729,10 +731,10 @@ describe("A line's menu on a phone", () => {
   it("says a detected date isn't one", async () => {
     await openPhonePage({ ...DATED, flags: [] });
     const user = userEvent.setup();
-    expect(screen.getByRole("button", { name: /Save & mark reviewed/ })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeDisabled();
     await user.click(within(await openMenu(user, 2)).getByRole("button", { name: "Not a date" }));
     expect(screen.queryByTestId("date-chip-2")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Save & mark reviewed/ })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeEnabled();
   });
 
   it("goes straight to a date still open from the bottom bar", async () => {
@@ -771,7 +773,7 @@ describe("A line's menu on a phone", () => {
     await expect(screen.findByTestId("line-menu", {}, { timeout: 300 })).rejects.toThrow();
   });
 
-  it("finishes a whole page on the phone: its flag, its date, then Save & mark reviewed", async () => {
+  it("finishes a whole page on the phone: its flag, its date, then Mark reviewed", async () => {
     await openPhonePage(DATED);
     const user = userEvent.setup();
     await user.click(screen.getByRole("button", { name: "1 flag" }));
@@ -780,7 +782,7 @@ describe("A line's menu on a phone", () => {
     await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
     await user.click(screen.getByRole("button", { name: "Go to the date" }));
     await user.click(within(await screen.findByTestId("line-menu")).getByRole("button", { name: "Confirm" }));
-    const save = screen.getByRole("button", { name: /Save & mark reviewed/ });
+    const save = screen.getByRole("button", { name: "Mark reviewed" });
     await waitFor(() => expect(save).toBeEnabled());
     await user.click(save);
     await waitFor(() => expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", expect.any(Array), true, expect.anything()));
@@ -805,5 +807,195 @@ describe("zoomScrollFor", () => {
   });
   it("never scrolls past the left end", () => {
     expect(zoomScrollFor([f(0, 20)], 1000, 400, 2.5)).toBe(0);
+  });
+});
+
+describe("The whole page on a phone", () => {
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === PHONE_QUERY,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    vi.mocked(api.me).mockResolvedValue({ id: "me", auth_subject: "me", display_name: "Me", is_admin: false, timezone: "UTC" });
+    vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.releasePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.releasePageLeaseBeacon).mockReturnValue(undefined);
+    vi.mocked(api.pageNeighbors).mockResolvedValue({ previous: null, next: null });
+    vi.mocked(api.listPictures).mockResolvedValue([]);
+  });
+  afterEach(() => {
+    window.matchMedia = realMatchMedia;
+  });
+
+  const openWholePage = async () => {
+    await openPhonePage();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Page" }));
+    return { user, page: await screen.findByTestId("whole-page") };
+  };
+  const width = () => screen.getByTestId("whole-page").style.width;
+  // Fingers on the screen at these points; jsdom has no Touch, so the
+  // event carries plain points. Returns whether the whole page's own
+  // handler stopped the browser's handling (seen just above it: the
+  // modal's scroll lock, listening on the document, comes after).
+  const touch = (type: string, points: [number, number][]) => {
+    const scroller = screen.getByTestId("whole-page-scroller");
+    const event = new Event(type, { bubbles: true, cancelable: true });
+    const at = points.map(([clientX, clientY]) => ({ clientX, clientY }));
+    Object.defineProperty(event, "touches", { value: at });
+    Object.defineProperty(event, "changedTouches", { value: at.length ? at : [{ clientX: 0, clientY: 0 }] });
+    let stopped = false;
+    const look = (e: Event) => (stopped = e.defaultPrevented);
+    scroller.parentElement!.addEventListener(type, look);
+    fireEvent(scroller, event);
+    scroller.parentElement!.removeEventListener(type, look);
+    return stopped;
+  };
+
+  it("opens the page from the top bar, its flags boxed, with the model's name in its title", async () => {
+    const { page } = await openWholePage();
+    expect(page.querySelector("img")).toHaveAttribute("src", "/api/projects/p1/pages/pg1/image");
+    // The whole picture: one band from the top, as tall as the page.
+    expect(page).toHaveStyle({ aspectRatio: "1000 / 1400", width: "100%" });
+    const box = within(page).getByTestId("whole-page-box-f1");
+    expect(box.style.left).toBe("30%");
+    expect(box.style.top).toBe(`${(90 / 1400) * 100}%`);
+    expect(box.style.border).toContain("yellow-6");
+    expect(within(screen.getByRole("dialog")).getByText("claude-sonnet-5-5")).toBeInTheDocument();
+    // Not in the top bar any more: Page and Pictures needed the room.
+    expect(within(screen.getByTestId("phone-top-bar")).queryByText("claude-sonnet-5-5")).not.toBeInTheDocument();
+  });
+
+  it("can't be opened before the picture's size is known", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    renderReview();
+    await screen.findByTestId("phone-review");
+    expect(screen.getByRole("button", { name: "Page" })).toBeDisabled();
+    pictureLoads();
+    expect(screen.getByRole("button", { name: "Page" })).toBeEnabled();
+  });
+
+  it("zooms in and out with + and −, between the page's width and five times it", async () => {
+    const { user } = await openWholePage();
+    expect(width()).toBe("100%");
+    expect(screen.getByRole("button", { name: "Zoom out" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(width()).toBe(`${ZOOM_STEP * 100}%`);
+    await user.click(screen.getByRole("button", { name: "Zoom out" }));
+    expect(width()).toBe("100%");
+    for (let i = 0; i < 5; i++) await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(width()).toBe(`${MAX_PAGE_ZOOM * 100}%`);
+    expect(screen.getByRole("button", { name: "Zoom in" })).toBeDisabled();
+  });
+
+  it("opens at the page's width again after being left zoomed in", async () => {
+    const { user } = await openWholePage();
+    await user.click(screen.getByRole("button", { name: "Zoom in" }));
+    expect(width()).toBe(`${ZOOM_STEP * 100}%`);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("whole-page")).not.toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "Page" }));
+    await screen.findByTestId("whole-page");
+    expect(width()).toBe("100%");
+  });
+
+  it("zooms with two fingers spreading or pinching, and leaves one finger to scroll", async () => {
+    await openWholePage();
+    touch("touchstart", [[100, 300]]);
+    expect(touch("touchmove", [[60, 340]])).toBe(false); // the browser scrolls
+    touch("touchend", []);
+    expect(width()).toBe("100%");
+
+    touch("touchstart", [[150, 300], [190, 300]]); // 40 apart
+    // 120 apart; the browser's own zoom of the whole screen is stopped.
+    expect(touch("touchmove", [[110, 300], [230, 300]])).toBe(true);
+    expect(width()).toBe("300%");
+    touch("touchmove", [[160, 300], [180, 300]]); // 20 apart: half the start
+    expect(width()).toBe("100%"); // never smaller than the page's width
+    touch("touchend", [[160, 300]]);
+    // A finger left down after a pinch only scrolls.
+    touch("touchmove", [[100, 300]]);
+    expect(width()).toBe("100%");
+  });
+
+  it("goes to the line tapped on the page, closing it and tinting that line for a moment", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const scrolled: Element[] = [];
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      scrolled.push(this);
+    });
+    try {
+      const { page } = await openWholePage();
+      // Shown at half the picture's size, 40 px down the screen: a screen
+      // pixel is two picture pixels.
+      page.getBoundingClientRect = () => ({ left: 0, top: 40, width: 500, height: 700, right: 500, bottom: 740, x: 0, y: 40, toJSON: () => ({}) });
+      // Lines' bands are 100-200, 200-300, 300-400 on the picture: 135 px
+      // down the page on screen is 270 on the picture, in line 2's.
+      fireEvent.click(page, { clientX: 250, clientY: 40 + 135 });
+      await waitFor(() => expect(screen.queryByTestId("whole-page")).not.toBeInTheDocument());
+      const line2 = screen.getByTestId("phone-line-2");
+      expect(scrolled).toContain(line2);
+      expect(line2).toHaveAttribute("data-flash");
+      expect(screen.getByTestId("phone-line-1")).not.toHaveAttribute("data-flash");
+      await vi.advanceTimersByTimeAsync(FLASH_MS);
+      expect(line2).not.toHaveAttribute("data-flash");
+    } finally {
+      spy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("stays open when tapped on a page none of whose lines has a place", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, lines: PAGE.lines.map((l) => ({ ...l, y: null })) });
+    renderReview();
+    await screen.findByTestId("phone-review");
+    pictureLoads();
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Page" }));
+    const page = await screen.findByTestId("whole-page");
+    page.getBoundingClientRect = () => ({ left: 0, top: 0, width: 1000, height: 1400, right: 1000, bottom: 1400, x: 0, y: 0, toJSON: () => ({}) });
+    fireEvent.click(page, { clientX: 500, clientY: 270 });
+    expect(screen.getByTestId("whole-page")).toBeInTheDocument();
+  });
+});
+
+describe("pinchTo", () => {
+  const start = { zoom: 2, left: 100, top: 300, midX: 200, midY: 400, dist: 100 };
+  it("zooms by how far the fingers spread, keeping the spot between them under them", () => {
+    // The spot under the fingers is 300 across, 700 down the zoomed page;
+    // at 3x (from 2x) it's 450, 1050, so the view scrolls to put it back
+    // under the fingers at (200, 400).
+    expect(pinchTo(start, { midX: 200, midY: 400, dist: 150 })).toEqual({ zoom: 3, left: 250, top: 650 });
+  });
+  it("follows the fingers as they move together", () => {
+    expect(pinchTo(start, { midX: 150, midY: 380, dist: 100 })).toEqual({ zoom: 2, left: 150, top: 320 });
+  });
+  it("keeps between the page's width and MAX_PAGE_ZOOM, and never scrolls before the start", () => {
+    expect(pinchTo(start, { midX: 200, midY: 400, dist: 10 })).toEqual({ zoom: 1, left: 0, top: 0 });
+    expect(pinchTo(start, { midX: 200, midY: 400, dist: 1000 }).zoom).toBe(MAX_PAGE_ZOOM);
+  });
+});
+
+describe("lineAt", () => {
+  const lines = PAGE.lines; // places 100, 200, 300 (bands a line spacing of 100 tall), and one with none
+  it("finds the line whose band a spot is in", () => {
+    expect(lineAt(150, lines, 100)).toBe(1);
+    expect(lineAt(201, lines, 100)).toBe(2);
+    expect(lineAt(399, lines, 100)).toBe(3);
+  });
+  it("takes the nearest line above or below the written lines", () => {
+    expect(lineAt(0, lines, 100)).toBe(1);
+    expect(lineAt(1400, lines, 100)).toBe(3);
+  });
+  it("finds none when no line has a place", () => {
+    expect(lineAt(150, lines.map((l) => ({ ...l, y: null })), 100)).toBeNull();
   });
 });

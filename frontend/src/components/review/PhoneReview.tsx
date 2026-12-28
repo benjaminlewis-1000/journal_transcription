@@ -3,7 +3,9 @@ import { ReactNode, useEffect, useRef, useState } from "react";
 import type { DateCandidate, DateMarker, PageNeighbor, PageNeighbors, ReviewFlag, ReviewLine } from "../../api/client";
 import { DateChoices, dateChipLook } from "./DateChoices";
 import { clickedCharIndex } from "../../utils/caret";
-import { FLAG_COLOR, FlagChoices, flagGroupColor, flagShowsStruck, LanguageSelect } from "./FlagChoices";
+import { FlagChoices, flagGroupColor, flagShowsStruck, LanguageSelect } from "./FlagChoices";
+import { PageBand } from "./PageBand";
+import WholePage from "./WholePage";
 
 /** The review screen switches to this layout below this width -- the
  * width the rest of the app (Mantine's "sm") treats as a phone. */
@@ -19,7 +21,6 @@ export const STRIP_BELOW = 1.2;
 // How much bigger a line's handwriting is shown when tapped.
 export const ZOOM = 2.5;
 
-type Box4 = { x0: number; y0: number; x1: number; y1: number };
 export type LineLayout = { segments: { text: string; group: ReviewFlag[] | null }[]; unlocated: ReviewFlag[][] };
 
 /** Where a line's strip sits on the page picture, in the picture's own
@@ -29,18 +30,6 @@ export function stripBand(y: number, pitch: number) {
   // To a hundredth of a pixel, so the CSS made from it stays readable.
   const r = (v: number) => Math.round(v * 100) / 100;
   return { top: r(y - STRIP_ABOVE * pitch), height: r((STRIP_ABOVE + STRIP_BELOW) * pitch) };
-}
-
-/** A box on the page picture as percentages of a strip (left/width of
- * the page's width, top/height of the strip's height): the strip is
- * sized by CSS alone, so it needs no measuring and fits any screen. */
-export function boxInStrip(box: Box4, band: { top: number; height: number }, pageWidth: number) {
-  return {
-    left: (box.x0 / pageWidth) * 100,
-    top: ((box.y0 - band.top) / band.height) * 100,
-    width: ((box.x1 - box.x0) / pageWidth) * 100,
-    height: ((box.y1 - box.y0) / band.height) * 100,
-  };
 }
 
 /** Where to scroll a zoomed line so its first open flag (or with
@@ -53,19 +42,9 @@ export function zoomScrollFor(flags: ReviewFlag[], pageWidth: number, viewWidth:
   return Math.max(0, middle * viewWidth * zoom - viewWidth / 2);
 }
 
-/** One line's band of the page picture, the page's full width scaled to
- * the strip's width (100%, or ZOOM times that inside a sideways scroller),
- * with each of the line's flags boxed as on the computer. */
-function LineStrip({
-  imageUrl,
-  natural,
-  y,
-  pitch,
-  flags,
-  activeFlagId,
-  zoom = 1,
-  lineN,
-}: {
+/** One line's strip of the page picture (100% of the screen's width, or
+ * ZOOM times that inside a sideways scroller). */
+function LineStrip({ y, pitch, zoom = 1, lineN, ...rest }: {
   imageUrl: string;
   natural: { w: number; h: number };
   y: number;
@@ -75,56 +54,8 @@ function LineStrip({
   zoom?: number;
   lineN: number;
 }) {
-  const band = stripBand(y, pitch);
-  const activeIds = activeFlagId ? activeFlagId.split("+") : [];
   return (
-    <Box
-      pos="relative"
-      data-testid={`strip-${lineN}${zoom > 1 ? "-zoomed" : ""}`}
-      style={{
-        width: `${zoom * 100}%`,
-        aspectRatio: `${natural.w} / ${band.height}`,
-        overflow: "hidden",
-        borderRadius: 3,
-        background: "var(--mantine-color-gray-1)",
-      }}
-    >
-      <img
-        src={imageUrl}
-        alt=""
-        draggable={false}
-        style={{ position: "absolute", left: 0, width: "100%", top: `${(-band.top / band.height) * 100}%`, display: "block" }}
-      />
-      {flags.map((f) => {
-        if (!f.bbox) return null;
-        const at = boxInStrip(f.bbox, band, natural.w);
-        const color =
-          f.status !== "open"
-            ? f.lang
-              ? FLAG_COLOR.resolvedNonEnglish
-              : FLAG_COLOR.resolved
-            : activeIds.includes(f.id)
-              ? FLAG_COLOR.active
-              : FLAG_COLOR.open;
-        return (
-          <Box
-            key={f.id}
-            pos="absolute"
-            data-testid={`strip-box-${f.id}`}
-            style={{
-              left: `${at.left}%`,
-              top: `${at.top}%`,
-              width: `${at.width}%`,
-              height: `${at.height}%`,
-              border: `2px ${f.bbox_approx ? "dashed" : "solid"} var(--mantine-color-${color}-6)`,
-              opacity: f.bbox_approx ? 0.6 : 1,
-              borderRadius: 2,
-              pointerEvents: "none",
-            }}
-          />
-        );
-      })}
-    </Box>
+    <PageBand {...rest} band={stripBand(y, pitch)} zoom={zoom} testId={`strip-${lineN}${zoom > 1 ? "-zoomed" : ""}`} boxTestId="strip-box" />
   );
 }
 
@@ -456,6 +387,8 @@ export interface PhoneReviewProps {
 }
 
 const LOCKED_STYLE: React.CSSProperties = { pointerEvents: "none", opacity: 0.35, filter: "grayscale(1)" };
+// How long a line gone to from the whole page stays tinted.
+export const FLASH_MS = 1500;
 
 /** The review screen on a phone: each handwritten line, cut from the page
  * picture at the screen's full width, with its typed line under it, so
@@ -498,6 +431,21 @@ export default function PhoneReview(props: PhoneReviewProps) {
         lineN={line.n}
       />
     ) : null;
+
+  // The whole page, and the line tapped on it: once it has closed, that
+  // line is scrolled to and tinted for a moment, so it's easy to spot.
+  const [wholePageOpen, setWholePageOpen] = useState(false);
+  const goToLineRef = useRef<number | null>(null);
+  const [flashLineN, setFlashLineN] = useState<number | null>(null);
+  useEffect(() => {
+    const n = goToLineRef.current;
+    if (wholePageOpen || n === null) return;
+    goToLineRef.current = null;
+    document.querySelector(`[data-testid="phone-line-${n}"]`)?.scrollIntoView({ block: "start" });
+    setFlashLineN(n);
+    const done = setTimeout(() => setFlashLineN(null), FLASH_MS);
+    return () => clearTimeout(done);
+  }, [wholePageOpen]);
 
   // Where in its text a line was tapped to start editing it.
   const cursorAtRef = useRef<number | null>(null);
@@ -588,15 +536,20 @@ export default function PhoneReview(props: PhoneReviewProps) {
       <Group
         justify="space-between"
         wrap="nowrap"
-        gap="xs"
+        gap={6}
         py={6}
+        data-testid="phone-top-bar"
         style={{ position: "sticky", top: 56, zIndex: 6, background: "var(--mantine-color-body)", borderBottom: "1px solid var(--mantine-color-gray-3)" }}
       >
-        <Button variant="subtle" size="compact-md" px={4} onClick={() => setQueueOpen(true)}>
-          ☰ Queue ({props.queue.count})
+        {/* The count is in the queue's own title: with it, this didn't
+            fit beside Page and Pictures on a phone. */}
+        <Button variant="subtle" size="compact-md" px={4} onClick={() => setQueueOpen(true)} aria-label={`Queue (${props.queue.count})`}>
+          ☰ Queue
         </Button>
-        <Group gap="xs" wrap="nowrap">
-          {props.modelBadge}
+        <Group gap={6} wrap="nowrap">
+          <Button variant="light" px={12} onClick={() => setWholePageOpen(true)} disabled={!natural}>
+            Page
+          </Button>
           {props.pictures}
         </Group>
       </Group>
@@ -623,7 +576,18 @@ export default function PhoneReview(props: PhoneReviewProps) {
         <Stack gap={12} mt="xs">
           {lines.map((line) => (
             // The scroll margin keeps a line scrolled to clear of the bars at the top.
-            <Box key={line.n} data-testid={`phone-line-${line.n}`} data-phone-line style={{ scrollMarginTop: 110 }}>
+            <Box
+              key={line.n}
+              data-testid={`phone-line-${line.n}`}
+              data-phone-line
+              data-flash={flashLineN === line.n ? "" : undefined}
+              style={{
+                scrollMarginTop: 110,
+                borderRadius: 4,
+                transition: "background-color 600ms",
+                background: flashLineN === line.n ? "var(--mantine-color-blue-1)" : undefined,
+              }}
+            >
               {line.y !== null && natural && pitch ? (
                 <Box onClick={() => setZoomLineN(line.n)} style={{ cursor: "zoom-in" }} aria-label={`Zoom into line ${line.n}`}>
                   {strip(line)}
@@ -651,24 +615,28 @@ export default function PhoneReview(props: PhoneReviewProps) {
         }}
         data-testid="phone-bottom-bar"
       >
-        <Group justify="space-between" wrap="nowrap" gap="xs">
+        {/* Wraps on the narrowest phones rather than cut a button off. */}
+        <Group justify="space-between" gap="xs" style={{ rowGap: 6 }}>
           {openGroups.length > 0 ? (
             <Group gap={4} wrap="nowrap">
-              <Button variant="default" px="sm" onClick={() => step(-1)} aria-label="Previous flag" disabled={props.locked}>
+              <Button variant="default" px={10} onClick={() => step(-1)} aria-label="Previous flag" disabled={props.locked}>
                 ◀
               </Button>
-              <Button variant="default" px="sm" onClick={() => openFlag(active && isOpenGroup(active) ? active : openGroups[0])} disabled={props.locked}>
+              <Button variant="default" px={10} onClick={() => openFlag(active && isOpenGroup(active) ? active : openGroups[0])} disabled={props.locked}>
                 {openGroups.length} flag{openGroups.length === 1 ? "" : "s"}
               </Button>
-              <Button variant="default" px="sm" onClick={() => step(1)} aria-label="Next flag" disabled={props.locked}>
+              <Button variant="default" px={10} onClick={() => step(1)} aria-label="Next flag" disabled={props.locked}>
                 ▶
               </Button>
             </Group>
           ) : (
             props.saveStatus
           )}
-          <Button onClick={props.onSave} disabled={!props.canMarkReviewed || props.locked}>
-            Save &amp; mark reviewed
+          {/* Shorter than the computer's "Save & mark reviewed", to fit a
+              360-pixel-wide phone beside the flags' arrows; edits save as
+              they're made, so marking it reviewed is what's left to do. */}
+          <Button onClick={props.onSave} disabled={!props.canMarkReviewed || props.locked} style={{ flexShrink: 0 }}>
+            Mark reviewed
           </Button>
         </Group>
         {openGroups.length > 0 && <Box mt={4}>{props.saveStatus}</Box>}
@@ -810,6 +778,24 @@ export default function PhoneReview(props: PhoneReviewProps) {
           </>
         )}
       </Modal>
+
+      {natural && (
+        <WholePage
+          opened={wholePageOpen}
+          onClose={() => setWholePageOpen(false)}
+          imageUrl={props.imageUrl}
+          natural={natural}
+          pitch={pitch}
+          lines={lines}
+          flags={flags}
+          activeFlagId={props.activeFlagId}
+          badge={props.modelBadge}
+          onGoToLine={(n) => {
+            goToLineRef.current = n;
+            setWholePageOpen(false);
+          }}
+        />
+      )}
     </Box>
   );
 }
