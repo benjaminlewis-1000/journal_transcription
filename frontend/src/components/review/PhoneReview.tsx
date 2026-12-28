@@ -474,14 +474,6 @@ export default function PhoneReview(props: PhoneReviewProps) {
   const activeLine = active?.lineN != null ? lines.find((l) => l.n === active.lineN) ?? null : null;
   const openFlag = (g: PlacedGroup | null) => props.onSetActiveGroup(g ? g.key : null);
   const step = (direction: 1 | -1) => openFlag(stepThroughOpen(placed, props.activeFlagId, direction));
-  // Making a choice moves straight on to the next flag still waiting, so
-  // a page's flags can be gone through one after another; after the
-  // last, the choices close.
-  const resolveAndMoveOn = (g: PlacedGroup) => (replacement: string | null, lang?: string | null) => {
-    const next = stepThroughOpen(placed, g.key, 1, new Set([g.key]));
-    props.onResolveGroup(g.group, replacement, lang);
-    openFlag(next);
-  };
   // Keeps the line being decided on in view behind the choices.
   useEffect(() => {
     if (active?.lineN == null) return;
@@ -726,7 +718,11 @@ export default function PhoneReview(props: PhoneReviewProps) {
               flags={active.group}
               lineText={active.lineText}
               isOpen
-              onResolve={resolveAndMoveOn(active)}
+              // A choice closes these (resolving clears the open flag) and
+              // leaves the page where it was. It used to jump on to the
+              // next flag, scrolling to its line, which was disorienting;
+              // ◀ ▶ go there when wanted.
+              onResolve={(replacement, lang) => props.onResolveGroup(active.group, replacement, lang)}
               size="md"
               w="100%"
               shortcutHint={false}

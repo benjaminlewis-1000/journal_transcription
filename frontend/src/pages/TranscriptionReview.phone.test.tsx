@@ -316,17 +316,30 @@ describe("Flags on a phone", () => {
     expect(box().style.border).toContain("blue-6");
   });
 
-  it("resolves a flag as the computer does, fixes the line, and moves on to the next flag", async () => {
-    await openPhonePage(FLAGGED);
-    const user = userEvent.setup();
-    await user.click(screen.getByText("wrld"));
-    await user.click(within(await sheet()).getByRole("button", { name: "world" }));
-    await user.click(within(await sheet()).getByRole("button", { name: "Use this" }));
-    expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: 0, customText: undefined, lang: undefined });
-    expect(screen.getByTestId("typed-1")).toHaveTextContent("Hello world");
-    await waitFor(() => expect(sheetTitle()).toBe("Line 2"));
-    expect(within(await sheet()).getByText("2 of 3")).toBeInTheDocument();
-    await waitFor(() => expect(api.updatePageText).toHaveBeenCalled());
+  it("resolves a flag as the computer does, fixes the line, and closes the choices without moving on", async () => {
+    const scrolled: Element[] = [];
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      scrolled.push(this);
+    });
+    try {
+      await openPhonePage(FLAGGED);
+      const user = userEvent.setup();
+      await user.click(screen.getByText("wrld"));
+      await user.click(within(await sheet()).getByRole("button", { name: "world" }));
+      scrolled.length = 0;
+      await user.click(within(await sheet()).getByRole("button", { name: "Use this" }));
+      expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: 0, customText: undefined, lang: undefined });
+      expect(screen.getByTestId("typed-1")).toHaveTextContent("Hello world");
+      await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
+      await waitFor(() => expect(api.updatePageText).toHaveBeenCalled());
+      // The page stays put: nothing was scrolled to another line, and the
+      // next flag waits for ▶.
+      expect(scrolled).toEqual([]);
+      expect(screen.getByRole("button", { name: "3 flags" })).toBeInTheDocument();
+      expect(within(screen.getByTestId("strip-2")).getByTestId("strip-box-f2").style.border).toContain("yellow-6");
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it("closes the choices after the last flag, and the page can be saved", async () => {
