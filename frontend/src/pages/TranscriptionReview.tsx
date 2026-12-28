@@ -2285,6 +2285,8 @@ export default function TranscriptionReview() {
         onSave={save}
         onImageLoad={setImgNaturalSize}
         onImageError={() => setImgFailedFor(current.page_id)}
+        onSetActiveGroup={setActiveFlagId}
+        onResolveGroup={resolveFlagGroup}
       />
     );
   }

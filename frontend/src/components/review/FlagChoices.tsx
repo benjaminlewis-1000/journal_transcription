@@ -115,11 +115,13 @@ export function LanguageSelect({
   onSelect,
   placeholder = "Search language...",
   size = "xs",
+  w = 170,
 }: {
   value?: string | null;
   onSelect: (code: string) => void;
   placeholder?: string;
   size?: ChoiceSize;
+  w?: number;
 }) {
   return (
     <Select
@@ -132,7 +134,7 @@ export function LanguageSelect({
       onChange={(code) => {
         if (code) onSelect(code);
       }}
-      w={170}
+      w={w}
     />
   );
 }
@@ -314,6 +316,8 @@ export function FlagChoices({
                   size={size}
                   variant={customText === alt ? "filled" : "outline"}
                   onClick={() => pickAlternative(alt)}
+                  // A long alternative wraps on a phone instead of being cut off.
+                  styles={size === "xs" ? undefined : { root: { height: "auto", paddingBlock: 8 }, label: { whiteSpace: "normal" } }}
                 >
                   {alt}
                 </Button>
@@ -346,6 +350,7 @@ export function FlagChoices({
             </Text>
             <LanguageSelect
               size={size}
+              w={size === "xs" ? 170 : 210}
               value={langValue}
               onSelect={(code) => {
                 setLangValue(code);

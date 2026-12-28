@@ -1,8 +1,8 @@
 import { Badge, Box, Button, Drawer, Group, Modal, Stack, Text } from "@mantine/core";
-import { ReactNode, useState } from "react";
+import { ReactNode, useEffect, useState } from "react";
 import type { DateCandidate, DateMarker, PageNeighbor, PageNeighbors, ReviewFlag, ReviewLine } from "../../api/client";
 import { dateChipLook } from "./DateChoices";
-import { FLAG_COLOR, flagGroupColor, flagShowsStruck } from "./FlagChoices";
+import { FLAG_COLOR, FlagChoices, flagGroupColor, flagShowsStruck } from "./FlagChoices";
 
 /** The review screen switches to this layout below this width -- the
  * width the rest of the app (Mantine's "sm") treats as a phone. */
@@ -41,10 +41,11 @@ export function boxInStrip(box: Box4, band: { top: number; height: number }, pag
   };
 }
 
-/** Where to scroll a zoomed line so its first open flag is in the middle
- * of the screen (0, its left end, when it has none with a box). */
-export function zoomScrollFor(flags: ReviewFlag[], pageWidth: number, viewWidth: number, zoom = ZOOM): number {
-  const flag = flags.find((f) => f.status === "open" && f.bbox) ?? null;
+/** Where to scroll a zoomed line so its first open flag (or with
+ * `openOnly` false, its first flag) is in the middle of the screen: 0,
+ * its left end, when it has none with a box. */
+export function zoomScrollFor(flags: ReviewFlag[], pageWidth: number, viewWidth: number, zoom = ZOOM, openOnly = true): number {
+  const flag = flags.find((f) => (!openOnly || f.status === "open") && f.bbox) ?? null;
   if (!flag?.bbox || pageWidth <= 0) return 0;
   const middle = (flag.bbox.x0 + flag.bbox.x1) / 2 / pageWidth;
   return Math.max(0, middle * viewWidth * zoom - viewWidth / 2);
@@ -125,15 +126,21 @@ function LineStrip({
   );
 }
 
-/** A flagged word in a typed line, colored as on the computer. */
-function FlagWord({ group, label, isOpen }: { group: ReviewFlag[]; label: ReactNode; isOpen: boolean }) {
+/** A flagged word in a typed line, colored as on the computer. Tapping it
+ * opens its choices. */
+function FlagWord({ group, label, isOpen, onTap }: { group: ReviewFlag[]; label: ReactNode; isOpen: boolean; onTap: () => void }) {
   const color = flagGroupColor(group, isOpen);
   const struck = flagShowsStruck(group);
   return (
     <Text
       span
       inherit
+      onClick={(e) => {
+        e.stopPropagation();
+        onTap();
+      }}
       style={{
+        cursor: "pointer",
         backgroundColor: `var(--mantine-color-${color}-2)`,
         borderBottom: struck ? undefined : `2px solid var(--mantine-color-${color}-6)`,
         textDecoration: struck ? `line-through 2px var(--mantine-color-${color}-7)` : undefined,
@@ -146,6 +153,43 @@ function FlagWord({ group, label, isOpen }: { group: ReviewFlag[]; label: ReactN
 }
 
 const groupKey = (group: ReviewFlag[]) => group.map((f) => f.id).join("+");
+
+/** One flag group where it shows on the page: its line (null for one
+ * that matches no line, shown at the top) and the words it's on there
+ * (absent when they can't be found in the line). */
+export type PlacedGroup = { key: string; group: ReviewFlag[]; lineN: number | null; lineText?: string };
+
+/** Every flag group in reading order: the ones that match no line (shown
+ * at the top) first, then line by line, each line's in the order they
+ * appear, then any of its own that can't be found in it. */
+export function flagGroupsInOrder(lines: ReviewLine[], lineLayout: Map<number, LineLayout>, orphanFlags: ReviewFlag[][]): PlacedGroup[] {
+  const placed: PlacedGroup[] = orphanFlags.map((group) => ({ key: groupKey(group), group, lineN: null }));
+  for (const line of lines) {
+    const layout = lineLayout.get(line.n);
+    if (!layout) continue;
+    for (const seg of layout.segments) {
+      if (seg.group) placed.push({ key: groupKey(seg.group), group: seg.group, lineN: line.n, lineText: seg.text });
+    }
+    for (const group of layout.unlocated) placed.push({ key: groupKey(group), group, lineN: line.n });
+  }
+  return placed;
+}
+
+export const isOpenGroup = (placed: PlacedGroup) => placed.group.some((f) => f.status === "open");
+
+/** The next (or previous) group still waiting for a decision after the
+ * one with `fromKey`, going round past the end; the first (or last) when
+ * `fromKey` is null or not there. Groups in `skip` don't count. */
+export function stepThroughOpen(placed: PlacedGroup[], fromKey: string | null, direction: 1 | -1, skip: Set<string> = new Set()): PlacedGroup | null {
+  const open = (g: PlacedGroup) => isOpenGroup(g) && !skip.has(g.key);
+  const at = placed.findIndex((g) => g.key === fromKey);
+  const n = placed.length;
+  for (let step = 1; step <= n; step++) {
+    const i = at === -1 ? (direction === 1 ? step - 1 : n - step) : (at + direction * step + n * n) % n;
+    if (open(placed[i])) return placed[i];
+  }
+  return null;
+}
 const unlocatedLabel = (group: ReviewFlag[]) => ` ⚠ ${Array.from(new Set(group.map((f) => f.text))).join(" / ")} `;
 
 const TEXT_STYLE: React.CSSProperties = {
@@ -165,12 +209,14 @@ function TypedLine({
   activeFlagId,
   marker,
   candidate,
+  onTapFlag,
 }: {
   line: ReviewLine;
   layout: LineLayout | undefined;
   activeFlagId: string | null;
   marker: DateMarker | null;
   candidate: DateCandidate | null;
+  onTapFlag: (key: string) => void;
 }) {
   const date = marker || candidate ? dateChipLook(marker, candidate) : null;
   return (
@@ -183,7 +229,13 @@ function TypedLine({
       {layout
         ? layout.segments.map((seg, i) =>
             seg.group ? (
-              <FlagWord key={groupKey(seg.group)} group={seg.group} label={seg.text} isOpen={activeFlagId === groupKey(seg.group)} />
+              <FlagWord
+                key={groupKey(seg.group)}
+                group={seg.group}
+                label={seg.text}
+                isOpen={activeFlagId === groupKey(seg.group)}
+                onTap={() => onTapFlag(groupKey(seg.group!))}
+              />
             ) : (
               <span key={i}>{seg.text}</span>
             )
@@ -192,7 +244,13 @@ function TypedLine({
       {layout?.unlocated
         .filter((group) => group.some((f) => f.status === "open"))
         .map((group) => (
-          <FlagWord key={groupKey(group)} group={group} label={unlocatedLabel(group)} isOpen={activeFlagId === groupKey(group)} />
+          <FlagWord
+            key={groupKey(group)}
+            group={group}
+            label={unlocatedLabel(group)}
+            isOpen={activeFlagId === groupKey(group)}
+            onTap={() => onTapFlag(groupKey(group))}
+          />
         ))}
       {date && (
         <Badge ml={6} size="sm" variant={date.variant} color={date.color} style={{ verticalAlign: "middle" }}>
@@ -253,6 +311,9 @@ export interface PhoneReviewProps {
   onSave: () => void;
   onImageLoad: (natural: { w: number; h: number }) => void;
   onImageError: () => void;
+  // Opens a flag group's choices (its key), or closes them (null).
+  onSetActiveGroup: (key: string | null) => void;
+  onResolveGroup: (group: ReviewFlag[], replacement: string | null, lang?: string | null) => void;
 }
 
 const LOCKED_STYLE: React.CSSProperties = { pointerEvents: "none", opacity: 0.35, filter: "grayscale(1)" };
@@ -267,6 +328,26 @@ export default function PhoneReview(props: PhoneReviewProps) {
   const [queueOpen, setQueueOpen] = useState(false);
   const [zoomLineN, setZoomLineN] = useState<number | null>(null);
   const zoomLine = lines.find((l) => l.n === zoomLineN) ?? null;
+
+  const placed = flagGroupsInOrder(lines, props.lineLayout, props.orphanFlags);
+  const openGroups = placed.filter(isOpenGroup);
+  const active = placed.find((g) => g.key === props.activeFlagId) ?? null;
+  const activeLine = active?.lineN != null ? lines.find((l) => l.n === active.lineN) ?? null : null;
+  const openFlag = (g: PlacedGroup | null) => props.onSetActiveGroup(g ? g.key : null);
+  const step = (direction: 1 | -1) => openFlag(stepThroughOpen(placed, props.activeFlagId, direction));
+  // Making a choice moves straight on to the next flag still waiting, so
+  // a page's flags can be gone through one after another; after the
+  // last, the choices close.
+  const resolveAndMoveOn = (g: PlacedGroup) => (replacement: string | null, lang?: string | null) => {
+    const next = stepThroughOpen(placed, g.key, 1, new Set([g.key]));
+    props.onResolveGroup(g.group, replacement, lang);
+    openFlag(next);
+  };
+  // Keeps the line being decided on in view behind the choices.
+  useEffect(() => {
+    if (active?.lineN == null) return;
+    document.querySelector(`[data-testid="phone-line-${active.lineN}"]`)?.scrollIntoView({ block: "start" });
+  }, [props.activeFlagId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const stillOpen = [
     props.openFlagCount ? `${props.openFlagCount} flagged word${props.openFlagCount === 1 ? "" : "s"}` : null,
@@ -292,9 +373,28 @@ export default function PhoneReview(props: PhoneReviewProps) {
     const candidate =
       marker || props.dismissedCandidateLines.has(line.n) ? null : props.dateCandidates.find((c) => c.line_n === line.n) ?? null;
     return (
-      <TypedLine line={line} layout={props.lineLayout.get(line.n)} activeFlagId={props.activeFlagId} marker={marker} candidate={candidate} />
+      <TypedLine
+        line={line}
+        layout={props.lineLayout.get(line.n)}
+        activeFlagId={props.activeFlagId}
+        marker={marker}
+        candidate={candidate}
+        onTapFlag={props.onSetActiveGroup}
+      />
     );
   };
+
+  const zoomed = (line: ReviewLine, centerOn: ReviewFlag[], openOnly: boolean) => (
+    <Box
+      style={{ overflowX: "auto" }}
+      data-testid="zoom-scroller"
+      ref={(el: HTMLDivElement | null) => {
+        if (el && natural) el.scrollLeft = zoomScrollFor(centerOn, natural.w, el.clientWidth, ZOOM, openOnly);
+      }}
+    >
+      {strip(line, ZOOM)}
+    </Box>
+  );
 
   return (
     <Box pb={140} data-testid="phone-review">
@@ -320,7 +420,10 @@ export default function PhoneReview(props: PhoneReviewProps) {
         <Button variant="subtle" size="compact-md" px={4} onClick={() => setQueueOpen(true)}>
           ☰ Queue ({props.queue.count})
         </Button>
-        {props.modelBadge}
+        <Group gap="xs" wrap="nowrap">
+          {props.modelBadge}
+          {props.pictures}
+        </Group>
       </Group>
 
       {props.lostBanner}
@@ -331,7 +434,12 @@ export default function PhoneReview(props: PhoneReviewProps) {
           <Group gap="xs" my="xs">
             {props.orphanFlags.map((group) => (
               <Text key={groupKey(group)} style={TEXT_STYLE}>
-                <FlagWord group={group} label={`⚠ (unanchored) ${Array.from(new Set(group.map((f) => f.text))).join(" / ")}`} isOpen={props.activeFlagId === groupKey(group)} />
+                <FlagWord
+                  group={group}
+                  label={`⚠ (unanchored) ${Array.from(new Set(group.map((f) => f.text))).join(" / ")}`}
+                  isOpen={props.activeFlagId === groupKey(group)}
+                  onTap={() => props.onSetActiveGroup(groupKey(group))}
+                />
               </Text>
             ))}
           </Group>
@@ -339,7 +447,8 @@ export default function PhoneReview(props: PhoneReviewProps) {
         <Neighbor neighbor={props.around?.previous} where="before" />
         <Stack gap={12} mt="xs">
           {lines.map((line) => (
-            <Box key={line.n} data-testid={`phone-line-${line.n}`}>
+            // The scroll margin keeps a line scrolled to clear of the bars at the top.
+            <Box key={line.n} data-testid={`phone-line-${line.n}`} style={{ scrollMarginTop: 110 }}>
               {line.y !== null && natural && pitch ? (
                 <Box onClick={() => setZoomLineN(line.n)} style={{ cursor: "zoom-in" }} aria-label={`Zoom into line ${line.n}`}>
                   {strip(line)}
@@ -368,14 +477,26 @@ export default function PhoneReview(props: PhoneReviewProps) {
         data-testid="phone-bottom-bar"
       >
         <Group justify="space-between" wrap="nowrap" gap="xs">
-          {props.saveStatus}
-          <Group gap="xs" wrap="nowrap" ml="auto">
-            {props.pictures}
-            <Button onClick={props.onSave} disabled={!props.canMarkReviewed || props.locked}>
-              Save &amp; mark reviewed
-            </Button>
-          </Group>
+          {openGroups.length > 0 ? (
+            <Group gap={4} wrap="nowrap">
+              <Button variant="default" px="sm" onClick={() => step(-1)} aria-label="Previous flag" disabled={props.locked}>
+                ◀
+              </Button>
+              <Button variant="default" px="sm" onClick={() => openFlag(active && isOpenGroup(active) ? active : openGroups[0])} disabled={props.locked}>
+                {openGroups.length} flag{openGroups.length === 1 ? "" : "s"}
+              </Button>
+              <Button variant="default" px="sm" onClick={() => step(1)} aria-label="Next flag" disabled={props.locked}>
+                ▶
+              </Button>
+            </Group>
+          ) : (
+            props.saveStatus
+          )}
+          <Button onClick={props.onSave} disabled={!props.canMarkReviewed || props.locked}>
+            Save &amp; mark reviewed
+          </Button>
         </Group>
+        {openGroups.length > 0 && <Box mt={4}>{props.saveStatus}</Box>}
         {props.locked ? (
           <Text size="xs" c="dimmed" mt={4}>
             This page is read-only in this window
@@ -397,24 +518,48 @@ export default function PhoneReview(props: PhoneReviewProps) {
         <div onClick={() => setQueueOpen(false)}>{props.queue.list}</div>
       </Drawer>
 
+      <Drawer
+        opened={active !== null && !props.locked}
+        onClose={() => openFlag(null)}
+        position="bottom"
+        // As tall as the choices, so the page stays in view above them.
+        styles={{ content: { height: "auto", maxHeight: "85dvh" } }}
+        trapFocus={false}
+        title={active ? (active.lineN === null || !activeLine ? "Not in any line" : `Line ${active.lineN}`) : ""}
+        data-testid="flag-sheet"
+      >
+        {active && (
+          <Stack gap="sm" data-testid="flag-sheet-body">
+            {activeLine && activeLine.y !== null && natural && pitch && zoomed(activeLine, active.group, false)}
+            <FlagChoices
+              key={active.key}
+              flags={active.group}
+              lineText={active.lineText}
+              isOpen
+              onResolve={resolveAndMoveOn(active)}
+              size="md"
+              w="100%"
+              shortcutHint={false}
+            />
+            <Group justify="space-between" wrap="nowrap">
+              <Button variant="default" onClick={() => step(-1)}>
+                ◀ Previous
+              </Button>
+              <Text size="sm" c="dimmed">
+                {isOpenGroup(active) ? `${openGroups.findIndex((g) => g.key === active.key) + 1} of ${openGroups.length}` : "Already decided"}
+              </Text>
+              <Button variant="default" onClick={() => step(1)}>
+                Next ▶
+              </Button>
+            </Group>
+          </Stack>
+        )}
+      </Drawer>
+
       <Modal opened={zoomLine !== null} onClose={() => setZoomLineN(null)} title={zoomLine ? `Line ${zoomLine.n}` : ""} fullScreen>
         {zoomLine && (
           <>
-            <Box
-              style={{ overflowX: "auto" }}
-              data-testid="zoom-scroller"
-              ref={(el: HTMLDivElement | null) => {
-                if (el && natural) {
-                  el.scrollLeft = zoomScrollFor(
-                    flags.filter((f) => f.line === zoomLine.n),
-                    natural.w,
-                    el.clientWidth
-                  );
-                }
-              }}
-            >
-              {strip(zoomLine, ZOOM)}
-            </Box>
+            {zoomed(zoomLine, flags.filter((f) => f.line === zoomLine.n), true)}
             <Box mt="md">{typed(zoomLine)}</Box>
           </>
         )}

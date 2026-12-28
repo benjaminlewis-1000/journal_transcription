@@ -256,6 +256,218 @@ describe("TranscriptionReview on a phone", () => {
   });
 });
 
+// Three flags on three lines, plus one that matches no line at all.
+const FLAGGED: ReviewPage = {
+  ...PAGE,
+  flags: [
+    PAGE.flags[0],
+    { ...PAGE.flags[0], id: "f2", line: 2, text: "second", alts: ["seconds"], bbox: { x0: 100, y0: 190, x1: 250, y1: 280 } },
+    { ...PAGE.flags[0], id: "f3", line: 3, text: "third", alts: [], kind: "struck", bbox: { x0: 100, y0: 290, x1: 230, y1: 380 } },
+    { ...PAGE.flags[0], id: "f9", line: 99, text: "ghost", alts: [], bbox: null },
+  ],
+};
+
+describe("Flags on a phone", () => {
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === PHONE_QUERY,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    vi.mocked(api.me).mockResolvedValue({ id: "me", auth_subject: "me", display_name: "Me", is_admin: false, timezone: "UTC" });
+    vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.updatePageText).mockReset();
+    vi.mocked(api.updatePageText).mockResolvedValue({ ok: true });
+    vi.mocked(api.resolveFlag).mockReset();
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    vi.mocked(api.pageNeighbors).mockResolvedValue({ previous: null, next: null });
+    vi.mocked(api.listPictures).mockResolvedValue([]);
+  });
+  afterEach(() => {
+    window.matchMedia = realMatchMedia;
+  });
+
+  const sheet = () => screen.findByTestId("flag-sheet-body");
+  const sheetTitle = () => screen.getByRole("dialog").querySelector("h2")?.textContent;
+
+  it("opens a flagged word's choices at the bottom, with its handwriting, and no keyboard hint", async () => {
+    await openPhonePage(FLAGGED);
+    const user = userEvent.setup();
+    await user.click(screen.getByText("wrld"));
+    const body = await sheet();
+    expect(sheetTitle()).toBe("Line 1");
+    expect(within(body).getByTestId("strip-1-zoomed")).toBeInTheDocument();
+    expect(within(body).getByRole("button", { name: "world" })).toBeInTheDocument();
+    expect(within(body).queryByText(/to accept as-is/)).not.toBeInTheDocument();
+  });
+
+  it("highlights the flag being decided on its line's strip", async () => {
+    await openPhonePage(FLAGGED);
+    const user = userEvent.setup();
+    const box = () => within(screen.getByTestId("strip-1")).getByTestId("strip-box-f1");
+    expect(box().style.border).toContain("yellow-6");
+    await user.click(screen.getByText("wrld"));
+    await sheet();
+    expect(box().style.border).toContain("blue-6");
+  });
+
+  it("resolves a flag as the computer does, fixes the line, and moves on to the next flag", async () => {
+    await openPhonePage(FLAGGED);
+    const user = userEvent.setup();
+    await user.click(screen.getByText("wrld"));
+    await user.click(within(await sheet()).getByRole("button", { name: "world" }));
+    await user.click(within(await sheet()).getByRole("button", { name: "Use this" }));
+    expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f1", { acceptAlt: 0, customText: undefined, lang: undefined });
+    expect(screen.getByTestId("typed-1")).toHaveTextContent("Hello world");
+    await waitFor(() => expect(sheetTitle()).toBe("Line 2"));
+    expect(within(await sheet()).getByText("2 of 3")).toBeInTheDocument();
+    await waitFor(() => expect(api.updatePageText).toHaveBeenCalled());
+  });
+
+  it("closes the choices after the last flag, and the page can be saved", async () => {
+    await openPhonePage(PAGE);
+    const user = userEvent.setup();
+    expect(screen.getByRole("button", { name: /Save & mark reviewed/ })).toBeDisabled();
+    await user.click(screen.getByText("wrld"));
+    await user.click(within(await sheet()).getByRole("button", { name: "Accept as-is" }));
+    await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: /Save & mark reviewed/ })).toBeEnabled();
+    expect(screen.queryByRole("button", { name: "Next flag" })).not.toBeInTheDocument();
+  });
+
+  it("steps through the flags still open in reading order, going round, from the bottom bar or the choices", async () => {
+    await openPhonePage(FLAGGED);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "4 flags" }));
+    await sheet();
+    expect(sheetTitle()).toBe("Not in any line");
+    for (const title of ["Line 1", "Line 2", "Line 3", "Not in any line"]) {
+      await user.click(within(await sheet()).getByRole("button", { name: "Next ▶" }));
+      await waitFor(() => expect(sheetTitle()).toBe(title));
+    }
+    await user.click(within(await sheet()).getByRole("button", { name: "◀ Previous" }));
+    await waitFor(() => expect(sheetTitle()).toBe("Line 3"));
+  });
+
+  it("steps from the bottom bar's arrows too", async () => {
+    await openPhonePage(FLAGGED);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Previous flag" }));
+    await waitFor(() => expect(sheetTitle()).toBe("Line 3"));
+  });
+
+  it("removes a crossed-out word from its line", async () => {
+    await openPhonePage(FLAGGED);
+    const user = userEvent.setup();
+    await user.click(screen.getByText("third"));
+    await user.click(within(await sheet()).getByRole("button", { name: "Remove" }));
+    expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f3", { acceptAlt: undefined, customText: "", lang: undefined });
+    expect(screen.getByTestId("typed-3")).toHaveTextContent(/^line$/);
+  });
+
+  it("accepts a flag that matches no line, from the top of the page", async () => {
+    await openPhonePage(FLAGGED);
+    const user = userEvent.setup();
+    await user.click(screen.getByText(/⚠ \(unanchored\) ghost/));
+    const body = await sheet();
+    expect(within(body).getByText(/isn't in the line as written any more/)).toBeInTheDocument();
+    await user.click(within(body).getByRole("button", { name: "Accept as-is" }));
+    expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f9", { acceptAlt: undefined, customText: undefined, lang: undefined });
+  });
+
+  it("tags a word's language from its choices", async () => {
+    await openPhonePage(FLAGGED);
+    const user = userEvent.setup();
+    await user.click(screen.getByText("second"));
+    const select = within(await sheet()).getByPlaceholderText("Search language...");
+    await user.click(select);
+    await user.type(select, "Portug");
+    await user.click(await screen.findByText("Portuguese"));
+    expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f2", { acceptAlt: undefined, customText: undefined, lang: "pt" });
+  });
+
+  it("offers a flag whose words aren't in its line any more, at the end of that line", async () => {
+    await openPhonePage({ ...PAGE, flags: [{ ...PAGE.flags[0], id: "f5", line: 2, text: "xyzzy", alts: [] }] });
+    const user = userEvent.setup();
+    const marker = within(screen.getByTestId("typed-2")).getByText(/⚠ xyzzy/);
+    await user.click(marker);
+    const body = await sheet();
+    expect(sheetTitle()).toBe("Line 2");
+    await user.click(within(body).getByRole("button", { name: "Accept as-is" }));
+    expect(api.resolveFlag).toHaveBeenCalledWith("p1", "pg1", "f5", { acceptAlt: undefined, customText: undefined, lang: undefined });
+  });
+
+  it("starts the choices' box from the words in the line, found by an alternative", async () => {
+    await openPhonePage({ ...PAGE, lines: [{ ...PAGE.lines[0], text: "Hello world" }, ...PAGE.lines.slice(1)] });
+    const user = userEvent.setup();
+    await user.click(screen.getByText("world"));
+    expect(within(await sheet()).getByDisplayValue("world")).toBeInTheDocument();
+  });
+
+  it("brings the line being decided into view", async () => {
+    const scrolled: Element[] = [];
+    const spy = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+      scrolled.push(this);
+    });
+    try {
+      await openPhonePage(FLAGGED);
+      const user = userEvent.setup();
+      await user.click(screen.getByText("second"));
+      await sheet();
+      expect(scrolled).toContain(screen.getByTestId("phone-line-2"));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("can't step through flags on a page that's read-only here", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await openPhonePage(FLAGGED);
+      vi.mocked(api.acquirePageLease).mockRejectedValue(Object.assign(new Error("This page is already being reviewed by Mom."), { status: 409 }));
+      fireEvent.mouseMove(window);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await screen.findByTestId("lost-page-banner");
+      expect(screen.getByRole("button", { name: "Next flag" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "Previous flag" })).toBeDisabled();
+      expect(screen.getByRole("button", { name: "4 flags" })).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("puts a flag's choices away when the page is taken while they're open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await openPhonePage(FLAGGED);
+      fireEvent.click(screen.getByText("wrld"));
+      await sheet();
+      vi.mocked(api.acquirePageLease).mockRejectedValue(Object.assign(new Error("This page is already being reviewed by Mom."), { status: 409 }));
+      fireEvent.mouseMove(window);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await screen.findByTestId("lost-page-banner");
+      await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens a flag already decided again, to change it", async () => {
+    await openPhonePage(PAGE);
+    const user = userEvent.setup();
+    await user.click(screen.getByText("wrld"));
+    await user.click(within(await sheet()).getByRole("button", { name: "Accept as-is" }));
+    await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
+    await user.click(screen.getByText("wrld"));
+    expect(within(await sheet()).getByText("Already decided")).toBeInTheDocument();
+  });
+});
+
 describe("zoomScrollFor", () => {
   const f = (x0: number, x1: number, status = "open") =>
     ({ ...PAGE.flags[0], id: `${x0}`, status, bbox: { x0, y0: 0, x1, y1: 10 } });
@@ -267,6 +479,9 @@ describe("zoomScrollFor", () => {
     expect(zoomScrollFor([f(750, 850, "accepted"), f(300, 500)], 1000, 400, 2.5)).toBe(200);
     expect(zoomScrollFor([f(750, 850, "accepted")], 1000, 400, 2.5)).toBe(0);
     expect(zoomScrollFor([], 1000, 400, 2.5)).toBe(0);
+  });
+  it("centers a flag already decided when asked to (reopening it to change it)", () => {
+    expect(zoomScrollFor([f(750, 850, "accepted")], 1000, 400, 2.5, false)).toBe(600);
   });
   it("never scrolls past the left end", () => {
     expect(zoomScrollFor([f(0, 20)], 1000, 400, 2.5)).toBe(0);
