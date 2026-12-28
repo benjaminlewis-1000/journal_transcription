@@ -16,7 +16,7 @@ import {
 } from "../api/client";
 import { OriginalProblemAlert } from "../components/OriginalProblemAlert";
 import { DateChoices, dateChipLook } from "../components/review/DateChoices";
-import { FLAG_COLOR, FlagChoices, flagGroupColor, flagShowsStruck, LanguageSelect } from "../components/review/FlagChoices";
+import { flagBoxStyle, FlagChoices, flagGroupColor, flagShowsStruck, LanguageSelect } from "../components/review/FlagChoices";
 import PhoneReview, { PHONE_QUERY } from "../components/review/PhoneReview";
 import PictureBoxEditor from "../components/PictureBoxEditor";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
@@ -2186,6 +2186,7 @@ export default function TranscriptionReview() {
       <Button
         variant="light"
         color="grape"
+        px={isPhone ? 12 : undefined}
         onClick={() => setBoxing(true)}
         disabled={pageLost}
         title="Box a picture on this page, to show alongside its text in the reader and exports"
@@ -2393,23 +2394,13 @@ export default function TranscriptionReview() {
                     <Box
                       key={f.id}
                       pos="absolute"
+                      data-testid={`page-box-${f.id}`}
                       style={{
                         left: f.bbox.x0 * scaleX,
                         top: f.bbox.y0 * scale,
                         width: (f.bbox.x1 - f.bbox.x0) * scaleX,
                         height: (f.bbox.y1 - f.bbox.y0) * scale,
-                        border: `2px ${f.bbox_approx ? "dashed" : "solid"} var(--mantine-color-${
-                          f.status !== "open"
-                            ? f.lang
-                              ? FLAG_COLOR.resolvedNonEnglish
-                              : FLAG_COLOR.resolved
-                            : activeFlagId === f.id
-                              ? FLAG_COLOR.active
-                              : FLAG_COLOR.open
-                        }-6)`,
-                        opacity: f.bbox_approx ? 0.6 : 1,
-                        borderRadius: 2,
-                        pointerEvents: "none",
+                        ...flagBoxStyle(f, activeFlagId),
                       }}
                     />
                   ) : null

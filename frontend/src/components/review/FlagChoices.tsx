@@ -1,5 +1,5 @@
 import { Button, Group, Kbd, Select, Stack, Text, TextInput } from "@mantine/core";
-import { useEffect, useRef, useState } from "react";
+import { CSSProperties, useEffect, useRef, useState } from "react";
 import type { ReviewFlag } from "../../api/client";
 
 // "xs" on the computer; bigger on a phone, where a finger does the tapping.
@@ -161,6 +161,29 @@ export function flagGroupColor(flags: ReviewFlag[], isOpen: boolean): string {
       : hasStruck
         ? FLAG_COLOR.struck
         : FLAG_COLOR.open;
+}
+
+/** One flag's box on the page picture -- the computer's page, a phone's
+ * line strips and its whole page all draw it this way. `activeKey` is the
+ * key of the flag group whose choices are open (its flags' ids joined by
+ * "+"), so every flag of a joined group lights up, not only a lone one. */
+export function flagBoxStyle(flag: ReviewFlag, activeKey: string | null): CSSProperties {
+  const color =
+    flag.status !== "open"
+      ? flag.lang
+        ? FLAG_COLOR.resolvedNonEnglish
+        : FLAG_COLOR.resolved
+      : activeKey !== null && activeKey.split("+").includes(flag.id)
+        ? FLAG_COLOR.active
+        : FLAG_COLOR.open;
+  return {
+    // Dashed and fainter: a box only estimated, not found by OCR.
+    border: `2px ${flag.bbox_approx ? "dashed" : "solid"} var(--mantine-color-${color}-6)`,
+    opacity: flag.bbox_approx ? 0.6 : 1,
+    borderRadius: 2,
+    // Never in the way of a tap or click on what's underneath.
+    pointerEvents: "none",
+  };
 }
 
 // Only a still-undecided crossed-out word is drawn crossed out: once

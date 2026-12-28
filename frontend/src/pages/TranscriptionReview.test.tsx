@@ -182,6 +182,30 @@ describe("TranscriptionReview", () => {
     expect(saved[0].text).toBe("were all laughing. because he acted totally oblivious");
   });
 
+  it("lights up every box of a joined flag group on the page picture while its choices are open", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 2, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(nestedFlags({ text: "Because he acted totally", reason: "fragment" }));
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    const img = screen.getByAltText("scan");
+    Object.defineProperty(img, "naturalWidth", { value: 1000 });
+    Object.defineProperty(img, "naturalHeight", { value: 1400 });
+    fireEvent.load(img);
+    const border = (id: string) => screen.getByTestId(`page-box-${id}`).style.border;
+    expect(border("fa")).toContain("yellow-6");
+    expect(border("fb")).toContain("yellow-6");
+
+    await user.click(await screen.findByText("Because he acted totally"));
+    await screen.findByText("Uncertain: odd capital");
+    expect(border("fa")).toContain("blue-6");
+    expect(border("fb")).toContain("blue-6");
+    // An estimated box stays dashed and faint.
+    expect(border("fb")).toContain("dashed");
+    expect(screen.getByTestId("page-box-fb").style.opacity).toBe("0.6");
+  });
+
   it("still lists a flag whose words only partly overlap another's after the line", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 2, model: "claude-sonnet-5-5" }]);
     const page = nestedFlags({ text: "acted totally oblivious", reason: "fragment" });
