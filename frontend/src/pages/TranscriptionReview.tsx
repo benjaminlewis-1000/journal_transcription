@@ -2247,6 +2247,12 @@ export default function TranscriptionReview() {
         onStartLangTag={startLangTag}
         onSelectLangTag={selectLangTag}
         onCancelLangTag={() => setLangTagPrompt(null)}
+        onInsertBefore={insertLineBefore}
+        onToggleNewParagraph={toggleNewParagraph}
+        onRemoveLine={removeLine}
+        onConfirmDateMarker={confirmDateMarker}
+        onRemoveDateMarker={removeDateMarker}
+        onDismissCandidate={dismissCandidate}
       />
     );
   }

@@ -614,6 +614,167 @@ describe("Editing lines on a phone", () => {
   });
 });
 
+const DATED: ReviewPage = {
+  ...PAGE,
+  date_candidates: [{ line_n: 2, raw: "second line", iso: "2010-03-25", confidence: "high", ambiguous_isos: null, weekday_note: null }],
+};
+
+describe("A line's menu on a phone", () => {
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === PHONE_QUERY,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    vi.mocked(api.me).mockResolvedValue({ id: "me", auth_subject: "me", display_name: "Me", is_admin: false, timezone: "UTC" });
+    vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.updatePageText).mockReset();
+    vi.mocked(api.updatePageText).mockResolvedValue({ ok: true });
+    vi.mocked(api.resolveFlag).mockReset();
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    vi.mocked(api.createDateMarker).mockReset();
+    vi.mocked(api.createDateMarker).mockImplementation((_p, _pg, lineN, iso, raw) =>
+      Promise.resolve({ id: "m1", line_n: lineN, date: iso, raw_text: raw ?? null })
+    );
+    vi.mocked(api.deleteDateMarker).mockReset();
+    vi.mocked(api.deleteDateMarker).mockResolvedValue(undefined);
+    vi.mocked(api.pageNeighbors).mockResolvedValue({ previous: null, next: null });
+    vi.mocked(api.listPictures).mockResolvedValue([]);
+  });
+  afterEach(() => {
+    window.matchMedia = realMatchMedia;
+  });
+
+  const lastSavedLines = () => {
+    const calls = vi.mocked(api.updatePageText).mock.calls;
+    return calls[calls.length - 1]?.[2] as { n: number; text: string; new_paragraph: boolean }[];
+  };
+  const openMenu = async (user: ReturnType<typeof userEvent.setup>, n: number) => {
+    await user.click(screen.getByRole("button", { name: `More for line ${n}` }));
+    return screen.findByTestId("line-menu");
+  };
+
+  it("inserts an empty line above, opened for typing with the cursor at its start", async () => {
+    await openPhonePage({ ...PAGE, flags: [] });
+    const user = userEvent.setup();
+    await user.click(screen.getByText("second line")); // an earlier tap, at the end of its line
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    await user.click(within(await openMenu(user, 2)).getByRole("button", { name: "Insert a line above" }));
+    const box = (await screen.findByRole("textbox", { name: "Line 1.5" })) as HTMLTextAreaElement;
+    expect(box).toHaveValue("");
+    expect(box.selectionStart).toBe(0);
+    expect(screen.queryByTestId("line-menu")).not.toBeInTheDocument();
+    await user.type(box, "25 March 2010");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(lastSavedLines().map((l) => l.text)).toEqual(["Hello wrld", "25 March 2010", "second line", "third line", "a line with no place"]));
+  });
+
+  it("starts or merges a paragraph", async () => {
+    await openPhonePage();
+    const user = userEvent.setup();
+    const menu = await openMenu(user, 2);
+    const toggle = within(menu).getByRole("switch", { name: "Starts a new paragraph" });
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+    expect(within(screen.getByTestId("typed-2")).getByText(/¶/)).toBeInTheDocument();
+    await waitFor(() => expect(lastSavedLines().find((l) => l.n === 2)?.new_paragraph).toBe(true));
+    await user.click(toggle);
+    expect(within(screen.getByTestId("typed-2")).queryByText(/¶/)).not.toBeInTheDocument();
+  });
+
+  it("removes a line only if it was inserted by hand", async () => {
+    await openPhonePage({ ...PAGE, flags: [], lines: [...PAGE.lines, { n: 3.5, text: "added by hand", new_paragraph: false, y: null, inserted: true }] });
+    const user = userEvent.setup();
+    expect(within(await openMenu(user, 2)).queryByRole("button", { name: "Remove this line" })).not.toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("line-menu")).not.toBeInTheDocument());
+    await user.click(within(await openMenu(user, 3.5)).getByRole("button", { name: "Remove this line" }));
+    expect(screen.queryByText("added by hand")).not.toBeInTheDocument();
+    await waitFor(() => expect(lastSavedLines().map((l) => l.n)).toEqual([1, 2, 3, 4]));
+  });
+
+  it("confirms a detected date from the line's menu, and takes it off again", async () => {
+    await openPhonePage(DATED);
+    const user = userEvent.setup();
+    const menu = await openMenu(user, 2);
+    expect(within(menu).getByText('Detected from "second line"')).toBeInTheDocument();
+    await user.click(within(menu).getByRole("button", { name: "Confirm" }));
+    expect(api.createDateMarker).toHaveBeenCalledWith("p1", "pg1", 2, "2010-03-25", "second line");
+    await waitFor(() => expect(screen.getByTestId("date-chip-2")).toHaveTextContent("2010-03-25"));
+    expect(screen.getByTestId("phone-bottom-bar")).not.toHaveTextContent("date");
+
+    await user.click(screen.getByTestId("date-chip-2")); // the chip opens the same menu
+    await user.click(within(await screen.findByTestId("line-menu")).getByRole("button", { name: "Remove marker" }));
+    expect(api.deleteDateMarker).toHaveBeenCalledWith("p1", "pg1", "m1");
+  });
+
+  it("says a detected date isn't one", async () => {
+    await openPhonePage({ ...DATED, flags: [] });
+    const user = userEvent.setup();
+    expect(screen.getByRole("button", { name: /Save & mark reviewed/ })).toBeDisabled();
+    await user.click(within(await openMenu(user, 2)).getByRole("button", { name: "Not a date" }));
+    expect(screen.queryByTestId("date-chip-2")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Save & mark reviewed/ })).toBeEnabled();
+  });
+
+  it("goes straight to a date still open from the bottom bar", async () => {
+    await openPhonePage(DATED);
+    const user = userEvent.setup();
+    await user.click(within(screen.getByTestId("phone-bottom-bar")).getByRole("button", { name: "Go to the date" }));
+    const menu = await screen.findByTestId("line-menu");
+    expect(screen.getByRole("dialog").querySelector("h2")?.textContent).toBe("Line 2");
+    expect(within(menu).getByRole("button", { name: "Confirm" })).toBeInTheDocument();
+  });
+
+  it("puts a line's menu away when the page is taken while it's open", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await openPhonePage(DATED);
+      fireEvent.click(screen.getByRole("button", { name: "More for line 2" }));
+      await screen.findByTestId("line-menu");
+      vi.mocked(api.acquirePageLease).mockRejectedValue(Object.assign(new Error("This page is already being reviewed by Mom."), { status: 409 }));
+      fireEvent.mouseMove(window);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await screen.findByTestId("lost-page-banner");
+      await waitFor(() => expect(screen.queryByTestId("line-menu")).not.toBeInTheDocument());
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("has no menus on the zoomed handwriting", async () => {
+    await openPhonePage(DATED);
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("strip-2"));
+    const dialog = await screen.findByRole("dialog");
+    expect(within(dialog).queryByRole("button", { name: /More for line/ })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByTestId("date-chip-2"));
+    // Given the time a menu would take to open.
+    await expect(screen.findByTestId("line-menu", {}, { timeout: 300 })).rejects.toThrow();
+  });
+
+  it("finishes a whole page on the phone: its flag, its date, then Save & mark reviewed", async () => {
+    await openPhonePage(DATED);
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "1 flag" }));
+    await user.click(within(await screen.findByTestId("flag-sheet-body")).getByRole("button", { name: "world" }));
+    await user.click(within(await screen.findByTestId("flag-sheet-body")).getByRole("button", { name: "Use this" }));
+    await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "Go to the date" }));
+    await user.click(within(await screen.findByTestId("line-menu")).getByRole("button", { name: "Confirm" }));
+    const save = screen.getByRole("button", { name: /Save & mark reviewed/ });
+    await waitFor(() => expect(save).toBeEnabled());
+    await user.click(save);
+    await waitFor(() => expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", expect.any(Array), true, expect.anything()));
+    expect(lastSavedLines().find((l) => l.n === 1)?.text).toBe("Hello world");
+  });
+});
+
 describe("zoomScrollFor", () => {
   const f = (x0: number, x1: number, status = "open") =>
     ({ ...PAGE.flags[0], id: `${x0}`, status, bbox: { x0, y0: 0, x1, y1: 10 } });

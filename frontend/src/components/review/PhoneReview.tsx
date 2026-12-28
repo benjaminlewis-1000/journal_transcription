@@ -1,7 +1,7 @@
-import { Badge, Box, Button, Drawer, Group, Modal, Stack, Text, Textarea } from "@mantine/core";
+import { ActionIcon, Badge, Box, Button, Divider, Drawer, Group, Modal, Stack, Switch, Text, Textarea } from "@mantine/core";
 import { ReactNode, useEffect, useRef, useState } from "react";
 import type { DateCandidate, DateMarker, PageNeighbor, PageNeighbors, ReviewFlag, ReviewLine } from "../../api/client";
-import { dateChipLook } from "./DateChoices";
+import { DateChoices, dateChipLook } from "./DateChoices";
 import { clickedCharIndex } from "../../utils/caret";
 import { FLAG_COLOR, FlagChoices, flagGroupColor, flagShowsStruck, LanguageSelect } from "./FlagChoices";
 
@@ -214,6 +214,7 @@ function TypedLine({
   candidate,
   onTapFlag,
   onTapText,
+  onTapDate,
 }: {
   line: ReviewLine;
   layout: LineLayout | undefined;
@@ -222,6 +223,7 @@ function TypedLine({
   candidate: DateCandidate | null;
   onTapFlag: (key: string) => void;
   onTapText?: (e: React.MouseEvent<HTMLElement>) => void;
+  onTapDate?: () => void;
 }) {
   const date = marker || candidate ? dateChipLook(marker, candidate) : null;
   return (
@@ -261,7 +263,15 @@ function TypedLine({
           />
         ))}
       {date && (
-        <Badge ml={6} size="sm" variant={date.variant} color={date.color} style={{ verticalAlign: "middle" }}>
+        <Badge
+          ml={6}
+          size="sm"
+          variant={date.variant}
+          color={date.color}
+          style={{ verticalAlign: "middle", cursor: onTapDate ? "pointer" : undefined }}
+          onClick={onTapDate}
+          data-testid={`date-chip-${line.n}`}
+        >
           📅 {date.label}
         </Badge>
       )}
@@ -435,6 +445,14 @@ export interface PhoneReviewProps {
   onStartLangTag: (n: number, text: string) => void;
   onSelectLangTag: (n: number, text: string, code: string) => void;
   onCancelLangTag: () => void;
+  // A line's menu: the same handlers as the computer's line buttons and
+  // date chip.
+  onInsertBefore: (n: number) => void;
+  onToggleNewParagraph: (n: number) => void;
+  onRemoveLine: (n: number) => void;
+  onConfirmDateMarker: (n: number, iso: string, rawText: string | null) => void;
+  onRemoveDateMarker: (markerId: string) => void;
+  onDismissCandidate: (n: number) => void;
 }
 
 const LOCKED_STYLE: React.CSSProperties = { pointerEvents: "none", opacity: 0.35, filter: "grayscale(1)" };
@@ -491,6 +509,17 @@ export default function PhoneReview(props: PhoneReviewProps) {
 
   // Where in its text a line was tapped to start editing it.
   const cursorAtRef = useRef<number | null>(null);
+  // The line whose menu (insert, paragraph, remove, date) is open.
+  const [menuLineN, setMenuLineN] = useState<number | null>(null);
+  const menuLine = lines.find((l) => l.n === menuLineN) ?? null;
+  const dateOf = (line: ReviewLine) => {
+    const marker = props.dateMarkers.find((m) => m.line_n === line.n) ?? null;
+    const candidate =
+      marker || props.dismissedCandidateLines.has(line.n) ? null : props.dateCandidates.find((c) => c.line_n === line.n) ?? null;
+    return { marker, candidate };
+  };
+  // Lines with a detected date nobody has confirmed or turned down yet.
+  const openDateLines = lines.filter((line) => dateOf(line).candidate !== null);
   // `interactive` false: shown for reading only (the zoomed line).
   const typed = (line: ReviewLine, interactive = true) => {
     if (interactive && props.editingLineN === line.n) {
@@ -507,10 +536,8 @@ export default function PhoneReview(props: PhoneReviewProps) {
         />
       );
     }
-    const marker = props.dateMarkers.find((m) => m.line_n === line.n) ?? null;
-    const candidate =
-      marker || props.dismissedCandidateLines.has(line.n) ? null : props.dateCandidates.find((c) => c.line_n === line.n) ?? null;
-    return (
+    const { marker, candidate } = dateOf(line);
+    const typedLine = (
       <TypedLine
         line={line}
         layout={props.lineLayout.get(line.n)}
@@ -526,7 +553,17 @@ export default function PhoneReview(props: PhoneReviewProps) {
               }
             : undefined
         }
+        onTapDate={interactive ? () => setMenuLineN(line.n) : undefined}
       />
+    );
+    if (!interactive) return typedLine;
+    return (
+      <Group wrap="nowrap" align="flex-start" gap={4}>
+        <Box style={{ flex: 1, minWidth: 0 }}>{typedLine}</Box>
+        <ActionIcon variant="subtle" color="gray" size="lg" aria-label={`More for line ${line.n}`} onClick={() => setMenuLineN(line.n)}>
+          ⋯
+        </ActionIcon>
+      </Group>
     );
   };
 
@@ -648,9 +685,16 @@ export default function PhoneReview(props: PhoneReviewProps) {
             This page is read-only in this window
           </Text>
         ) : stillOpen.length > 0 ? (
-          <Text size="xs" c="dimmed" mt={4}>
-            Still open: {stillOpen.join(", ")}
-          </Text>
+          <Group gap={4} mt={4}>
+            <Text size="xs" c="dimmed">
+              Still open: {stillOpen.join(", ")}
+            </Text>
+            {openDateLines.length > 0 && (
+              <Button size="compact-xs" variant="light" onClick={() => setMenuLineN(openDateLines[0].n)}>
+                Go to the date
+              </Button>
+            )}
+          </Group>
         ) : null}
       </Box>
 
@@ -698,6 +742,66 @@ export default function PhoneReview(props: PhoneReviewProps) {
                 Next ▶
               </Button>
             </Group>
+          </Stack>
+        )}
+      </Drawer>
+
+      <Drawer
+        opened={menuLine !== null && !props.locked}
+        onClose={() => setMenuLineN(null)}
+        position="bottom"
+        styles={{ content: { height: "auto", maxHeight: "85dvh" } }}
+        trapFocus={false}
+        title={menuLine ? `Line ${menuLine.n}` : ""}
+      >
+        {menuLine && (
+          <Stack gap="md" data-testid="line-menu">
+            <Text c="dimmed" lineClamp={2} style={TEXT_STYLE}>
+              {menuLine.text || "(empty)"}
+            </Text>
+            <Button
+              variant="default"
+              onClick={() => {
+                cursorAtRef.current = null; // the new line opens with the cursor at its start
+                props.onInsertBefore(menuLine.n);
+                setMenuLineN(null);
+              }}
+            >
+              Insert a line above
+            </Button>
+            <Switch
+              size="md"
+              label="Starts a new paragraph"
+              checked={menuLine.new_paragraph}
+              onChange={() => props.onToggleNewParagraph(menuLine.n)}
+            />
+            {menuLine.inserted && (
+              <Button
+                color="red"
+                variant="light"
+                onClick={() => {
+                  props.onRemoveLine(menuLine.n);
+                  setMenuLineN(null);
+                }}
+              >
+                Remove this line
+              </Button>
+            )}
+            <Divider label="Date" labelPosition="left" />
+            <DateChoices
+              key={menuLine.n}
+              size="md"
+              w="100%"
+              marker={dateOf(menuLine).marker}
+              candidate={dateOf(menuLine).candidate}
+              onConfirm={(iso, rawText) => props.onConfirmDateMarker(menuLine.n, iso, rawText)}
+              onRemove={() => {
+                const marker = dateOf(menuLine).marker;
+                if (marker) props.onRemoveDateMarker(marker.id);
+              }}
+              onDismiss={() => props.onDismissCandidate(menuLine.n)}
+              onDone={() => setMenuLineN(null)}
+            />
           </Stack>
         )}
       </Drawer>
