@@ -142,6 +142,58 @@ describe("TranscriptionReview", () => {
     expect(api.getPage).toHaveBeenCalledTimes(1);
   });
 
+  // 626fcd61: "Because" and "Because he acted totally" on one line, their
+  // boxes apart (the phrase's an estimate two lines down).
+  const nestedFlags = (second: { text: string; reason: string }): ReviewPage => ({
+    ...PAGE,
+    lines: [{ n: 1, text: "were all laughing. Because he acted totally oblivious", new_paragraph: false, y: null }],
+    flags: [
+      { id: "fa", line: 1, text: "Because", alts: ["because"], reason: "odd capital", status: "open", kind: "uncertain", lang: null, bbox: { x0: 600, y0: 100, x1: 900, y1: 200 }, bbox_approx: false },
+      { id: "fb", line: 1, text: second.text, alts: [], reason: second.reason, status: "open", kind: "awkward", lang: null, bbox: { x0: 100, y0: 400, x1: 800, y1: 500 }, bbox_approx: true },
+    ],
+  });
+
+  it("shows a flag lying inside another flag's words as one highlight with both reasons, not as not found", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 2, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(nestedFlags({ text: "Because he acted totally", reason: "fragment" }));
+    vi.mocked(api.resolveFlag).mockReset();
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    vi.mocked(api.updatePageText).mockClear();
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    const highlight = await screen.findByText("Because he acted totally");
+    expect(screen.queryByText(/⚠/)).not.toBeInTheDocument();
+
+    await user.click(highlight);
+    expect(await screen.findByText("Uncertain: odd capital")).toBeInTheDocument();
+    expect(screen.getByText("Reads awkwardly: fragment")).toBeInTheDocument();
+    const box = screen.getByDisplayValue("Because he acted totally");
+    await user.clear(box);
+    await user.type(box, "because he acted totally");
+    await user.click(screen.getByRole("button", { name: "Use this" }));
+
+    // One choice settles both, and the words go in once.
+    await waitFor(() => expect(api.resolveFlag).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.resolveFlag).mock.calls.map((c) => c[2]).sort()).toEqual(["fa", "fb"]);
+    await waitFor(() => expect(api.updatePageText).toHaveBeenCalled());
+    const saved = vi.mocked(api.updatePageText).mock.calls[vi.mocked(api.updatePageText).mock.calls.length - 1][2];
+    expect(saved[0].text).toBe("were all laughing. because he acted totally oblivious");
+  });
+
+  it("still lists a flag whose words only partly overlap another's after the line", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 2, model: "claude-sonnet-5-5" }]);
+    const page = nestedFlags({ text: "acted totally oblivious", reason: "fragment" });
+    page.flags[0] = { ...page.flags[0], text: "Because he acted" };
+    vi.mocked(api.getPage).mockResolvedValue(page);
+
+    renderReview();
+    await openQueuePage(/pg1/);
+    expect(await screen.findByText("Because he acted")).toBeInTheDocument();
+    expect(screen.getByText(/⚠.*acted totally oblivious/)).toBeInTheDocument();
+  });
+
   it("clicking a flagged word offers alternatives and resolves it", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
     vi.mocked(api.getPage).mockResolvedValue(PAGE);

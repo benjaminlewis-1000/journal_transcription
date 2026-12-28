@@ -254,7 +254,23 @@ function layoutLineFlags(
   let cursor = 0;
   for (const m of matches) {
     if (m.start < cursor) {
-      unlocated.push(m.group); // overlaps a match already kept -- can't render both inline
+      // Words lying wholly inside words already flagged are about those
+      // same words: one group, one highlight showing both reasons, one
+      // choice settling both. Resolving replaces the group's longest
+      // words found in the line (anchorTextForCandidates), which are the
+      // outer flag's -- the very words highlighted. Confirmed live on
+      // 626fcd61 (2026-12-28): "Because" and "Because he acted totally"
+      // weren't grouped by their boxes (the phrase's was a bad estimate,
+      // two lines down), so "Because" showed as ⚠ not found in a line
+      // plainly holding it. Words only partly overlapping still can't
+      // share one highlight (neither flag's words would be the ones
+      // replaced), so they stay listed after the line.
+      const outer = kept[kept.length - 1];
+      if (outer && m.end <= outer.end) {
+        outer.group = [...outer.group, ...m.group];
+      } else {
+        unlocated.push(m.group);
+      }
       continue;
     }
     kept.push(m);
