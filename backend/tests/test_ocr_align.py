@@ -1,3 +1,5 @@
+import pytest
+
 from app.services.ocr_align import (
     OcrWordLike,
     Row,
@@ -6,8 +8,6 @@ from app.services.ocr_align import (
     estimate_word_index,
     fuse_location_signals,
     locate_phrase,
-    map_line_to_row,
-    row_bbox,
 )
 
 
@@ -214,32 +214,6 @@ def test_cluster_rows_ignores_expected_rows_when_already_met():
     assert cluster_rows(words, expected_rows=2) == cluster_rows(words)
 
 
-def test_row_bbox_merges_a_rows_words():
-    row = cluster_rows([_word_at("a", 0, 10), _word_at("b", 100, 10)])[0]
-    assert row_bbox(row) == {"x0": 0, "y0": 10, "x1": 190, "y1": 90}
-
-
-def test_row_bbox_none_for_an_empty_row():
-    assert row_bbox(Row(words=[])) is None
-
-
-def test_map_line_to_row_anchors_both_ends_and_spreads_evenly_between():
-    # 10 transcript lines, 5 detected rows (some merged) -- first and
-    # last line/row pair up exactly; the rest spread proportionally.
-    assert map_line_to_row(0, num_lines=10, num_rows=5) == 0
-    assert map_line_to_row(9, num_lines=10, num_rows=5) == 4
-    assert map_line_to_row(4, num_lines=10, num_rows=5) == 2
-
-
-def test_map_line_to_row_handles_a_single_line_or_row():
-    assert map_line_to_row(0, num_lines=1, num_rows=5) == 0
-    assert map_line_to_row(0, num_lines=5, num_rows=1) == 0
-
-
-def test_map_line_to_row_none_without_any_rows():
-    assert map_line_to_row(0, num_lines=5, num_rows=0) is None
-
-
 def test_a_packed_word_unpacks_to_exactly_the_box_vision_gave():
     from app.services.ocr_align import pack_word, unpack_box
 
@@ -249,3 +223,128 @@ def test_a_packed_word_unpacks_to_exactly_the_box_vision_gave():
     assert entry == {"word": "Missionary", "box": [483, 491, 1348, 556, 1337, 702, 472, 638], "conf": 0.925, "para": 3}
     assert unpack_box(entry["box"]) == bbox
     assert unpack_box(pack_word("x", {})["box"]) == {}
+
+
+# --- place_lines_by_words: each line where OCR found its own words --------
+
+from app.services.ocr_align import line_words, place_lines_by_words  # noqa: E402
+
+
+def _row(y, texts, slope=0.0, x0=100, step=200, h=40):
+    """One handwritten row of OCR words at height y (their top), left to
+    right; with `slope`, each word lower by slope * its x."""
+    words = []
+    for i, text in enumerate(texts.split()):
+        x = x0 + i * step
+        top = y + slope * x
+        words.append(OcrWordLike(text=text, bbox={"vertices": [{"x": x, "y": top}, {"x": x + 150, "y": top}, {"x": x + 150, "y": top + h}, {"x": x, "y": top + h}]}))
+    return words
+
+
+def test_place_lines_puts_each_line_at_its_own_words_row():
+    lines = ["Once again a full day", "liking the feeling of learning", "our room woke up with a bang"]
+    words = _row(300, "Once again full day") + _row(400, "liking the feeling learning") + _row(500, "our room woke with bang")
+    centers, spacing = place_lines_by_words(lines, words)
+    assert centers == [320, 420, 520]  # the middle of each row's words (top + 20)
+    assert spacing == 100
+
+
+def test_place_lines_ignores_rows_nothing_in_the_transcript_matches():
+    # Writing showing through from the back fills the empty lower half;
+    # counting rows stretched every line down the page (626fcd61).
+    lines = ["Anyway a great satisfying day", "going to keep working hard"]
+    words = (
+        _row(300, "Anyway great satisfying day")
+        + _row(400, "going keep working hard")
+        + _row(500, "qwxz plmb rtvz")
+        + _row(600, "zzkq bnmw xxtr")
+        + _row(700, "93")
+    )
+    centers, _ = place_lines_by_words(lines, words)
+    assert centers == [320, 420]
+
+
+def test_place_lines_skips_a_blank_row_without_shifting_the_lines_after_it():
+    # 204c2521: a blank row before a new day's date moved every later line.
+    lines = ["of the English bubble satisfied", "Marco 2011 Wednesday", "Well the day was good"]
+    words = _row(300, "the English bubble satisfied") + _row(500, "Marco 2011 Wednesday") + _row(600, "Well day was good")
+    centers, _ = place_lines_by_words(lines, words)
+    assert centers == [320, 520, 620]
+
+
+def test_place_lines_reads_through_accents_capitals_and_a_misread_letter():
+    lines = ["2 Março 2011 Quarta", "INVESTIGATORS came today"]
+    words = _row(300, "Marco 2011 quarta") + _row(400, "investigafors came today")
+    centers, _ = place_lines_by_words(lines, words)
+    assert centers == [320, 420]
+
+
+def test_place_lines_keeps_lines_in_order_when_a_word_turns_up_on_another_row():
+    # "class" is also on the row two below; line 1 must not jump there.
+    lines = ["during Ramon class today", "sister instructor came watched", "another class was there"]
+    words = (
+        _row(300, "during Ramon class today")
+        + _row(400, "sister instructor came watched")
+        + _row(500, "another class was there")
+    )
+    centers, _ = place_lines_by_words(lines, words)
+    assert centers == [320, 420, 520]
+
+
+def test_place_lines_leaves_a_line_of_only_common_words_to_be_filled_in():
+    # "the" and "and" are in every line: on their own they can't say where.
+    lines = ["the river ran and the", "the and the and", "and the mountain rose"]
+    words = _row(300, "the river ran and the") + _row(400, "the and the and") + _row(500, "and the mountain rose")
+    centers, _ = place_lines_by_words(lines, words)
+    assert centers[0] == 320 and centers[2] == 520
+    assert centers[1] is None
+
+
+def test_place_lines_leaves_a_line_ocr_could_not_read():
+    lines = ["First line here today", "xyjklmq qzvwxpt", "Last line there tomorrow"]
+    words = _row(300, "First line here today") + _row(400, "garbled nonsense") + _row(500, "Last line there tomorrow")
+    centers, _ = place_lines_by_words(lines, words)
+    assert centers == [320, None, 520]
+
+
+def test_place_lines_reads_a_sloping_row_at_the_middle_of_the_page():
+    # The writing climbs: one line found only by its left-hand words and
+    # the next only by its right-hand words must still be a row apart.
+    slope = -0.1  # 80 px higher at the right end of an 800 px row
+    lines = ["alpha bravo charlie delta", "echo foxtrot golf hotel"]
+    words = _row(400, "alpha bravo xxxx yyyy", slope=slope) + _row(500, "zzzz wwww golf hotel", slope=slope)
+    centers, spacing = place_lines_by_words(lines, words)
+    assert centers[1] - centers[0] == pytest.approx(100, abs=1)
+
+
+def test_place_lines_gives_two_lines_with_the_same_words_a_row_each():
+    lines = ["We went home tired", "We went home tired"]
+    words = _row(300, "We went home tired") + _row(400, "We went home tired")
+    centers, _ = place_lines_by_words(lines, words)
+    assert centers == [320, 420]
+
+
+def test_place_lines_needs_some_ocr_words():
+    assert place_lines_by_words(["Hello there friend"], []) == ([None], None)
+    assert place_lines_by_words(["", ""], _row(300, "Hello there")) == ([None, None], None)
+
+
+def test_line_words_are_what_a_line_can_be_recognized_by():
+    assert line_words("2 Março, 2011 -- I'm TIRED!") == ["marco", "2011", "tired"]
+
+
+def test_place_lines_finds_a_line_by_a_word_ocr_misread_by_a_letter():
+    lines = ["Investigators", "came home today", "and went out again"]
+    words = _row(300, "investigafors") + _row(400, "came home today") + _row(500, "and went out again")
+    centers, _ = place_lines_by_words(lines, words)
+    assert centers[0] == 320
+
+
+def test_place_lines_allows_no_misread_letter_in_a_short_word_and_one_in_a_middling_one():
+    # "cat" read as "cot", and "garden" (6 letters) read with two letters
+    # wrong, are other words, not misreadings.
+    lines = ["cat", "garden", "came home today", "and went out again"]
+    words = _row(300, "cot") + _row(400, "gxrdxn") + _row(500, "came home today") + _row(600, "and went out again")
+    centers, _ = place_lines_by_words(lines, words)
+    assert centers[:2] == [None, None]
+    assert centers[2:] == [520, 620]

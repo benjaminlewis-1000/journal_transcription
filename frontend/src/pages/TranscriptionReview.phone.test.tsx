@@ -116,12 +116,12 @@ describe("TranscriptionReview on a phone", () => {
       expect(strip.compareDocumentPosition(typed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(strip.querySelector("img")).toHaveAttribute("src", "/api/projects/p1/pages/pg1/image");
     }
-    // Line 2 sits at 200 with lines 100 apart: its band runs from 165 to 310.
+    // Line 2's band is 200 to 300 (lines 100 apart); its strip runs from 180 to 320.
     const band = stripBand(200, 100);
-    expect(band).toEqual({ top: 165, height: 145 });
+    expect(band).toEqual({ top: 180, height: 140 });
     const strip2 = screen.getByTestId("strip-2");
-    expect(strip2).toHaveStyle({ aspectRatio: "1000 / 145", width: "100%" });
-    expect((strip2.querySelector("img") as HTMLImageElement).style.top).toBe(`${(-165 / 145) * 100}%`);
+    expect(strip2).toHaveStyle({ aspectRatio: "1000 / 140", width: "100%" });
+    expect((strip2.querySelector("img") as HTMLImageElement).style.top).toBe(`${(-180 / 140) * 100}%`);
   });
 
   it("shows a line with no place on the picture as its words alone", async () => {
@@ -146,7 +146,7 @@ describe("TranscriptionReview on a phone", () => {
     await openPhonePage();
     const box = within(screen.getByTestId("strip-1")).getByTestId("strip-box-f1");
     const at = boxInStrip(PAGE.flags[0].bbox!, stripBand(100, 100), 1000);
-    expect(at).toEqual({ left: 30, top: (25 / 145) * 100, width: 15, height: (90 / 145) * 100 });
+    expect(at).toEqual({ left: 30, top: (10 / 140) * 100, width: 15, height: (90 / 140) * 100 });
     expect(box.style.left).toBe("30%");
     expect(box.style.width).toBe("15%");
     expect(box.style.border).toContain("var(--mantine-color-yellow-6)");

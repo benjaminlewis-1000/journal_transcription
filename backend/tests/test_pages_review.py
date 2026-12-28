@@ -3,7 +3,6 @@ import pytest
 from app.models import Notebook, OcrRun, Page, PageText, Project, Run, Scan, Span
 from app.services.ocr_align import OcrWordLike, pack_word
 from app.services.pages_review import (
-    _apply_even_spacing_cadence,
     assemble_paragraph_text,
     build_review_detail,
     ensure_review_cache,
@@ -56,6 +55,22 @@ def _make_page_with_run(db, tmp_path, raw_json, spans=()):
     db.commit()
     db.refresh(page)
     return page
+
+
+def _add_rows(db, page, rows):
+    """An OCR run with one row of words per (top y, "words ...") pair,
+    each row 40 px tall, words 200 px apart."""
+    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
+    db.add(ocr_run)
+    db.flush()
+    words = []
+    for y, texts in rows:
+        for i, text in enumerate(texts.split()):
+            x = 100 + i * 200
+            words.append(pack_word(text, {"vertices": [{"x": x, "y": y}, {"x": x + 150, "y": y}, {"x": x + 150, "y": y + 40}, {"x": x, "y": y + 40}]}, para=0))
+    ocr_run.words = words
+    db.commit()
+    return ocr_run
 
 
 def test_build_review_detail_without_ocr_leaves_bbox_none(db_session, tmp_path):
@@ -213,40 +228,24 @@ def test_build_review_detail_shows_edited_line_text_not_the_original_transcripti
 
 def test_build_review_detail_extrapolates_an_inserted_line_before_the_first_real_one(db_session, tmp_path):
     """A line inserted before line 1 (e.g. a date the model never
-    transcribed at all -- see effective_lines) has no "before" neighbor
-    to interpolate from. It used to fall back to the same y as its one
-    real neighbor (line 1), rendering directly on top of it -- it should
-    instead be placed one line-pitch above, using the page's own
-    established uniform spacing.
-    """
+    transcribed at all -- see effective_lines) that OCR can't place goes
+    one line spacing above line 1, not on top of it."""
     raw_json = {
         "lines": [
             {"n": 1, "text": "First real line here", "new_paragraph": True},
-            {"n": 2, "text": "Second real line here", "new_paragraph": False},
-            {"n": 3, "text": "Third real line here", "new_paragraph": False},
+            {"n": 2, "text": "Second real line there", "new_paragraph": False},
+            {"n": 3, "text": "Third real line everywhere", "new_paragraph": False},
         ]
     }
     page = _make_page_with_run(db_session, tmp_path, raw_json)
     page.text.lines_json = [{"n": 0.5, "text": "10/27/2008", "new_paragraph": True}, *raw_json["lines"]]
     db_session.commit()
-
-    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
-    db_session.add(ocr_run)
-    db_session.flush()
-    # Offset every word well below 0 so line 1's own anchor isn't near the
-    # top-of-image floor -- otherwise extrapolating one pitch above it
-    # would get clamped to 0 (see the module docstring on the y<0 floor),
-    # masking the pitch-based extrapolation this test actually checks.
-    y_offset = 200
-    words = "First real line here".split() + "Second real line here".split() + "Third real line here".split()
-    for i, text in enumerate(words):
-        ocr_run.words = [*(ocr_run.words or []), pack_word(text, {"vertices": [{"x": 0, "y": y_offset + i * 20}, {"x": 90, "y": y_offset + i * 20}, {"x": 90, "y": y_offset + i * 20 + 15}, {"x": 0, "y": y_offset + i * 20 + 15}]}, para=0)]
-    db_session.commit()
+    _add_rows(db_session, page, [(300, "First real line here"), (400, "Second real line there"), (500, "Third real line everywhere")])
 
     detail = build_review_detail(db_session, page)
     by_n = {l["n"]: l for l in detail["lines"]}
-    pitch = by_n[2]["y"] - by_n[1]["y"]
-    assert by_n[0.5]["y"] == by_n[1]["y"] - pitch
+    assert [by_n[n]["y"] for n in (1, 2, 3)] == [270, 370, 470]  # each row's middle (top + 20), less half a line
+    assert by_n[0.5]["y"] == 170
     assert by_n[0.5]["inserted"] is True
 
 
@@ -361,91 +360,78 @@ def test_build_review_detail_shifts_the_whole_page_down_when_extrapolation_goes_
     assert by_n[2]["y"] - by_n[1]["y"] == pytest.approx(100.0)
 
 
-def test_build_review_detail_pins_the_grid_to_the_real_first_and_last_row(db_session, tmp_path):
-    """_apply_even_spacing_cadence fits its uniform grid through the
-    second-from-start and second-from-end real anchors (on purpose, to
-    not trust a possibly-misdetected edge row in isolation) -- but with
-    nothing pinning the fitted grid back to the real first/last row
-    afterward, that fit can drift past where those two anchors actually,
-    really are. Confirmed live on a page where this put the transcript's
-    total rendered height past the bottom of its own source image: the
-    first and last line must land exactly on the real first/last row
-    that map_line_to_row anchors them to, by construction, no matter how
-    the inner grid is fit.
-    """
+def test_build_review_detail_puts_each_line_where_its_own_words_are(db_session, tmp_path):
+    """Audit #30. Each line is saved as the top of a band one line tall
+    centred on its own words, wherever they are: here the rows are
+    unevenly spaced, a blank row is skipped, and writing showing through
+    from the back of the page fills two rows below the text. Pairing
+    lines with OCR rows by count stretched every line down the page."""
     raw_json = {
         "lines": [
             {"n": 1, "text": "First real line here", "new_paragraph": True},
-            {"n": 2, "text": "Second real line here", "new_paragraph": False},
-            {"n": 3, "text": "Third real line here", "new_paragraph": False},
-            {"n": 4, "text": "Fourth real line here", "new_paragraph": False},
+            {"n": 2, "text": "Second real line there", "new_paragraph": False},
+            {"n": 3, "text": "Third real line everywhere", "new_paragraph": False},
+            {"n": 4, "text": "Fourth real line nowhere", "new_paragraph": False},
         ]
     }
     page = _make_page_with_run(db_session, tmp_path, raw_json)
-
-    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
-    db_session.add(ocr_run)
-    db_session.flush()
-    # Deliberately uneven real spacing (10 -> 150 -> 500 -> 650) so the
-    # second-from-each-end fit (150 -> 500, pitch ~117) would, uncorrected,
-    # put line 4 at ~617 -- past the real last row at 650... and line 1
-    # at ~33, short of the real first row at 10. Pinning must correct both.
-    words = [
-        ("First", 10), ("real", 10), ("line", 10), ("here", 10),
-        ("Second", 150), ("real", 150), ("line", 150), ("here", 150),
-        ("Third", 500), ("real", 500), ("line", 500), ("here", 500),
-        ("Fourth", 650), ("real", 650), ("line", 650), ("here", 650),
-    ]
-    for i, (text, y) in enumerate(words):
-        ocr_run.words = [*(ocr_run.words or []), pack_word(text, {"vertices": [{"x": i * 100, "y": y}, {"x": i * 100 + 90, "y": y}, {"x": i * 100 + 90, "y": y + 20}, {"x": i * 100, "y": y + 20}]}, para=0)]
-    db_session.commit()
+    _add_rows(
+        db_session,
+        page,
+        [
+            (300, "First real line here"),
+            (400, "Second real line there"),
+            (600, "Third real line everywhere"),  # the row at 500 left blank
+            (700, "Fourth real line nowhere"),
+            (800, "qwxz plmb rtvz kkjh"),  # showing through from the back
+            (900, "zzkq bnmw xxtr hhgf"),
+        ],
+    )
 
     detail = build_review_detail(db_session, page)
     by_n = {l["n"]: l for l in detail["lines"]}
-    assert by_n[1]["y"] == pytest.approx(10)
-    assert by_n[4]["y"] == pytest.approx(650)
+    assert [by_n[n]["y"] for n in (1, 2, 3, 4)] == [270, 370, 570, 670]
 
 
-def test_build_review_detail_counts_an_inserted_line_as_a_real_row_for_detection(db_session, tmp_path):
-    """Root cause confirmed live on a1968365: OCR naturally detects a
-    human-inserted line with real text (a backfilled date header) as its
-    own physical row, same as any other line -- but row detection used
-    to count only raw_json["lines"] (the model's original, date-
-    excluded output), undercounting real physical rows by one and
-    shifting cluster_rows' k-means grouping for every row after that
-    point. Here all 4 real rows (the date + 3 body lines) are evenly
-    spaced and individually distinguishable; if the date weren't
-    counted as a row, forcing 4 real rows into 3 expected groups would
-    merge two of them and throw off every following line's own position.
-    """
+def test_ensure_review_cache_saves_a_place_for_every_line_even_unreadable_ones(db_session, tmp_path):
+    """Stitch reads the saved positions directly (picture placement), so a
+    line OCR couldn't read gets one too: between its neighbours, or a line
+    on from the last one placed."""
     raw_json = {
         "lines": [
-            {"n": 1, "text": "Alpha bravo", "new_paragraph": True},
-            {"n": 2, "text": "Charlie delta", "new_paragraph": False},
-            {"n": 3, "text": "Echo foxtrot", "new_paragraph": False},
+            {"n": 1, "text": "First real line here", "new_paragraph": True},
+            {"n": 2, "text": "xyjklmq qzvwxpt", "new_paragraph": False},
+            {"n": 3, "text": "Third real line everywhere", "new_paragraph": False},
+            {"n": 4, "text": "Fourth real line nowhere", "new_paragraph": False},
+            {"n": 5, "text": "plkmnb vcxzaq", "new_paragraph": False},
         ]
     }
     page = _make_page_with_run(db_session, tmp_path, raw_json)
-    page.text.lines_json = [{"n": 0, "text": "10/27/2008", "new_paragraph": True}, *raw_json["lines"]]
-    db_session.commit()
+    _add_rows(db_session, page, [(300, "First real line here"), (400, "garbled"), (500, "Third real line everywhere"), (600, "Fourth real line nowhere"), (700, "blurry")])
 
-    ocr_run = OcrRun(page_id=page.id, engine="google_vision", raw_json={})
-    db_session.add(ocr_run)
-    db_session.flush()
-    rows_words = [["10/27/2008"], ["Alpha", "bravo"], ["Charlie", "delta"], ["Echo", "foxtrot"]]
-    for row_i, words in enumerate(rows_words):
-        y = 10 + row_i * 100
-        for word_i, text in enumerate(words):
-            x0 = word_i * 100
-            ocr_run.words = [*(ocr_run.words or []), pack_word(text, {"vertices": [{"x": x0, "y": y}, {"x": x0 + 90, "y": y}, {"x": x0 + 90, "y": y + 20}, {"x": x0, "y": y + 20}]}, para=0)]
+    ensure_review_cache(db_session, page)
+
+    assert page.runs[0].line_anchors == {"1": 270.0, "2": 370.0, "3": 470.0, "4": 570.0, "5": 670.0}
+
+
+def test_build_review_detail_places_an_inserted_line_by_its_own_words(db_session, tmp_path):
+    """A human-inserted line with real text (a backfilled date header) is
+    found by its own words like any other line."""
+    raw_json = {
+        "lines": [
+            {"n": 1, "text": "Alpha bravo charlie", "new_paragraph": True},
+            {"n": 2, "text": "Delta echo foxtrot", "new_paragraph": False},
+            {"n": 3, "text": "Golf hotel india", "new_paragraph": False},
+        ]
+    }
+    page = _make_page_with_run(db_session, tmp_path, raw_json)
+    page.text.lines_json = [{"n": 0, "text": "Tuesday 27 October 2008", "new_paragraph": True}, *raw_json["lines"]]
     db_session.commit()
+    _add_rows(db_session, page, [(300, "Tuesday 27 October 2008"), (400, "Alpha bravo charlie"), (500, "Delta echo foxtrot"), (600, "Golf hotel india")])
 
     detail = build_review_detail(db_session, page)
     by_n = {l["n"]: l for l in detail["lines"]}
-    assert by_n[0]["y"] == pytest.approx(10)
-    assert by_n[1]["y"] == pytest.approx(110)
-    assert by_n[2]["y"] == pytest.approx(210)
-    assert by_n[3]["y"] == pytest.approx(310)
+    assert [by_n[n]["y"] for n in (0, 1, 2, 3)] == [270, 370, 470, 570]
 
 
 def test_build_review_detail_falls_back_to_raw_lines_when_never_edited(db_session, tmp_path):
@@ -579,70 +565,6 @@ def test_build_review_detail_reads_cache_without_recomputing(db_session, tmp_pat
     detail = build_review_detail(db_session, page)  # second call must be a pure cache read
     assert detail["flags"][0]["bbox"] == {"x0": 100, "y0": 10, "x1": 190, "y1": 30}
     assert detail["lines"][0]["y"] == 10
-
-
-def test_apply_even_spacing_cadence_fills_gaps_between_two_known_anchors():
-    # Only two known anchors (two lines apart) -- not enough to skip an
-    # edge safely, so both are used directly to fit the grid: pitch 20
-    # matches them exactly, filling the gaps in between and projecting
-    # outward.
-    anchors = [None, None, 100.0, None, 140.0]
-
-    _apply_even_spacing_cadence(anchors)
-
-    assert anchors == [60.0, 80.0, 100.0, 120.0, 140.0]
-
-
-def test_apply_even_spacing_cadence_leaves_a_single_known_anchor_alone():
-    # No second point to fit a line through -- nothing to do.
-    anchors = [None, 50.0, None]
-
-    _apply_even_spacing_cadence(anchors)
-
-    assert anchors == [None, 50.0, None]
-
-
-def test_apply_even_spacing_cadence_snaps_every_line_onto_the_uniform_grid():
-    # Ruled notebook paper is at fixed, near-exact pixel intervals --
-    # confirmed necessary on a real page: a tolerance-clamp approach
-    # tried here previously still left gaps ranging 33-144px on one
-    # real page, which a ruled page should never show. index1's
-    # measured value (108, implausibly only 8px below index0 -- two
-    # distinct lines can't really be that close) is snapped fully onto
-    # the grid (250), not just pulled partway toward it. Only 3 known
-    # anchors -- not enough to skip both edges and still have two
-    # distinct points -- so the literal first/last anchors anchor the fit.
-    anchors = [100.0, 108.0, 400.0]
-
-    _apply_even_spacing_cadence(anchors)
-
-    assert anchors == [100.0, 250.0, 400.0]
-
-
-def test_apply_even_spacing_cadence_fits_through_the_second_anchor_from_each_end():
-    # With enough lines to spare (4+), the grid is fit through the
-    # *second* anchor from the top and the *second* from the bottom, not
-    # the very first/last -- a page's physical top/bottom edges are
-    # exactly where row detection is most likely to misdetect a row (a
-    # cropped line, a margin smudge, a staple mark), and also exactly
-    # where a human reviewer first checks alignment against the real
-    # scan. The very first anchor here (10.0) is a wild outlier against
-    # an otherwise perfect 100px cadence -- it gets corrected onto the
-    # grid like everything else, instead of distorting the whole page's
-    # fitted pitch the way including it in the fit would.
-    anchors = [10.0, 200.0, 300.0, 400.0, 500.0]
-
-    _apply_even_spacing_cadence(anchors)
-
-    assert anchors == [100.0, 200.0, 300.0, 400.0, 500.0]
-
-
-def test_apply_even_spacing_cadence_snaps_even_a_well_spaced_anchor_onto_the_grid():
-    anchors = [100.0, 250.0, 400.0, 550.0]
-
-    _apply_even_spacing_cadence(anchors)  # already matches the anchors' own spacing exactly
-
-    assert anchors == [100.0, 250.0, 400.0, 550.0]
 
 
 def test_build_review_detail_fixes_reversed_lines_from_a_bad_ocr_stretch(db_session, tmp_path):

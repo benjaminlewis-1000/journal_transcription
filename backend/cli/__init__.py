@@ -187,6 +187,9 @@ def submit(
 def backfill_review_cache(
     project: str = None,
     force: bool = typer.Option(False, "--force", help="Recompute even pages whose cache already matches their current OCR run."),
+    lines_only: bool = typer.Option(
+        False, "--lines-only", help="Work every page's line positions out again, leaving flag boxes as they are (after line placement changed)."
+    ),
 ):
     """One-time (or re-runnable) backfill for app/services/pages_review.py's
     line-position/flag-bbox cache: every already-transcribed page normally
@@ -195,10 +198,18 @@ def backfill_review_cache(
     and OCR'd *before* that caching existed has nothing cached yet.
     `--force` is for the other case: the fusion algorithm itself changed
     and existing cached positions should be recomputed, not just
-    backfilled where missing.
+    backfilled where missing. `--lines-only` redoes just the line
+    positions (fast: no flag search), for when only the way lines are
+    placed changed (audit #30); a page out of date anyway gets everything.
     """
     from app.models import Notebook, Page
-    from app.services.pages_review import ensure_review_cache
+    from app.services.pages_review import ensure_review_cache, refresh_line_positions
+
+    # `is True`: called directly (as the tests do), an option left out
+    # arrives as typer's OptionInfo, which is truthy.
+    lines_only = lines_only is True
+    if force is True and lines_only:
+        raise typer.BadParameter("--force and --lines-only don't go together: --force already redoes everything")
 
     db = SessionLocal()
     try:
@@ -210,6 +221,10 @@ def backfill_review_cache(
 
         done = 0
         for page in pages:
+            if lines_only:
+                refresh_line_positions(db, page)
+                done += 1
+                continue
             if force:
                 accepted_run = next((r for r in page.runs if page.text and r.id == page.text.run_id), None)
                 if accepted_run is not None:

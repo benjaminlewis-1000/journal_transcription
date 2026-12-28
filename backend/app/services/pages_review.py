@@ -3,23 +3,21 @@ page: per-line text (with paragraph breaks), each open flag resolved to
 an image bounding box, and a vertical anchor for every line so the UI
 can place a line near where it actually sits on the page image.
 
-**Line position** comes from `app/services/ocr_align.py`'s `cluster_rows`:
-Claude's transcription prompt explicitly preserves physical line breaks,
-so transcript line N and detected OCR row N should mean the same
-physical row of handwriting -- `map_line_to_row` pairs them up by
-*position*, not by searching for a line's text at all (confirmed far
-more reliable on a real page than fuzzy text search ever was: Vision's
-own per-word "line" field is useless for this -- 68 groups for 31 real
-lines on one page -- but clustering the raw word boxes ourselves by
-vertical proximity recovered all 31 rows in the right order). Any
-residual mismatch (OCR missing or merging a row) is smoothed by
-`_apply_even_spacing_cadence`, which fits the page's uniform pitch
-through two real, already-row-mapped anchors -- the second line from the
-top and the second line from the bottom -- rather than a rough page-
-span/line-count average, or a median fit across every row that could
-leave the very top/bottom lines (most likely to be the one row `cluster_
-rows` misdetects, and the easiest for a human to check against the scan)
-visibly off real alignment.
+**Line position** is where OCR found the line's own words
+(`ocr_align.place_lines_by_words`): every OCR word matching one of the
+line's words votes for a spot, and the lines take the best spots that keep
+them in order down the page. A line saved as the top of a band one line
+tall centred on its writing, so the typed line on the computer sits level
+with its handwriting and the phone cuts that band as the line's strip. A
+line none of whose words OCR read goes between its placed neighbours. This
+replaced pairing transcript line N with OCR row N by count, spread evenly
+between the first and last rows found, which measured on 1,615 pages
+(audit #30) put 1,174 pages more than a quarter of their lines over half a
+row out: writing showing through from the back and page numbers add rows,
+tall loops lift a row's top edge, a skipped row moves every line below it.
+(A text search for lines was tried before that and found worse than
+counting on a real page; what it lacked was the voting and the order,
+which keep one common word from deciding where a line goes.)
 
 **Flagged-word position** uses the two-signal fusion documented in
 ocr_align.py -- text matching (which can surface several comparably-good
@@ -27,8 +25,8 @@ candidates, not just one) combined with a word-count estimate via
 `fuse_location_signals` -- searched against the whole page's OCR words,
 never scoped to a row (not even loosely, via a window). This was tried
 (scoping to just a line's assigned row, then to a window of rows around
-it) and confirmed wrong both times on real pages: row assignment is a
-best-effort *position* estimate (`map_line_to_row`), not a content match,
+it) and confirmed wrong both times on real pages: rows were then assigned
+to lines by count, a *position* estimate rather than a content match,
 and a `cluster_rows` merge/split elsewhere on the page can leave a whole
 stretch of lines pointing a row (or more) off from their real content --
 anchoring the search on that row index at all, even loosely, can miss the
@@ -37,7 +35,7 @@ signals' own fusion to resolve ambiguity: text+context matching (which a
 few words of real surrounding text usually disambiguates even a short or
 common word with) combined with a word-count position estimate based on
 the phrase's own position in the transcript's full word sequence --
-neither one depends on `cluster_rows`/`map_line_to_row` at all.
+neither one depends on where any line was placed.
 
 All of this is real per-page compute -- confirmed measured at ~1s for a
 31-line, 8-flag page in an earlier version, almost all of it the edit-
@@ -59,6 +57,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import statistics
 
 from sqlalchemy.orm import Session
 
@@ -71,8 +70,7 @@ from app.services.ocr_align import (
     estimate_word_index,
     fuse_location_signals,
     locate_phrase,
-    map_line_to_row,
-    row_bbox,
+    place_lines_by_words,
     unpack_box,
 )
 
@@ -127,49 +125,27 @@ def _line_word_counts(raw_lines: list[dict]) -> tuple[dict[int, int], dict[int, 
     return counts, cumulative, running
 
 
-def _apply_even_spacing_cadence(anchors: list[float | None]) -> None:
-    """Sets every anchor to its position on a perfectly uniform grid --
-    ruled notebook paper really is at fixed, near-exact pixel intervals,
-    so every line's final position is read directly off that grid rather
-    than kept at its own (noisier) individual measurement.
-
-    The grid itself (`pitch` and `intercept`) is fit through two real,
-    already-row-mapped anchors: the *second* line from the top and the
-    *second* line from the bottom, skipping the very first/last. A page's
-    top and bottom edges are exactly where `cluster_rows` is most likely
-    to misdetect a row -- a partially cropped line, a margin smudge, a
-    staple or binding mark -- so trusting the real measured position one
-    line in from either edge, and interpolating evenly between them,
-    keeps the whole page anchored to reality without being thrown off by
-    the single row most likely to be wrong. (Previously this fit a line
-    through *every* row via a median offset, which could leave the very
-    top/bottom lines visibly off real alignment -- exactly where it's
-    easiest for a human reviewer to check against the source scan.)
-    An earlier version before that only pulled a measurement back when it
-    strayed past a tolerance band, which still let real pages show far-
-    from-uniform gaps (tens of pixels off) that a ruled page should never
-    have.
-    """
-    known = [(i, v) for i, v in enumerate(anchors) if v is not None]
-    if len(known) < 2:
-        return
-
-    # Skipping one anchor in from *both* ends only makes sense with at
-    # least 4 known anchors -- with exactly 3, "second from the start"
-    # and "second from the end" are the same single middle point, so
-    # there'd be nothing distinct to fit a line through. Below that,
-    # fall back to the literal first/last anchors.
-    if len(known) >= 4:
-        start_i, start_v = known[1]
-        end_i, end_v = known[-2]
-    else:
-        start_i, start_v = known[0]
-        end_i, end_v = known[-1]
-    pitch = (end_v - start_v) / (end_i - start_i)
-    intercept = start_v - pitch * start_i
-
-    for i in range(len(anchors)):
-        anchors[i] = intercept + pitch * i
+def _fill_unplaced(centers: list[float | None], spacing: float) -> list[float | None]:
+    """A line OCR couldn't place goes between its nearest placed
+    neighbours, evenly by line count, or a line spacing on from the first
+    or last placed line. Leaves the list alone when nothing was placed."""
+    known = [(i, c) for i, c in enumerate(centers) if c is not None]
+    if not known:
+        return list(centers)
+    filled: list[float | None] = []
+    for i, c in enumerate(centers):
+        if c is not None:
+            filled.append(c)
+            continue
+        before = next(((j, v) for j, v in reversed(known) if j < i), None)
+        after = next(((j, v) for j, v in known if j > i), None)
+        if before and after:
+            filled.append(before[1] + (after[1] - before[1]) * (i - before[0]) / (after[0] - before[0]))
+        elif before:
+            filled.append(before[1] + spacing * (i - before[0]))
+        else:
+            filled.append(after[1] - spacing * (after[0] - i))
+    return filled
 
 
 def assemble_paragraph_text(lines: list[dict]) -> str:
@@ -286,7 +262,6 @@ def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike], merged_l
 
     row_target_indices = [i for i, line in enumerate(merged_lines) if line["text"].strip()]
     rows = cluster_rows(ocr_words, expected_rows=len(row_target_indices)) if ocr_words else []
-    row_for_target_pos = [map_line_to_row(pos, len(row_target_indices), len(rows)) for pos in range(len(row_target_indices))]
 
     # `ocr_words` in its raw, as-stored order is *not* reliably reading
     # order -- confirmed on a real page: Vision's own internal block
@@ -315,7 +290,7 @@ def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike], merged_l
     # rows detected" fallback below already uses: text+context matching
     # across every OCR word, and a word-count position estimate based on
     # the phrase's own position in the *transcript's* full word sequence
-    # -- neither depends on cluster_rows or map_line_to_row at all.
+    # -- neither depends on where any line was placed.
     flag_results: list[tuple[dict | None, bool]] = []
     for s in spans:
         before, after, words_before_in_line = _context_for_flag(raw_lines, s.line, s.text)
@@ -326,58 +301,72 @@ def _compute_positions(accepted_run: Run, ocr_words: list[OcrWordLike], merged_l
         approx = estimate_bbox_by_word_index(start_word_index, word_count, total_words, ocr_words)
         flag_results.append(fuse_location_signals(candidates, expected_idx, approx, len(ocr_words)))
 
-    # A transcript line's position comes from its assigned row's own top
-    # edge (`y0`, not the vertical center `(y0+y1)/2` used here
-    # previously -- the CSS `top` the frontend positions a line's box at
-    # needs a top-edge coordinate, not a midpoint, or every rendered
-    # line ends up visibly below where it really sits). Indexed against
-    # `merged_lines`' own order now, not just raw_lines' -- a line with
-    # no text (skipped above, not in row_target_indices) simply keeps its
-    # None here, picked up by build_review_detail's own interpolation.
+    return _line_positions(accepted_run, ocr_words, merged_lines), flag_results
+
+
+def _line_positions(accepted_run: Run, ocr_words: list[OcrWordLike], merged_lines: list[dict]) -> dict[float, float | None]:
+    """Each line where OCR found its own words, saved as the top of a band
+    one line tall centred on them (see the module docstring); a line it
+    couldn't place goes between its neighbours. `ocr_words` in reading
+    order, for the fallback."""
+    centers, spacing = place_lines_by_words([line["text"] for line in merged_lines], ocr_words)
     anchors: list[float | None] = [None] * len(merged_lines)
-    for pos, i in enumerate(row_target_indices):
-        row_idx = row_for_target_pos[pos]
-        bbox = row_bbox(rows[row_idx]) if row_idx is not None else None
-        anchors[i] = bbox["y0"] if bbox else None
+    if spacing is not None and any(c is not None for c in centers):
+        anchors = [c - spacing / 2 if c is not None else None for c in _fill_unplaced(centers, spacing)]
 
     if not any(a is not None for a in anchors):
-        # No rows detected at all (e.g. OCR found nothing) -- fall back to
-        # the word-count estimate across the whole page, for whichever
-        # lines actually have one (raw_lines only -- an inserted line has
-        # no established position in the transcript's own word sequence
-        # to estimate from; left None here, picked up by
-        # build_review_detail's interpolation same as always).
+        # No line found by its words (OCR found nothing, or nothing that
+        # matches) -- fall back to the word-count estimate across the
+        # page, for whichever lines actually have one (raw_lines only --
+        # an inserted line has no established position in the
+        # transcript's own word sequence to estimate from; left None here,
+        # picked up by build_review_detail's interpolation same as always).
+        counts, cumulative_before, total_words = _line_word_counts(accepted_run.raw_json.get("lines", []))
         for i, line in enumerate(merged_lines):
             n = line["n"]
             if n in cumulative_before:
                 approx = estimate_bbox_by_word_index(cumulative_before[n], counts[n], total_words, ocr_words)
                 anchors[i] = approx["y0"] if approx else None
-    elif row_target_indices:
-        # map_line_to_row anchors both ends exactly (line 0 -> row 0, the
-        # last line -> the last row, see its own docstring), so before
-        # cadence-smoothing overwrites them, the first/last *targeted*
-        # anchors are already the real, actually-detected top/bottom row
-        # positions -- worth keeping as the true bounds to pin back to
-        # afterward, since the whole point of fitting through the second-
-        # from-each-end points is to not simply trust these two in
-        # isolation.
-        first_i, last_i = row_target_indices[0], row_target_indices[-1]
-        real_first, real_last = anchors[first_i], anchors[last_i]
-        _apply_even_spacing_cadence(anchors)
-        # Rescale the smoothed grid so its own first/last targeted values
-        # land exactly on those real bounds again -- keeps the robust
-        # pitch derived from the inner, more-trustworthy anchors, but
-        # stops the transcript's total rendered height from drifting past
-        # what the real OCR actually detected at the top and bottom of
-        # the page (confirmed live: without this, a1968365's transcript
-        # rendered taller than its own source image).
-        if real_first is not None and real_last is not None and anchors[last_i] != anchors[first_i]:
-            scale = (real_last - real_first) / (anchors[last_i] - anchors[first_i])
-            base = anchors[first_i]
-            anchors = [real_first + (a - base) * scale if a is not None else None for a in anchors]
+    return {merged_lines[i]["n"]: anchors[i] for i in range(len(merged_lines))}
 
-    anchors_by_n = {merged_lines[i]["n"]: anchors[i] for i in range(len(merged_lines))}
-    return anchors_by_n, flag_results
+
+def _cache_state(db: Session, page: Page) -> tuple[Run | None, OcrRun | None, list[dict], bool]:
+    """The page's accepted run, its latest OCR run, its current lines, and
+    whether the run's saved positions were worked out from exactly those
+    (the same OCR run and the same inserted lines)."""
+    accepted_run = _accepted_run(page)
+    ocr_run = db.query(OcrRun).filter_by(page_id=page.id).order_by(OcrRun.created_at.desc()).first()
+    if accepted_run is None or ocr_run is None:
+        return accepted_run, ocr_run, [], False
+    merged_lines = effective_lines(page)
+    raw_ns = {line["n"] for line in accepted_run.raw_json.get("lines", [])}
+    inserted_ns = sorted(line["n"] for line in merged_lines if line["n"] not in raw_ns)
+    current = accepted_run.cached_ocr_run_id == ocr_run.id and accepted_run.cached_inserted_lines == inserted_ns
+    return accepted_run, ocr_run, merged_lines, current
+
+
+def refresh_line_positions(db: Session, page: Page) -> bool:
+    """Works `page`'s saved line positions out again with the current
+    method and saves only those, leaving its flag boxes exactly as they
+    are -- for redoing every page after the way lines are placed changed
+    (`cli backfill-review-cache --lines-only`), without the slow flag
+    search or any change to boxes this didn't touch. A page whose saved
+    positions are out of date anyway gets the full `ensure_review_cache`.
+    Returns whether anything was saved."""
+    accepted_run, ocr_run, merged_lines, current = _cache_state(db, page)
+    if accepted_run is None or ocr_run is None:
+        return False
+    if not current:
+        ensure_review_cache(db, page)
+        return True
+    words = _ocr_words(ocr_run)
+    nonblank = sum(1 for line in merged_lines if line["text"].strip())
+    rows = cluster_rows(words, expected_rows=nonblank) if words else []
+    in_reading_order = [w for row in rows for w in row.words] if rows else words
+    anchors_by_n = _line_positions(accepted_run, in_reading_order, merged_lines)
+    accepted_run.line_anchors = {str(n): y for n, y in anchors_by_n.items()}
+    db.commit()
+    return True
 
 
 def ensure_review_cache(db: Session, page: Page) -> None:
@@ -394,17 +383,11 @@ def ensure_review_cache(db: Session, page: Page) -> None:
     an inserted line can change every *real* line's detected row, not
     just the inserted one's.
     """
-    accepted_run = _accepted_run(page)
-    if accepted_run is None:
+    accepted_run, ocr_run, merged_lines, current = _cache_state(db, page)
+    if accepted_run is None or ocr_run is None or current:
         return
-    ocr_run = db.query(OcrRun).filter_by(page_id=page.id).order_by(OcrRun.created_at.desc()).first()
-    if ocr_run is None:
-        return
-    merged_lines = effective_lines(page)
     raw_ns = {line["n"] for line in accepted_run.raw_json.get("lines", [])}
     inserted_ns = sorted(line["n"] for line in merged_lines if line["n"] not in raw_ns)
-    if accepted_run.cached_ocr_run_id == ocr_run.id and accepted_run.cached_inserted_lines == inserted_ns:
-        return
 
     ocr_words = _ocr_words(ocr_run)
     anchors_by_n, flag_results = _compute_positions(accepted_run, ocr_words, merged_lines)
@@ -450,16 +433,13 @@ def build_review_detail(db: Session, page: Page) -> dict:
         for s in spans
     ]
 
-    # The page's uniform line-to-line pitch (see _apply_even_spacing_cadence
-    # above, which already puts every real anchor on one consistent grid)
-    # -- recovered from any two consecutive real anchors rather than
-    # assumed, since the "no rows detected" fallback earlier in this
-    # function skips that smoothing. Needed below so a line inserted
-    # *before* the first real line (or after the last) can be placed one
-    # pitch away from its one real neighbor, instead of landing exactly
-    # on top of it.
+    # The page's line spacing: the middle gap between neighbouring saved
+    # lines. Needed below so a line inserted *before* the first real line
+    # (or after the last) can be placed one line away from its one real
+    # neighbor, instead of landing exactly on top of it.
     ordered_anchor_values = [anchor_by_n[k] for k in sorted(anchor_by_n) if anchor_by_n[k] is not None]
-    pitch = ordered_anchor_values[1] - ordered_anchor_values[0] if len(ordered_anchor_values) >= 2 else None
+    gaps = [b - a for a, b in zip(ordered_anchor_values, ordered_anchor_values[1:]) if b > a]
+    pitch = statistics.median(gaps) if gaps else None
 
     merged = effective_lines(page)
     merged_ns = [line["n"] for line in merged]
@@ -489,11 +469,10 @@ def build_review_detail(db: Session, page: Page) -> dict:
         before_y = y_by_n.get(merged_ns[run_start - 1]) if run_start > 0 else None
         after_y = y_by_n.get(merged_ns[i]) if i < len(merged_ns) else None
         k = len(run_ns)
-        # A line with no known anchor (no OCR row detected for it, e.g.
-        # no text yet, or matching failed) goes on the same uniform grid
-        # every anchored line already sits on (_apply_even_spacing_cadence
-        # above), interpolated or extrapolated from its nearest known
-        # neighbors -- never positioned from a flag's bbox: that's found
+        # A line with no known anchor (an inserted line added since the
+        # positions were saved) goes evenly between its nearest known
+        # neighbors, or a line spacing beyond them -- never positioned
+        # from a flag's bbox: that's found
         # by searching the *whole page* for the flag's text (see the
         # module docstring), not scoped to this line, so it can land
         # anywhere and breaks both the uniform spacing and the

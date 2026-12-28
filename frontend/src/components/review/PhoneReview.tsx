@@ -8,12 +8,13 @@ import { FLAG_COLOR, FlagChoices, flagGroupColor, flagShowsStruck } from "./Flag
  * width the rest of the app (Mantine's "sm") treats as a phone. */
 export const PHONE_QUERY = "(max-width: 48em)";
 
-// How much of the page picture a line's strip shows, in line spacings:
-// from a third of a spacing above where the line sits to just past where
-// the next one starts, so tall letters and tails aren't cut off.
+// How much of the page picture a line's strip shows, in line spacings. A
+// line's saved position is the top of a band one spacing tall centred on
+// its writing (pages_review.py); the strip adds a fifth of a spacing
+// above and below, so tall letters and tails aren't cut off.
 // (Neighbouring strips overlapping a little is fine.)
-export const STRIP_ABOVE = 0.35;
-export const STRIP_BELOW = 1.1;
+export const STRIP_ABOVE = 0.2;
+export const STRIP_BELOW = 1.2;
 // How much bigger a line's handwriting is shown when tapped.
 export const ZOOM = 2.5;
 

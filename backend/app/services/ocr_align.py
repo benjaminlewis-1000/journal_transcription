@@ -44,18 +44,21 @@ lines, some groups spanning several physical lines, others splintering
 a single line into scattered single-word groups). `cluster_rows`
 recovers real physical rows itself, by simple y-proximity among the raw
 word boxes, which turn out to be individually placed quite accurately
-even though Vision's own grouping of them is not. Both line position
-and flagged-word search then work within a specific row (or a small
-window of rows) rather than across the whole page's words as one flat
-sequence -- a given row is both far less ambiguous (a repeated word
-elsewhere on the page is irrelevant once search is scoped to one row)
-and, for line position specifically, directly answers "where is line N"
-by order (Claude's transcription prompt explicitly preserves physical
-line breaks, so transcript line N and detected row N should mean the
-same thing) rather than by searching for N's text at all.
+even though Vision's own grouping of them is not. The rows put the
+page's words in reading order for the two signals above, and give a
+first measure of the line spacing.
+
+**Whole lines** are placed separately, by `place_lines_by_words`: each
+line goes where OCR found its own words, lines kept in order down the
+page. Pairing transcript line N with detected row N by count, as this
+used to, put most pages' lines a row or more out (audit #30) -- see the
+note above that function.
 """
 from __future__ import annotations
 
+import re
+import statistics
+import unicodedata
 from dataclasses import dataclass
 
 CONTEXT_WORDS = 3
@@ -224,27 +227,178 @@ def cluster_rows(ocr_words: list[OcrWordLike], tolerance_fraction: float = 0.4, 
     return [Row(words=sorted(g, key=lambda w: min(v["x"] for v in w.bbox.get("vertices", [{"x": 0}])))) for g in groups]
 
 
-def row_bbox(row: Row) -> dict | None:
-    return _merge_bbox(row.words) if row.words else None
+# --- Where each whole line is: found by its own words -------------------
+#
+# Measured on 1,615 pages (2026-12-28, audit #30): pairing transcript line
+# N with OCR row N by count, spread evenly between the first and last rows
+# found, put 1,174 pages more than a quarter of their lines over half a row
+# out -- writing showing through from the back and page numbers add rows,
+# tall loops lift a row's top, a skipped row shifts every line below it.
+# Placing each line where OCR found its own words put 98% of flagged words
+# inside their own line's band (51% before) and 99% of lines were found.
+
+# A line's possible spot must hold at least this much of its words: each
+# word counts 1 / the number of the page's lines using it, so "the", in
+# ten lines, counts a tenth.
+MIN_LINE_SCORE = 0.75
+# A line's words at one spot lie within this many line spacings of each other.
+SPOT_SPREAD = 0.5
+# Lines run down the page in order, at least this many line spacings apart.
+MIN_LINE_GAP = 0.5
+# The same, in the first pass, while the spacing is still OCR's rough
+# measure: rows nothing matches (writing showing through from the back)
+# can make that twice the real one, and a full gap would then hold every
+# other line back from its own row.
+FIRST_PASS_GAP = 0.3
 
 
-def map_line_to_row(line_index: int, num_lines: int, num_rows: int) -> int | None:
-    """Maps a transcript line's (0-based) index to a detected row's
-    index by position, anchoring both ends: line 0 -> row 0, the last
-    line -> the last row, everything else spread evenly in between.
-    Both counts are expected to roughly agree (Claude's transcription
-    prompt explicitly preserves physical line breaks) even when they
-    don't match exactly (OCR missing or splitting a row) -- this is a
-    best-effort position, not a content match, so it degrades
-    gracefully rather than refusing when the counts differ.
-    """
-    if num_rows <= 0 or num_lines <= 0:
+def _fold(text: str) -> str:
+    text = unicodedata.normalize("NFKD", text.lower())
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
+def line_words(text: str) -> list[str]:
+    """The words a line can be recognized by: three or more letters, or
+    two or more digits, without accents or capitals (OCR often misses
+    both)."""
+    return re.findall(r"[a-z]{3,}|[0-9]{2,}", _fold(text))
+
+
+def _close_enough(a: str, b: str) -> bool:
+    """The same word, allowing OCR one wrong letter in a word of five or
+    more, two in one of eight or more."""
+    if a == b:
+        return True
+    shorter = min(len(a), len(b))
+    if shorter < 5 or abs(len(a) - len(b)) > 2:
+        return False
+    limit = 1 if shorter < 8 else 2
+    previous = list(range(len(b) + 1))
+    for i, ca in enumerate(a, 1):
+        current = [i] + [0] * len(b)
+        for j, cb in enumerate(b, 1):
+            current[j] = min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + (ca != cb))
+        if min(current) > limit:
+            return False
+        previous = current
+    return previous[-1] <= limit
+
+
+def _word_point(w: OcrWordLike) -> tuple[float, float] | None:
+    vertices = w.bbox.get("vertices", [])
+    if not vertices:
         return None
-    if num_rows == 1 or num_lines == 1:
-        return 0
-    return round(line_index * (num_rows - 1) / (num_lines - 1))
+    return sum(v.get("x", 0) for v in vertices) / len(vertices), sum(v.get("y", 0) for v in vertices) / len(vertices)
 
 
+def _row_spacing(rows: list[Row]) -> float | None:
+    centers = sorted(statistics.median(_y_center(w) for w in row.words) for row in rows if row.words)
+    gaps = [b - a for a, b in zip(centers, centers[1:]) if b - a > 5]
+    return statistics.median(gaps) if gaps else None
+
+
+def _writing_slope(rows: list[Row], page_width: float) -> float:
+    """How far the writing climbs or drops per pixel across (y per x): the
+    median over rows wide enough to tell. A line's height is then read
+    where its row crosses the middle of the page, so a line found by its
+    left-hand words and one found by its right-hand words agree."""
+    slopes = []
+    for row in rows:
+        points = [p for w in row.words if (p := _word_point(w)) is not None]
+        if len(points) < 4 or max(x for x, _ in points) - min(x for x, _ in points) <= 0.3 * page_width:
+            continue
+        mean_x = sum(x for x, _ in points) / len(points)
+        mean_y = sum(y for _, y in points) / len(points)
+        spread = sum((x - mean_x) ** 2 for x, _ in points)
+        if spread:
+            slopes.append(sum((x - mean_x) * (y - mean_y) for x, y in points) / spread)
+    return statistics.median(slopes) if slopes else 0.0
+
+
+def place_lines_by_words(line_texts: list[str], ocr_words: list[OcrWordLike]) -> tuple[list[float | None], float | None]:
+    """Where each transcript line's own words are on the page, as the
+    height of the middle of its writing (None for a line none of whose
+    words OCR read), and the page's line spacing -- both in the picture's
+    pixels. Every line None, and no spacing, when OCR found too little
+    to tell.
+
+    Every OCR word matching one of a line's words votes for where that
+    line is; votes close together make a possible spot, worth how many
+    (and how telling) of the line's words it holds. The lines then take
+    the best spots that keep them in order down the page -- so a common
+    word turning up on another row can't pull a line out of place, and
+    rows nothing in the transcript matches (writing showing through from
+    the back, a page number) are simply never chosen.
+    """
+    placed: list[float | None] = [None] * len(line_texts)
+    nonblank = sum(1 for text in line_texts if text.strip())
+    if not ocr_words or not nonblank:
+        return placed, None
+    rows = cluster_rows(ocr_words, expected_rows=nonblank)
+    spacing = _row_spacing(rows)
+    if not spacing:
+        return placed, None
+    points = [(w, p) for w in ocr_words if (p := _word_point(w)) is not None]
+    xs = [p[0] for _, p in points]
+    middle = (min(xs) + max(xs)) / 2 if xs else 0.0
+    slope = _writing_slope(rows, (max(xs) - min(xs)) if xs else 0.0)
+    ocr = [(found[0], y - slope * (x - middle)) for w, (x, y) in points if (found := line_words(w.text))]
+
+    words_by_line = [set(line_words(text)) for text in line_texts]
+    lines_using: dict[str, int] = {}
+    for words in words_by_line:
+        for word in words:
+            lines_using[word] = lines_using.get(word, 0) + 1
+    matches: dict[tuple[str, str], bool] = {}
+
+    def matched(word: str, ocr_word: str) -> bool:
+        if (word, ocr_word) not in matches:
+            matches[(word, ocr_word)] = _close_enough(word, ocr_word)
+        return matches[(word, ocr_word)]
+
+    def place(spacing: float, min_gap: float) -> list[float | None]:
+        spots_by_line: list[list[tuple[float, float]]] = []
+        for words in words_by_line:
+            votes = sorted((y, word) for word in words for ocr_word, y in ocr if matched(word, ocr_word))
+            groups: list[list[tuple[float, str]]] = []
+            for vote in votes:
+                if groups and vote[0] - groups[-1][-1][0] <= SPOT_SPREAD * spacing:
+                    groups[-1].append(vote)
+                else:
+                    groups.append([vote])
+            spots = []
+            for group in groups:
+                score = sum(1 / lines_using[word] for word in {word for _, word in group})
+                if score >= MIN_LINE_SCORE:
+                    spots.append((statistics.median(y for y, _ in group), score))
+            spots_by_line.append(spots)
+
+        # The best in-order choice: each line takes one of its spots or
+        # none. A state is (height, total score, line index, the state
+        # before it).
+        states: list[tuple] = []
+        for i, spots in enumerate(spots_by_line):
+            new_states = []
+            for y, score in spots:
+                before = max((s for s in states if s[0] < y - min_gap * spacing), key=lambda s: s[1], default=None)
+                new_states.append((y, score + (before[1] if before else 0.0), i, before))
+            states += new_states
+        chosen: list[float | None] = [None] * len(line_texts)
+        best = max(states, key=lambda s: s[1], default=None)
+        while best is not None:
+            chosen[best[2]] = best[0]
+            best = best[3]
+        return chosen
+
+    def spacing_between(chosen: list[float | None], fallback: float) -> float:
+        gaps = [b - a for a, b in zip(chosen, chosen[1:]) if a is not None and b is not None]
+        return statistics.median(gaps) if gaps else fallback
+
+    # First the lines' own spacing (steadier than OCR's rows), then the
+    # lines placed with it.
+    spacing = spacing_between(place(spacing, FIRST_PASS_GAP), spacing)
+    placed = place(spacing, MIN_LINE_GAP)
+    return placed, spacing_between(placed, spacing)
 
 
 def _merge_bbox(words: list[OcrWordLike]) -> dict:

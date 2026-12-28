@@ -112,3 +112,51 @@ def test_backfill_scoped_to_one_project_leaves_others_untouched(db_session, tmp_
     db_session.refresh(run_b)
     assert run_a.line_anchors is not None
     assert run_b.line_anchors is None
+
+
+def test_backfill_lines_only_redoes_line_positions_and_leaves_flag_boxes_alone(db_session, tmp_path, monkeypatch):
+    """After the way lines are placed changed (audit #30): every page's
+    line positions worked out again, its flag boxes exactly as they were,
+    and no slow flag search."""
+    from app.models import Span
+
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+    _project, _notebook, page, run = _make_transcribed_page(db_session, tmp_path)
+    db_session.add(Span(run_id=run.id, line=1, text="large", alts=[], reason="unclear", kind="uncertain"))
+    db_session.commit()
+    cli.backfill_review_cache(project=None, force=False, lines_only=False)
+    db_session.refresh(run)
+    span = run.spans[0]
+    span.bbox = {"x0": 1, "y0": 2, "x1": 3, "y1": 4}  # stands in for a box an older flag search saved
+    run.line_anchors = {"1": 999.0}  # stands in for a line placed the old way
+    db_session.commit()
+
+    import app.services.pages_review as pr
+
+    monkeypatch.setattr(pr, "locate_phrase", lambda *a, **k: (_ for _ in ()).throw(AssertionError("no flag search")))
+    cli.backfill_review_cache(project=None, force=False, lines_only=True)
+
+    db_session.refresh(run)
+    assert run.line_anchors == {"1": 10.0}
+    assert run.spans[0].bbox == {"x0": 1, "y0": 2, "x1": 3, "y1": 4}
+
+
+def test_backfill_lines_only_gives_a_page_out_of_date_anyway_the_full_update(db_session, tmp_path, monkeypatch):
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+    _project, _notebook, page, run = _make_transcribed_page(db_session, tmp_path)
+    assert run.cached_ocr_run_id is None  # never cached: out of date
+
+    cli.backfill_review_cache(project=None, force=False, lines_only=True)
+
+    db_session.refresh(run)
+    assert run.line_anchors == {"1": 10.0}
+    assert run.cached_ocr_run_id is not None
+
+
+def test_backfill_refuses_force_with_lines_only(db_session, tmp_path, monkeypatch):
+    import pytest
+    import typer
+
+    monkeypatch.setattr("cli.SessionLocal", lambda: _NonClosingSession(db_session))
+    with pytest.raises(typer.BadParameter):
+        cli.backfill_review_cache(project=None, force=True, lines_only=True)
