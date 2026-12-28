@@ -1,0 +1,274 @@
+import { MantineProvider } from "@mantine/core";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import TranscriptionReview from "./TranscriptionReview";
+import { api, ReviewPage } from "../api/client";
+import { PHONE_QUERY, boxInStrip, stripBand, zoomScrollFor } from "../components/review/PhoneReview";
+import { theme } from "../theme";
+import { MemoryRouter, Route, Routes } from "react-router-dom";
+
+vi.mock("../api/client");
+vi.mock("../hooks/useActivityHeartbeat", () => ({ useActivityHeartbeat: () => undefined }));
+
+// The page picture is 1000 x 1400; its lines sit 100 apart.
+const NATURAL = { w: 1000, h: 1400 };
+const PAGE: ReviewPage = {
+  page_id: "pg1",
+  status: "transcribed",
+  text_version: "v1",
+  model: "claude-sonnet-5-5",
+  engine: "cli",
+  lines: [
+    { n: 1, text: "Hello wrld", new_paragraph: true, y: 100 },
+    { n: 2, text: "second line", new_paragraph: false, y: 200 },
+    { n: 3, text: "third line", new_paragraph: false, y: 300 },
+    { n: 4, text: "a line with no place", new_paragraph: false, y: null },
+  ],
+  flags: [
+    {
+      id: "f1",
+      line: 1,
+      text: "wrld",
+      alts: ["world"],
+      reason: "unclear",
+      status: "open",
+      kind: "uncertain",
+      lang: null,
+      bbox: { x0: 300, y0: 90, x1: 450, y1: 180 },
+      bbox_approx: false,
+    },
+  ],
+};
+
+const realMatchMedia = window.matchMedia;
+
+function renderReview() {
+  return render(
+    <MantineProvider theme={theme}>
+      <MemoryRouter initialEntries={["/projects/p1/review"]}>
+        <Routes>
+          <Route path="/" element={<div>Projects home</div>} />
+          <Route path="/projects/:projectId/review" element={<TranscriptionReview />} />
+        </Routes>
+      </MemoryRouter>
+    </MantineProvider>
+  );
+}
+
+/** The page picture arriving: the strips are cut once its size is known. */
+function pictureLoads(size = NATURAL) {
+  const probe = screen.getByTestId("page-image-probe") as HTMLImageElement;
+  Object.defineProperty(probe, "naturalWidth", { value: size.w, configurable: true });
+  Object.defineProperty(probe, "naturalHeight", { value: size.h, configurable: true });
+  fireEvent.load(probe);
+}
+
+async function openPhonePage(page: ReviewPage = PAGE) {
+  vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: page.page_id, open_flags: page.flags.length, model: "claude-sonnet-5-5" }]);
+  vi.mocked(api.getPage).mockResolvedValue(page);
+  renderReview();
+  await screen.findByTestId("phone-review");
+  pictureLoads();
+}
+
+describe("TranscriptionReview on a phone", () => {
+  beforeEach(() => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === PHONE_QUERY,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    vi.mocked(api.me).mockResolvedValue({ id: "me", auth_subject: "me", display_name: "Me", is_admin: false, timezone: "UTC" });
+    vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.releasePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.releasePageLeaseBeacon).mockReturnValue(undefined);
+    vi.mocked(api.updatePageText).mockReset();
+    vi.mocked(api.updatePageText).mockResolvedValue({ ok: true });
+    vi.mocked(api.pageNeighbors).mockReset();
+    vi.mocked(api.pageNeighbors).mockResolvedValue({ previous: null, next: null });
+    vi.mocked(api.listPictures).mockReset();
+    vi.mocked(api.listPictures).mockResolvedValue([]);
+  });
+  afterEach(() => {
+    window.matchMedia = realMatchMedia;
+  });
+
+  it("draws the phone layout from the first render, never the computer's", async () => {
+    await openPhonePage();
+    expect(screen.queryByTestId("queue-rail")).not.toBeInTheDocument();
+    expect(screen.queryByAltText("scan")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Queue \(1\)/ })).toBeInTheDocument();
+  });
+
+  it("shows each line's handwriting, cut from the page picture, above its typed line", async () => {
+    await openPhonePage();
+    for (const n of [1, 2, 3]) {
+      const line = screen.getByTestId(`phone-line-${n}`);
+      const strip = within(line).getByTestId(`strip-${n}`);
+      const typed = within(line).getByTestId(`typed-${n}`);
+      // The strip comes first, then the words.
+      expect(strip.compareDocumentPosition(typed) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      expect(strip.querySelector("img")).toHaveAttribute("src", "/api/projects/p1/pages/pg1/image");
+    }
+    // Line 2 sits at 200 with lines 100 apart: its band runs from 165 to 310.
+    const band = stripBand(200, 100);
+    expect(band).toEqual({ top: 165, height: 145 });
+    const strip2 = screen.getByTestId("strip-2");
+    expect(strip2).toHaveStyle({ aspectRatio: "1000 / 145", width: "100%" });
+    expect((strip2.querySelector("img") as HTMLImageElement).style.top).toBe(`${(-165 / 145) * 100}%`);
+  });
+
+  it("shows a line with no place on the picture as its words alone", async () => {
+    await openPhonePage();
+    const line = screen.getByTestId("phone-line-4");
+    expect(within(line).queryByTestId("strip-4")).not.toBeInTheDocument();
+    expect(within(line).getByText("a line with no place")).toBeInTheDocument();
+  });
+
+  it("cuts no strips until the picture's size is known", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    renderReview();
+    await screen.findByTestId("phone-review");
+    expect(screen.queryByTestId("strip-1")).not.toBeInTheDocument();
+    expect(screen.getByText("second line")).toBeInTheDocument();
+    pictureLoads();
+    expect(screen.getByTestId("strip-1")).toBeInTheDocument();
+  });
+
+  it("boxes each flag on its own line's strip", async () => {
+    await openPhonePage();
+    const box = within(screen.getByTestId("strip-1")).getByTestId("strip-box-f1");
+    const at = boxInStrip(PAGE.flags[0].bbox!, stripBand(100, 100), 1000);
+    expect(at).toEqual({ left: 30, top: (25 / 145) * 100, width: 15, height: (90 / 145) * 100 });
+    expect(box.style.left).toBe("30%");
+    expect(box.style.width).toBe("15%");
+    expect(box.style.border).toContain("var(--mantine-color-yellow-6)");
+    expect(within(screen.getByTestId("strip-2")).queryByTestId("strip-box-f1")).not.toBeInTheDocument();
+  });
+
+  it("highlights flagged words, marks where a paragraph starts, and shows a line's date", async () => {
+    await openPhonePage({
+      ...PAGE,
+      date_candidates: [{ line_n: 2, raw: "second line", iso: "2010-03-25", confidence: "high", ambiguous_isos: null, weekday_note: null }],
+    });
+    expect(screen.getByText("wrld").style.backgroundColor).toBe("var(--mantine-color-yellow-2)");
+    expect(within(screen.getByTestId("typed-1")).getByText(/¶/)).toBeInTheDocument();
+    expect(within(screen.getByTestId("typed-2")).queryByText(/¶/)).not.toBeInTheDocument();
+    expect(within(screen.getByTestId("typed-2")).getByText(/2010-03-25/)).toBeInTheDocument();
+  });
+
+  it("shows the end of the page before and the start of the page after, for context", async () => {
+    vi.mocked(api.pageNeighbors).mockResolvedValue({
+      previous: { page_seq: 4, text: "the end of yesterday", cut: true, source: "reviewed" },
+      next: { page_seq: 6, text: "tomorrow begins", cut: false, source: "transcribed" },
+    });
+    await openPhonePage();
+    expect(await screen.findByTestId("neighbor-before")).toHaveTextContent("End of page 4…the end of yesterday");
+    expect(screen.getByTestId("neighbor-after")).toHaveTextContent("Start of page 6 (not reviewed yet)tomorrow begins");
+  });
+
+  it("opens the queue from its button, and picking a page opens it and puts the queue away", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5" },
+    ]);
+    vi.mocked(api.getPage).mockImplementation((_p, id) => Promise.resolve({ ...PAGE, page_id: id, lines: [{ n: 1, text: `page ${id}`, new_paragraph: false, y: null }], flags: [] }));
+    const user = userEvent.setup();
+    renderReview();
+    await screen.findByText("page pg1");
+
+    await user.click(screen.getByRole("button", { name: /Queue \(2\)/ }));
+    const drawer = await screen.findByRole("dialog");
+    await user.click(within(drawer).getByText("pg2"));
+    expect(await screen.findByText("page pg2")).toBeInTheDocument();
+    expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg2", false);
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("zooms into a line's handwriting when it's tapped", async () => {
+    await openPhonePage();
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("strip-2"));
+    const zoomed = await screen.findByTestId("strip-2-zoomed");
+    expect(zoomed).toHaveStyle({ width: "250%" });
+    expect(within(screen.getByRole("dialog")).getByText("second line")).toBeInTheDocument();
+  });
+
+  it("keeps Save & mark reviewed off while anything is open, and says what", async () => {
+    await openPhonePage({
+      ...PAGE,
+      date_candidates: [{ line_n: 2, raw: "second line", iso: "2010-03-25", confidence: "high", ambiguous_isos: null, weekday_note: null }],
+    });
+    expect(screen.getByRole("button", { name: /Save & mark reviewed/ })).toBeDisabled();
+    expect(screen.getByTestId("phone-bottom-bar")).toHaveTextContent("Still open: 1 flagged word, 1 date");
+  });
+
+  it("saves the page and marks it reviewed once nothing is open", async () => {
+    await openPhonePage({ ...PAGE, flags: [] });
+    const user = userEvent.setup();
+    const button = screen.getByRole("button", { name: /Save & mark reviewed/ });
+    expect(button).toBeEnabled();
+    expect(screen.getByTestId("phone-bottom-bar")).not.toHaveTextContent("Still open");
+    await user.click(button);
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenCalledWith("p1", "pg1", expect.any(Array), true, "v1")
+    );
+  });
+
+  it("goes read-only, with the reason on top, when another window takes the page", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await openPhonePage({ ...PAGE, flags: [] });
+      vi.mocked(api.acquirePageLease).mockRejectedValue(Object.assign(new Error("This page is already being reviewed by Mom."), { status: 409 }));
+      fireEvent.mouseMove(window); // activity, so the lease refresh runs
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(await screen.findByTestId("lost-page-banner")).toHaveTextContent("already being reviewed by Mom");
+      expect(screen.getByTestId("page-content")).toHaveStyle({ pointerEvents: "none" });
+      expect(screen.getByRole("button", { name: /Save & mark reviewed/ })).toBeDisabled();
+      expect(screen.getByTestId("phone-bottom-bar")).toHaveTextContent("read-only in this window");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows the queue by itself when there's no page to open", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([]);
+    renderReview();
+    expect(await screen.findByTestId("phone-review-empty")).toHaveTextContent("Queue (0)");
+  });
+
+  it("says so when the page picture can't be loaded", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    renderReview();
+    await screen.findByTestId("phone-review");
+    fireEvent.error(screen.getByTestId("page-image-probe"));
+    expect(await screen.findByText("Couldn't load this page's picture")).toBeInTheDocument();
+    // The words are still there to review.
+    expect(screen.getByText("second line")).toBeInTheDocument();
+  });
+});
+
+describe("zoomScrollFor", () => {
+  const f = (x0: number, x1: number, status = "open") =>
+    ({ ...PAGE.flags[0], id: `${x0}`, status, bbox: { x0, y0: 0, x1, y1: 10 } });
+  it("puts a zoomed line's first open flag in the middle of the screen", () => {
+    // A flag centered at 80% of a 1000-wide page, zoomed 2.5x on a 400-wide screen: 800 - 200.
+    expect(zoomScrollFor([f(750, 850)], 1000, 400, 2.5)).toBe(600);
+  });
+  it("skips flags already dealt with, and starts at the left with none open", () => {
+    expect(zoomScrollFor([f(750, 850, "accepted"), f(300, 500)], 1000, 400, 2.5)).toBe(200);
+    expect(zoomScrollFor([f(750, 850, "accepted")], 1000, 400, 2.5)).toBe(0);
+    expect(zoomScrollFor([], 1000, 400, 2.5)).toBe(0);
+  });
+  it("never scrolls past the left end", () => {
+    expect(zoomScrollFor([f(0, 20)], 1000, 400, 2.5)).toBe(0);
+  });
+});

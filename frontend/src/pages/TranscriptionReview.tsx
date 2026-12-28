@@ -1,6 +1,7 @@
 import { Alert, Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
+import { useMediaQuery } from "@mantine/hooks";
 import { useNavigate, useParams } from "react-router-dom";
 import {
   api,
@@ -16,6 +17,7 @@ import {
 import { OriginalProblemAlert } from "../components/OriginalProblemAlert";
 import { DateChoices, dateChipLook } from "../components/review/DateChoices";
 import { FLAG_COLOR, FlagChoices, flagGroupColor, flagShowsStruck, LanguageSelect } from "../components/review/FlagChoices";
+import PhoneReview, { PHONE_QUERY } from "../components/review/PhoneReview";
 import PictureBoxEditor from "../components/PictureBoxEditor";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
 import { conflictCode, isLeaseConflict, PageTextSaver, SaveStatus } from "../utils/pageTextSaver";
@@ -1256,6 +1258,10 @@ export default function TranscriptionReview() {
   // button, and whether the drawing window is open.
   const [pictureCount, setPictureCount] = useState<{ pageId: string; n: number } | null>(null);
   const [boxing, setBoxing] = useState(false);
+  // A phone gets its own layout of this same screen (PhoneReview): the
+  // same state, saves and locks, drawn a line at a time. Read on the
+  // first render, so a phone never draws the computer layout first.
+  const isPhone = useMediaQuery(PHONE_QUERY, undefined, { getInitialValueInEffect: false });
   useEffect(() => {
     if (!projectId || !current) return;
     const pageId = current.page_id;
@@ -2163,6 +2169,126 @@ export default function TranscriptionReview() {
     </Stack>
   );
 
+  // Shared by both layouts.
+  const lostBanner =
+    pageLost && lostPage ? (
+      // Sticks below the app header while scrolling a long page, so
+      // the reason (and its buttons) never scroll out of view.
+      <Alert
+        color={lostPage.saved ? "blue" : "red"}
+        title={LOST_TITLES[lostPage.kind]}
+        data-testid="lost-page-banner"
+        style={{ position: "sticky", top: isPhone ? 100 : 70, zIndex: 5, boxShadow: "var(--mantine-shadow-md)" }}
+      >
+        <Text size="sm">
+          {lostPage.freeAgain
+            ? "It's free again now. Reloading brings in the latest saved text and replaces what's shown below, so copy anything you need first."
+            : lostPage.saved
+              ? `${lostPage.message} Everything you changed here was saved first.`
+              : lostPage.kind === "moved"
+                ? `${lostPage.message} Anything shown below that hadn't saved yet exists only in this window.`
+                : `${lostPage.message} It's read-only here. Your version is still shown below but hasn't been saved.`}
+        </Text>
+        <Group gap="xs" mt="xs">
+          {!lostPage.saved && (
+            <Button size="xs" variant="light" color="red" onClick={copyMyVersion}>
+              Copy my version
+            </Button>
+          )}
+          {lostPage.freeAgain && (
+            <Button size="xs" onClick={() => tryResumeRef.current(lostPage.pageId, true)}>
+              Reload and continue
+            </Button>
+          )}
+          {lostPage.kind === "stale" ? (
+            <Button size="xs" onClick={reloadLostPage}>
+              Reload page
+            </Button>
+          ) : (
+            <Button size="xs" onClick={leaveLostPage}>
+              Next page
+            </Button>
+          )}
+        </Group>
+      </Alert>
+    ) : null;
+  const saveStatus = <SaveStatusIndicator state={saveState} onRetry={() => saver.retryNow()} />;
+  const pictures = current && (
+    <>
+      <Button
+        variant="light"
+        color="grape"
+        onClick={() => setBoxing(true)}
+        disabled={pageLost}
+        title="Box a picture on this page, to show alongside its text in the reader and exports"
+      >
+        Pictures{picturesHere ? ` (${picturesHere})` : ""}
+      </Button>
+      {boxing && (
+        <PictureBoxEditor
+          projectId={projectId}
+          pageId={current.page_id}
+          opened={boxing}
+          onClose={() => setBoxing(false)}
+          onChanged={(list) => setPictureCount({ pageId: current.page_id, n: list.length })}
+        />
+      )}
+    </>
+  );
+
+  if (isPhone) {
+    if (!current) {
+      return (
+        <Stack gap="xs" data-testid="phone-review-empty">
+          <Title order={4}>Queue ({queue.length})</Title>
+          {reservedByOthers.length > 0 && (
+            <Text size="xs" c="dimmed">
+              {reservedByOthers.length} page{reservedByOthers.length === 1 ? "" : "s"} reserved by other reviewers
+            </Text>
+          )}
+          {queueList}
+          {(saveState.status === "retrying" || saveState.status === "failed") && saveStatus}
+        </Stack>
+      );
+    }
+    return (
+      <PhoneReview
+        pageId={current.page_id}
+        imageUrl={`/api/projects/${projectId}/pages/${current.page_id}/image`}
+        natural={imgNaturalSize}
+        pitch={pitchNatural}
+        lines={lines}
+        lineLayout={lineLayout}
+        flags={flags}
+        activeFlagId={activeFlagId}
+        dateMarkers={dateMarkers}
+        dateCandidates={dateCandidates}
+        dismissedCandidateLines={dismissedCandidateLines}
+        around={around}
+        queue={{ count: queue.length, reservedByOthers: reservedByOthers.length, list: queueList }}
+        modelBadge={
+          current.model && (
+            <Badge size="sm" variant="light" color={modelColor(current.model)}>
+              {current.model}
+            </Badge>
+          )
+        }
+        lostBanner={lostBanner}
+        locked={pageLost}
+        originalProblem={<OriginalProblemAlert page={current} imageFailed={imgFailedFor === current.page_id} />}
+        orphanFlags={orphanFlags}
+        openFlagCount={openFlags.length}
+        openDateCount={unaddressedDateCandidates.length}
+        canMarkReviewed={canMarkReviewed}
+        saveStatus={saveStatus}
+        pictures={pictures}
+        onSave={save}
+        onImageLoad={setImgNaturalSize}
+        onImageError={() => setImgFailedFor(current.page_id)}
+      />
+    );
+  }
+
   return (
     <Group align="flex-start" gap="xl" wrap="nowrap">
       <Box
@@ -2196,47 +2322,7 @@ export default function TranscriptionReview() {
 
       {current && (
         <Stack flex={1} gap="xs">
-          {pageLost && lostPage && (
-            // Sticks below the app header while scrolling a long page, so
-            // the reason (and its buttons) never scroll out of view.
-            <Alert
-              color={lostPage.saved ? "blue" : "red"}
-              title={LOST_TITLES[lostPage.kind]}
-              data-testid="lost-page-banner"
-              style={{ position: "sticky", top: 70, zIndex: 5, boxShadow: "var(--mantine-shadow-md)" }}
-            >
-              <Text size="sm">
-                {lostPage.freeAgain
-                  ? "It's free again now. Reloading brings in the latest saved text and replaces what's shown below, so copy anything you need first."
-                  : lostPage.saved
-                    ? `${lostPage.message} Everything you changed here was saved first.`
-                    : lostPage.kind === "moved"
-                      ? `${lostPage.message} Anything shown below that hadn't saved yet exists only in this window.`
-                      : `${lostPage.message} It's read-only here. Your version is still shown below but hasn't been saved.`}
-              </Text>
-              <Group gap="xs" mt="xs">
-                {!lostPage.saved && (
-                  <Button size="xs" variant="light" color="red" onClick={copyMyVersion}>
-                    Copy my version
-                  </Button>
-                )}
-                {lostPage.freeAgain && (
-                  <Button size="xs" onClick={() => tryResumeRef.current(lostPage.pageId, true)}>
-                    Reload and continue
-                  </Button>
-                )}
-                {lostPage.kind === "stale" ? (
-                  <Button size="xs" onClick={reloadLostPage}>
-                    Reload page
-                  </Button>
-                ) : (
-                  <Button size="xs" onClick={leaveLostPage}>
-                    Next page
-                  </Button>
-                )}
-              </Group>
-            </Alert>
-          )}
+          {lostBanner}
           <Stack
             gap="xs"
             data-testid="page-content"
@@ -2439,27 +2525,8 @@ export default function TranscriptionReview() {
 
       {(current || saveState.status === "retrying" || saveState.status === "failed") && (
         <Group gap="sm" pos="fixed" bottom={24} right={24} wrap="nowrap">
-          <SaveStatusIndicator state={saveState} onRetry={() => saver.retryNow()} />
-          {current && (
-            <Button
-              variant="light"
-              color="grape"
-              onClick={() => setBoxing(true)}
-              disabled={pageLost}
-              title="Box a picture on this page, to show alongside its text in the reader and exports"
-            >
-              Pictures{picturesHere ? ` (${picturesHere})` : ""}
-            </Button>
-          )}
-          {current && boxing && (
-            <PictureBoxEditor
-              projectId={projectId}
-              pageId={current.page_id}
-              opened={boxing}
-              onClose={() => setBoxing(false)}
-              onChanged={(list) => setPictureCount({ pageId: current.page_id, n: list.length })}
-            />
-          )}
+          {saveStatus}
+          {pictures}
           {current && (
             <Tooltip
               label={
