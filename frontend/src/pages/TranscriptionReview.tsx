@@ -1,4 +1,4 @@
-import { Alert, Badge, Box, Button, Group, Kbd, NavLink, Popover, ScrollArea, Select, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
+import { Alert, Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
@@ -14,6 +14,8 @@ import {
   ReviewPage,
 } from "../api/client";
 import { OriginalProblemAlert } from "../components/OriginalProblemAlert";
+import { DateChoices, dateChipLook } from "../components/review/DateChoices";
+import { FLAG_COLOR, FlagChoices, flagGroupColor, flagShowsStruck, LanguageSelect } from "../components/review/FlagChoices";
 import PictureBoxEditor from "../components/PictureBoxEditor";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
 import { conflictCode, isLeaseConflict, PageTextSaver, SaveStatus } from "../utils/pageTextSaver";
@@ -76,18 +78,6 @@ const LOST_TITLES: Record<LostKind, string> = {
   reviewed: "This page was marked reviewed elsewhere",
 };
 
-const FLAG_COLOR: Record<string, string> = {
-  open: "yellow",
-  active: "blue",
-  resolved: "green",
-  struck: "red",
-  // A resolved flag that's also tagged with a language reads differently
-  // from an ordinary spelling confirmation -- distinct on purpose so a
-  // reviewer can tell "this was non-English on purpose" apart from "this
-  // spelling was just confirmed/corrected" at a glance, without opening
-  // the popover.
-  resolvedNonEnglish: "grape",
-};
 
 // Matched by substring, not exact model id -- family names stay stable
 // across dated model revisions (claude-haiku-5-5, claude-haiku-4-6, ...)
@@ -360,130 +350,6 @@ function clickedCharIndex(e: React.MouseEvent<HTMLElement>, fullText: string): n
   return Math.max(0, Math.min(fullText.length, Math.round((e.clientX - rect.left) / charWidth)));
 }
 
-// ISO 639-1, labeled by English name so tagging a word never requires
-// knowing a language code -- type "Portug..." and pick it from the list.
-// Not the full ISO 639-1 standard (184 codes), but a broad practical set;
-// extend it if a real journal needs a language that's missing.
-const LANGUAGES: { value: string; label: string }[] = [
-  { value: "en", label: "English" },
-  { value: "pt", label: "Portuguese" },
-  { value: "es", label: "Spanish" },
-  { value: "fr", label: "French" },
-  { value: "de", label: "German" },
-  { value: "it", label: "Italian" },
-  { value: "nl", label: "Dutch" },
-  { value: "ru", label: "Russian" },
-  { value: "zh", label: "Chinese" },
-  { value: "ja", label: "Japanese" },
-  { value: "ko", label: "Korean" },
-  { value: "ar", label: "Arabic" },
-  { value: "hi", label: "Hindi" },
-  { value: "bn", label: "Bengali" },
-  { value: "pa", label: "Punjabi" },
-  { value: "ur", label: "Urdu" },
-  { value: "fa", label: "Persian" },
-  { value: "tr", label: "Turkish" },
-  { value: "pl", label: "Polish" },
-  { value: "uk", label: "Ukrainian" },
-  { value: "ro", label: "Romanian" },
-  { value: "el", label: "Greek" },
-  { value: "he", label: "Hebrew" },
-  { value: "sv", label: "Swedish" },
-  { value: "no", label: "Norwegian" },
-  { value: "da", label: "Danish" },
-  { value: "fi", label: "Finnish" },
-  { value: "hu", label: "Hungarian" },
-  { value: "cs", label: "Czech" },
-  { value: "sk", label: "Slovak" },
-  { value: "bg", label: "Bulgarian" },
-  { value: "hr", label: "Croatian" },
-  { value: "sr", label: "Serbian" },
-  { value: "sl", label: "Slovenian" },
-  { value: "et", label: "Estonian" },
-  { value: "lv", label: "Latvian" },
-  { value: "lt", label: "Lithuanian" },
-  { value: "is", label: "Icelandic" },
-  { value: "ga", label: "Irish" },
-  { value: "cy", label: "Welsh" },
-  { value: "eu", label: "Basque" },
-  { value: "ca", label: "Catalan" },
-  { value: "gl", label: "Galician" },
-  { value: "sw", label: "Swahili" },
-  { value: "am", label: "Amharic" },
-  { value: "yo", label: "Yoruba" },
-  { value: "ig", label: "Igbo" },
-  { value: "ha", label: "Hausa" },
-  { value: "zu", label: "Zulu" },
-  { value: "xh", label: "Xhosa" },
-  { value: "af", label: "Afrikaans" },
-  { value: "th", label: "Thai" },
-  { value: "vi", label: "Vietnamese" },
-  { value: "id", label: "Indonesian" },
-  { value: "ms", label: "Malay" },
-  { value: "tl", label: "Tagalog" },
-  { value: "km", label: "Khmer" },
-  { value: "lo", label: "Lao" },
-  { value: "my", label: "Burmese" },
-  { value: "ne", label: "Nepali" },
-  { value: "si", label: "Sinhala" },
-  { value: "ta", label: "Tamil" },
-  { value: "te", label: "Telugu" },
-  { value: "ml", label: "Malayalam" },
-  { value: "kn", label: "Kannada" },
-  { value: "mr", label: "Marathi" },
-  { value: "gu", label: "Gujarati" },
-  { value: "ka", label: "Georgian" },
-  { value: "hy", label: "Armenian" },
-  { value: "az", label: "Azerbaijani" },
-  { value: "kk", label: "Kazakh" },
-  { value: "uz", label: "Uzbek" },
-  { value: "mn", label: "Mongolian" },
-  { value: "bo", label: "Tibetan" },
-  { value: "ps", label: "Pashto" },
-  { value: "so", label: "Somali" },
-];
-
-function languageName(code: string | null | undefined): string | null {
-  return LANGUAGES.find((l) => l.value === code)?.label ?? code ?? null;
-}
-
-/** Searchable, filter-as-you-type language picker -- selecting an option
- * both confirms it and fires `onSelect` right away (no separate confirm
- * button): there's nothing to double-check about which language was
- * picked once it's named rather than typed as a bare code.
- */
-function LanguageSelect({
-  value,
-  onSelect,
-  placeholder = "Search language...",
-}: {
-  value?: string | null;
-  onSelect: (code: string) => void;
-  placeholder?: string;
-}) {
-  return (
-    <Select
-      size="xs"
-      placeholder={placeholder}
-      data={LANGUAGES}
-      searchable
-      nothingFoundMessage="No matching language"
-      value={value ?? null}
-      onChange={(code) => {
-        if (code) onSelect(code);
-      }}
-      w={170}
-    />
-  );
-}
-
-function flagKindLabel(kind: string): string {
-  if (kind === "struck") return "Struck through: ";
-  if (kind === "awkward") return "Reads awkwardly: ";
-  if (kind === "non_english") return "Non-English: ";
-  return "Uncertain: ";
-}
-
 function FlagPopover({
   flags,
   label,
@@ -521,88 +387,8 @@ function FlagPopover({
   // flagged word.
   fontSizePx: number;
 }) {
-  // The edit box starts as what's already in the line, so accepting it
-  // unchanged *is* "accept as-is" (no separate button for that) -- and
-  // goes back to that each time the popover opens, in case the line was
-  // edited since.
-  const initialText = lineText ?? flags[0].text;
-  const [customText, setCustomText] = useState(initialText);
-  useEffect(() => {
-    if (isOpen) setCustomText(initialText);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen]);
-  const unchanged = customText === initialText;
-  // A group that couldn't be found in its line (the ⚠ ones, or a line
-  // that doesn't exist at all): a replacement would have nowhere to go --
-  // it used to update only the flag's own record, silently leaving the
-  // line as it was (confirmed live on f2181979, where a typed note ended
-  // up stored on the flag and never in the text). So only accepting it
-  // is offered; changing the text means editing the line itself.
-  const anchored = lineText !== undefined;
-  const submitCustomText = () => onResolve(unchanged ? null : customText);
-  // Picking an alternative fills the edit box (and the box's button
-  // applies it), rather than applying it outright -- so the box always
-  // shows exactly what will go into the line, and a picked alternative
-  // can still be touched up before applying.
-  const customInputRef = useRef<HTMLInputElement>(null);
-  const pickAlternative = (alt: string) => {
-    setCustomText(alt);
-    customInputRef.current?.focus();
-  };
-  // Prefills from whichever member already has a language tagged -- a
-  // model-detected "non_english" flag, or any flag a human tagged earlier.
-  const [langValue, setLangValue] = useState<string | null>(flags.find((f) => f.lang)?.lang ?? null);
-  // `every` (not `some`): only a *purely* struck-through group hides the
-  // normal accept/alts UI entirely (see below) -- a group that's struck
-  // *and* something else (e.g. the model also flagged the same
-  // placeholder text as "uncertain", with its own alt guesses) still
-  // needs the Remove option, which `hasStruck` covers instead. Confirmed
-  // live on page f05fd8fe: a struck + uncertain pair landed on the same
-  // placeholder text, `isStruck` (then `every`-based, with no `hasStruck`
-  // fallback) was false, so the Remove button never rendered at all and
-  // "[struck word]" got committed into the final text verbatim.
-  const isStruck = flags.every((f) => f.kind === "struck");
-  const hasStruck = flags.some((f) => f.kind === "struck");
-  // Only a still-undecided crossed-out word is drawn crossed out: once
-  // it's kept ("Keep anyway", or any other resolution), it's a real word
-  // in the text and looks like any other resolved flag (confirmed live on
-  // f2181979: a kept "that missionaries" still showed struck through).
-  const showStruck = flags.some((f) => f.kind === "struck" && f.status === "open");
-
-  // "A" accepts as-is (for a crossed-out word: keeps it) while this
-  // popover is open -- except while typing in a field (the edit box, the
-  // language search), where "a" is just a letter.
-  const onResolveRef = useRef(onResolve);
-  onResolveRef.current = onResolve;
-  useEffect(() => {
-    if (!isOpen) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key.toLowerCase() !== "a" || e.ctrlKey || e.metaKey || e.altKey) return;
-      const target = e.target as HTMLElement | null;
-      if (target && (["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName) || target.isContentEditable)) return;
-      e.preventDefault();
-      onResolveRef.current(null);
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [isOpen]);
-  const allResolved = flags.every((f) => f.status !== "open");
-  const isTaggedNonEnglish = flags.some((f) => f.lang);
-  const color = allResolved
-    ? isTaggedNonEnglish
-      ? FLAG_COLOR.resolvedNonEnglish
-      : FLAG_COLOR.resolved
-    : isOpen
-      ? FLAG_COLOR.active
-      : hasStruck
-        ? FLAG_COLOR.struck
-        : FLAG_COLOR.open;
-  // A single flag's own options are unchanged from before grouping existed
-  // (just its own alts). A merged group also offers each member's own
-  // `text` as an option -- e.g. "Funnel Singing" (one member's reading)
-  // sits alongside "Fennel Singing" (another member's alt) as equally
-  // valid choices for the one shared replacement.
-  const altOptions = flags.length === 1 ? flags[0].alts : Array.from(new Set(flags.flatMap((f) => [f.text, ...f.alts])));
+  const color = flagGroupColor(flags, isOpen);
+  const showStruck = flagShowsStruck(flags);
 
   return (
     <Popover opened={isOpen} onChange={onOpenChange} withArrow shadow="md" position="bottom-start">
@@ -631,110 +417,7 @@ function FlagPopover({
         </Text>
       </Popover.Target>
       <Popover.Dropdown onClick={(e) => e.stopPropagation()}>
-        <Stack gap="xs" w={260}>
-          {flags.map((f) => (
-            <Text key={f.id} size="xs" c="dimmed">
-              {f.kind === "non_english" && !f.lang ? (
-                "Detected as non-English (tag removed)"
-              ) : (
-                <>
-                  {flagKindLabel(f.kind)}
-                  {f.kind === "non_english" && f.lang ? languageName(f.lang) : f.reason}
-                </>
-              )}
-            </Text>
-          ))}
-          {hasStruck && (
-            <Group gap="xs">
-              <Button size="xs" color={FLAG_COLOR.struck} onClick={() => onResolve("")}>
-                Remove
-              </Button>
-              {isStruck && (
-                <Button size="xs" variant="light" onClick={() => onResolve(null)}>
-                  Keep anyway
-                </Button>
-              )}
-            </Group>
-          )}
-          {!isStruck && !anchored && (
-            <>
-              <Text size="xs">
-                This isn't in the line as written any more. If the line still needs changing, edit the line itself.
-              </Text>
-              <Group gap="xs">
-                <Button size="xs" onClick={() => onResolve(null)}>
-                  Accept as-is
-                </Button>
-              </Group>
-            </>
-          )}
-          {!isStruck && anchored && (
-            <>
-              {altOptions.length > 0 && (
-                <Group gap="xs">
-                  {altOptions.map((alt) => (
-                    <Button
-                      key={alt}
-                      size="xs"
-                      variant={customText === alt ? "filled" : "outline"}
-                      onClick={() => pickAlternative(alt)}
-                    >
-                      {alt}
-                    </Button>
-                  ))}
-                </Group>
-              )}
-              <Group gap="xs">
-                <TextInput
-                  ref={customInputRef}
-                  size="xs"
-                  value={customText}
-                  onChange={(e) => setCustomText(e.currentTarget.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter") submitCustomText();
-                  }}
-                  flex={1}
-                />
-                <Button size="xs" onClick={submitCustomText}>
-                  {unchanged ? "Accept as-is" : "Use this"}
-                </Button>
-              </Group>
-              {/* Confirming the spelling is fine and noting it's actually a
-                  different language are independent -- this doesn't touch
-                  the text at all, just tags it (and marks the flag
-                  resolved, same as "Accept as-is") the instant a language
-                  is picked. */}
-              <Group gap="xs" align="center">
-                <Text size="xs" c="dimmed">
-                  Non-English?
-                </Text>
-                <LanguageSelect
-                  value={langValue}
-                  onSelect={(code) => {
-                    setLangValue(code);
-                    onResolve(null, code);
-                  }}
-                />
-                {langValue && (
-                  <Button
-                    size="compact-xs"
-                    variant="subtle"
-                    color="gray"
-                    onClick={() => {
-                      setLangValue(null);
-                      onResolve(null, null);
-                    }}
-                  >
-                    Remove tag
-                  </Button>
-                )}
-              </Group>
-            </>
-          )}
-          <Text size="xs" c="dimmed">
-            Press <Kbd size="xs">A</Kbd> to {isStruck ? "keep it" : "accept as-is"}
-          </Text>
-        </Stack>
+        <FlagChoices flags={flags} lineText={lineText} isOpen={isOpen} onResolve={onResolve} />
       </Popover.Dropdown>
     </Popover>
   );
@@ -1051,23 +734,7 @@ function DateChip({
   onDismiss: () => void;
 }) {
   const [opened, setOpened] = useState(false);
-  const [draft, setDraft] = useState("");
-
-  const color = marker
-    ? "green"
-    : candidate?.confidence === "ambiguous" || candidate?.weekday_note
-      ? "orange"
-      : candidate
-        ? "blue"
-        : "gray";
-  const label = marker ? marker.date : candidate?.iso ?? (candidate ? "date?" : "+ date");
-
-  const toggle = () => {
-    setOpened((o) => {
-      if (!o) setDraft(marker?.date ?? candidate?.iso ?? "");
-      return !o;
-    });
-  };
+  const look = dateChipLook(marker, candidate);
 
   return (
     <Popover opened={opened} onChange={setOpened} withinPortal>
@@ -1075,59 +742,23 @@ function DateChip({
         <Badge
           ml={6}
           size="sm"
-          variant={marker ? "filled" : candidate ? "dot" : "outline"}
-          color={color}
-          style={{ cursor: "pointer", flexShrink: 0, opacity: marker || candidate ? 1 : 0.4 }}
-          onClick={toggle}
+          variant={look.variant}
+          color={look.color}
+          style={{ cursor: "pointer", flexShrink: 0, opacity: look.faint ? 0.4 : 1 }}
+          onClick={() => setOpened((o) => !o)}
         >
-          📅 {label}
+          📅 {look.label}
         </Badge>
       </Popover.Target>
       <Popover.Dropdown>
-        <Stack gap="xs" w={220}>
-          {candidate && !marker && (
-            <Text size="xs" c="dimmed">
-              Detected from "{candidate.raw}"
-            </Text>
-          )}
-          {candidate?.weekday_note && !marker && (
-            <Text size="xs" c="orange">
-              ⚠ {candidate.weekday_note}
-            </Text>
-          )}
-          {candidate?.confidence === "ambiguous" && candidate.ambiguous_isos && !marker && (
-            <Group gap="xs">
-              {candidate.ambiguous_isos.map((iso) => (
-                <Button key={iso} size="xs" variant="light" onClick={() => { onConfirm(iso, candidate.raw); setOpened(false); }}>
-                  {iso}
-                </Button>
-              ))}
-            </Group>
-          )}
-          <Group gap="xs" wrap="nowrap">
-            <TextInput size="xs" type="date" value={draft} onChange={(e) => setDraft(e.currentTarget.value)} flex={1} />
-            <Button
-              size="xs"
-              onClick={() => {
-                if (!draft) return;
-                onConfirm(draft, candidate?.raw ?? marker?.raw_text ?? null);
-                setOpened(false);
-              }}
-            >
-              {marker ? "Update" : "Confirm"}
-            </Button>
-          </Group>
-          {marker && (
-            <Button size="xs" color="red" variant="subtle" onClick={() => { onRemove(); setOpened(false); }}>
-              Remove marker
-            </Button>
-          )}
-          {candidate && !marker && (
-            <Button size="xs" color="gray" variant="subtle" onClick={() => { onDismiss(); setOpened(false); }}>
-              Not a date
-            </Button>
-          )}
-        </Stack>
+        <DateChoices
+          marker={marker}
+          candidate={candidate}
+          onConfirm={onConfirm}
+          onRemove={onRemove}
+          onDismiss={onDismiss}
+          onDone={() => setOpened(false)}
+        />
       </Popover.Dropdown>
     </Popover>
   );
