@@ -7,8 +7,6 @@ import {
   api,
   DateCandidate,
   DateMarker,
-  PageNeighbor,
-  PageNeighbors,
   REVIEW_WINDOW_ID,
   ReviewFlag,
   ReviewLine,
@@ -23,6 +21,10 @@ import { modelColor, QueueItem, QueueList } from "../components/review/QueueList
 import { FlagPopover, Line } from "../components/review/ReviewLine";
 import SaveStatusIndicator from "../components/review/SaveStatusIndicator";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
+import { useMeasuredHeight } from "../hooks/useMeasuredHeight";
+import { usePageImageSize } from "../hooks/review/usePageImageSize";
+import { usePageNeighbors } from "../hooks/review/usePageNeighbors";
+import { usePictureCount } from "../hooks/review/usePictureCount";
 import { anchorTextForCandidates, computeLineLayouts, groupKey, groupOverlappingFlags, layoutLineFlags, LineLayout } from "../utils/flagLayout";
 import { LINE_HEIGHT_RATIO, LINE_PADDING_BLOCK, MAX_FONT_PX, medianGap, MIN_FONT_PX, neighborPlacement } from "../utils/lineSpacing";
 import { clickedCharIndex } from "../utils/caret";
@@ -154,12 +156,11 @@ export default function TranscriptionReview() {
   const [dismissedCandidateLines, setDismissedCandidateLines] = useState<Set<number>>(new Set());
   const [editingLineN, setEditingLineN] = useState<number | null>(null);
   const [activeFlagId, setActiveFlagId] = useState<string | null>(null);
-  const [imgNaturalSize, setImgNaturalSize] = useState<{ w: number; h: number } | null>(null);
-  const [imgRenderedSize, setImgRenderedSize] = useState<{ w: number; h: number } | null>(null);
+  // The page picture's natural and drawn sizes (see usePageImageSize).
+  const { imgRef, imgNaturalSize, setImgNaturalSize, imgRenderedSize, setImgRenderedSize } = usePageImageSize(current?.page_id);
   // The page whose picture failed to load, if any -- keyed by page so
   // moving to another page needs no reset.
   const [imgFailedFor, setImgFailedFor] = useState<string | null>(null);
-  const imgRef = useRef<HTMLImageElement>(null);
   // Standalone non-English tagging: select a substring in the line being
   // edited, then the 🌐 button reads it straight off the input element
   // (selectionStart/End), independent of whatever flags already exist.
@@ -425,67 +426,16 @@ export default function TranscriptionReview() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
-  // The words just before and after this page (read-only context, see
-  // NeighborLine). Fetched once any saves still on their way have landed
-  // -- most often the page just left, whose last line may have just been
-  // edited (a removed page number, say) -- so it shows as it is now.
-  const [neighbors, setNeighbors] = useState<{ pageId: string; around: PageNeighbors } | null>(null);
-  useEffect(() => {
-    if (!projectId || !current) return;
-    const pageId = current.page_id;
-    let stale = false;
-    saver
-      .flush()
-      .then(() => api.pageNeighbors(projectId, pageId))
-      .then((around) => {
-        if (!stale && around) setNeighbors({ pageId, around });
-      })
-      .catch(() => undefined); // context only: if it can't load, the bands just stay empty
-    return () => {
-      stale = true;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, current?.page_id]);
-  const around = neighbors && current && neighbors.pageId === current.page_id ? neighbors.around : undefined;
+  // The words just before and after this page (see usePageNeighbors).
+  const around = usePageNeighbors(projectId, current?.page_id, saver);
 
   // Boxed pictures on this page (see PictureBoxEditor): how many, for the
   // button, and whether the drawing window is open.
-  const [pictureCount, setPictureCount] = useState<{ pageId: string; n: number } | null>(null);
-  const [boxing, setBoxing] = useState(false);
+  const { picturesHere, setPictureCount, boxing, setBoxing } = usePictureCount(projectId, current?.page_id);
   // A phone gets its own layout of this same screen (PhoneReview): the
   // same state, saves and locks, drawn a line at a time. Read on the
   // first render, so a phone never draws the computer layout first.
   const isPhone = useMediaQuery(PHONE_QUERY, undefined, { getInitialValueInEffect: false });
-  useEffect(() => {
-    if (!projectId || !current) return;
-    const pageId = current.page_id;
-    setBoxing(false);
-    api
-      .listPictures(projectId, pageId)
-      .then((list) => setPictureCount({ pageId, n: list.length }))
-      .catch(() => undefined);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId, current?.page_id]);
-  const picturesHere = pictureCount && current && pictureCount.pageId === current.page_id ? pictureCount.n : 0;
-
-  // A one-shot measurement in onLoad used to set imgRenderedSize --
-  // confirmed wrong in practice: a dynamically-sized flex layout isn't
-  // always done settling by that instant, silently offsetting every
-  // overlay box by the same wrong factor. A ResizeObserver instead keeps
-  // tracking the element's *actual* rendered size for as long as the
-  // image is mounted, correcting itself if the layout shifts after the
-  // initial paint (e.g. the queue rail's hover overlay opening, if it
-  // ever affects layout width -- it doesn't today since it's absolutely
-  // positioned, but this stays correct regardless).
-  useEffect(() => {
-    const el = imgRef.current;
-    if (!el) return;
-    const observer = new ResizeObserver(() => {
-      setImgRenderedSize({ w: el.clientWidth, h: el.clientHeight });
-    });
-    observer.observe(el);
-    return () => observer.disconnect();
-  }, [current?.page_id]);
 
   // Persists line text immediately (without marking the page reviewed)
   // -- confirmed a real gap: editing a non-flagged word only updated
@@ -895,17 +845,7 @@ export default function TranscriptionReview() {
   // (and the next page's first words) can be scrolled clear of the bar
   // instead of ending up underneath it. Measured, since a failed save's
   // message makes the bar taller.
-  const [saveBarHeight, setSaveBarHeight] = useState(0);
-  const saveBarObserverRef = useRef<ResizeObserver | null>(null);
-  const saveBarRef = useCallback((el: HTMLDivElement | null) => {
-    saveBarObserverRef.current?.disconnect();
-    saveBarObserverRef.current = null;
-    if (!el) return;
-    const measure = () => setSaveBarHeight(el.offsetHeight);
-    measure();
-    saveBarObserverRef.current = new ResizeObserver(measure);
-    saveBarObserverRef.current.observe(el);
-  }, []);
+  const [saveBarHeight, saveBarRef] = useMeasuredHeight<HTMLDivElement>();
 
   const save = () => {
     if (!projectId || !current || !canMarkReviewed) return;
