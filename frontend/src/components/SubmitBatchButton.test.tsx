@@ -1,4 +1,4 @@
-import { screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import SubmitBatchButton from "./SubmitBatchButton";
@@ -7,6 +7,14 @@ import { renderWithProviders } from "../test/renderWithProviders";
 
 vi.mock("../api/client");
 vi.mock("@mantine/notifications", () => ({ notifications: { show: vi.fn() } }));
+
+/** The window going out of view (another tab, the phone's screen off) or
+ * coming back. `showAgain` undoes it for the next test. */
+function setVisibility(state: "visible" | "hidden") {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  fireEvent(document, new Event("visibilitychange"));
+}
+const showAgain = () => Reflect.deleteProperty(document, "visibilityState");
 
 describe("SubmitBatchButton", () => {
   it("shows the counts and a disabled button while transcription is disabled, instead of vanishing entirely", async () => {
@@ -105,6 +113,34 @@ describe("SubmitBatchButton", () => {
     expect(api.readyCount).toHaveBeenCalledTimes(3);
 
     vi.useRealTimers();
+  });
+
+  it("doesn't poll while the window is out of view, and catches up once on coming back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    vi.mocked(api.readyCount).mockResolvedValue({ ready: 25, deferred: 0, reviewed_ready: 25, min_pages: 20, transcription_enabled: true });
+    try {
+      const { unmount } = renderWithProviders(<SubmitBatchButton projectId="p1" />);
+      await vi.waitFor(() => expect(api.readyCount).toHaveBeenCalledTimes(1));
+
+      setVisibility("hidden");
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(api.readyCount).toHaveBeenCalledTimes(1);
+
+      setVisibility("visible");
+      expect(api.readyCount).toHaveBeenCalledTimes(2);
+      await vi.advanceTimersByTimeAsync(15_000);
+      expect(api.readyCount).toHaveBeenCalledTimes(3);
+
+      // Gone from the screen: neither the timer nor coming back fetches.
+      unmount();
+      setVisibility("hidden");
+      setVisibility("visible");
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(api.readyCount).toHaveBeenCalledTimes(3);
+    } finally {
+      showAgain();
+      vi.useRealTimers();
+    }
   });
 
   it("notes deferred pages alongside the normal ready count instead of silently dropping them", async () => {

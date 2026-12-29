@@ -36,9 +36,18 @@ export default function SubmitBatchButton({ projectId }: { projectId: string }) 
     // auto-submit/auto-discovery ticks change it in the background --
     // confirmed as a real gap: this used to only ever fetch once on
     // mount, so an admin reviewing splits in another tab had to reload
-    // the whole page to see the count here catch up.
-    const interval = setInterval(reload, READY_COUNT_POLL_MS);
-    return () => clearInterval(interval);
+    // the whole page to see the count here catch up. Only while the
+    // window is in view, like every background poll (CLAUDE.md), and
+    // once more on coming back to it.
+    const reloadIfVisible = () => {
+      if (document.visibilityState === "visible") reload();
+    };
+    const interval = setInterval(reloadIfVisible, READY_COUNT_POLL_MS);
+    document.addEventListener("visibilitychange", reloadIfVisible);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", reloadIfVisible);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
 
