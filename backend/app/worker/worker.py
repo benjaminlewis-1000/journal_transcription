@@ -13,6 +13,8 @@ import logging
 import time
 from datetime import datetime, timedelta
 
+from sqlalchemy import or_
+
 from app.config import get_settings
 from app.db import SessionLocal
 from app.models import Batch, Notebook, NotebookPage, OcrRun, Page, Project, Scan
@@ -25,6 +27,10 @@ log = logging.getLogger("journal.worker")
 
 POLL_INTERVAL_SECONDS = 60
 VISION_OCR_BATCH_SIZE = 20  # per tick, so one slow/failing page can't stall the whole queue indefinitely
+# How many waiting pages a tick reads, fewest tries first: enough for its
+# VISION_OCR_BATCH_SIZE calls with pages skipped on the way, not all of
+# them (audit #45).
+VISION_LOOK_AHEAD = VISION_OCR_BATCH_SIZE * 4
 # Past this many consecutive poll/collect exceptions (network error, an
 # expired/inaccessible batch on Anthropic's side, ...), or this long
 # since submission with no resolution either way, a batch is given up
@@ -440,12 +446,28 @@ def run_vision_ocr_pending(db) -> None:
     # restored (see app/services/originals_check.py) instead of failing
     # here every tick. One that has failed MAX_VISION_ATTEMPTS times is
     # left alone until someone retries it from Failed Pages (audit #10).
+    # Each admin's Vision state, once, before anything is loaded: only the
+    # pages of admins with Vision on and not paused are read at all. Every
+    # page without OCR used to be loaded every tick, and only then checked
+    # for whose it was (audit #45).
+    now = datetime.utcnow()
+    owners: dict[str | None, _VisionOwner] = {
+        owner_id: _VisionOwner(owner_id, get_settings(owner_id), now) for (owner_id,) in db.query(Project.credential_owner_id).distinct()
+    }
+    able = [owner_id for owner_id, owner in owners.items() if owner.enabled and not owner.paused]
+    if not able:
+        return
+    named = [owner_id for owner_id in able if owner_id is not None]
+    owner_clause = Project.credential_owner_id.in_(named)
+    if None in able:  # a project from before credential owners
+        owner_clause = or_(owner_clause, Project.credential_owner_id.is_(None))
     base_filter = (
         OcrRun.id.is_(None),
         Page.status != "split_pending",
         Page.deferred.is_(False),
         Scan.original_problem.is_(None),
         Page.ocr_attempts < vision_ocr.MAX_VISION_ATTEMPTS,
+        owner_clause,
     )
     # A page pointed into another project (see
     # app/services/notebook_pages.py) needs OCR run exactly once, but
@@ -460,6 +482,8 @@ def run_vision_ocr_pending(db) -> None:
         .join(Project, Project.id == Notebook.project_id)
         .outerjoin(OcrRun, OcrRun.page_id == Page.id)
         .filter(*base_filter)
+        .order_by(Page.ocr_attempts)
+        .limit(VISION_LOOK_AHEAD)
     )
     pointer_pages = (
         db.query(Page, Project)
@@ -469,13 +493,13 @@ def run_vision_ocr_pending(db) -> None:
         .join(Project, Project.id == Notebook.project_id)
         .outerjoin(OcrRun, OcrRun.page_id == Page.id)
         .filter(*base_filter)
+        .order_by(Page.ocr_attempts)
+        .limit(VISION_LOOK_AHEAD)
     )
     # A page that has failed before goes to the back of the line, so it
     # can't hold up the pages behind it while it uses up its tries.
     pages = sorted(primary_pages.all() + pointer_pages.all(), key=lambda pair: pair[0].ocr_attempts)
 
-    now = datetime.utcnow()
-    owners: dict[str | None, _VisionOwner] = {}
     # Every call counts toward VISION_OCR_BATCH_SIZE, failed or not:
     # counting only successes let a broken credential try every pending
     # page every tick (audit #10).

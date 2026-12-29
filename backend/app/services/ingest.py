@@ -319,6 +319,16 @@ def ingest_local_folder(db: Session, project: Project, on_progress: ProgressCall
     if on_progress:
         on_progress(IngestProgress(phase="adding", total_files=total, processed_files=0))
 
+    # The project's notebooks and scans, in one read each rather than two
+    # queries per file every minute (audit #45). A notebook or scan this
+    # run adds isn't in them, which is fine: each file comes up once, and
+    # the writer finds or makes a new scan's notebook itself.
+    notebooks = {nb.sort_key: nb for nb in db.query(Notebook).filter_by(project_id=project.id)}
+    scans_by_name = {
+        (scan.notebook_id, scan.filename): scan
+        for scan in db.query(Scan).join(Notebook, Scan.notebook_id == Notebook.id).filter(Notebook.project_id == project.id)
+    }
+
     for i, path in enumerate(candidates, start=1):
         # Taken before the file is read, so a change made while it's being
         # read shows as a new size or time next run rather than being missed.
@@ -329,10 +339,8 @@ def ingest_local_folder(db: Session, project: Project, on_progress: ProgressCall
                 if project.grouping_rule == "subfolder"
                 else group_key(path.name, project.grouping_rule)
             )
-            notebook = _find_notebook(db, project, label)
-            existing_by_name = (
-                db.query(Scan).filter_by(notebook_id=notebook.id, filename=path.name).one_or_none() if notebook else None
-            )
+            notebook = notebooks.get(label)
+            existing_by_name = scans_by_name.get((notebook.id, path.name)) if notebook else None
             seen = (stat.st_size, stat.st_mtime_ns)
             if existing_by_name is not None:
                 # Read only if its size or time changed (audit #16): reading

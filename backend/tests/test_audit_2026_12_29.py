@@ -660,7 +660,6 @@ def test_the_reading_screen_takes_no_more_queries_for_more_pages(client, db_sess
     assert counts[1] <= counts[0] + 2, f"SELECTs for 3 pages, then 12: {counts}"
 
 
-@audit("#45")
 def test_the_vision_step_loads_no_pages_for_an_admin_with_vision_off(db_session, monkeypatch):
     from app.worker import worker
 
@@ -684,7 +683,30 @@ def test_the_vision_step_loads_no_pages_for_an_admin_with_vision_off(db_session,
     assert loaded == [], f"{len(loaded)} pages loaded with Vision off"
 
 
-@audit("#45")
+def test_the_vision_step_loads_only_pages_of_admins_with_vision_on(db_session, monkeypatch):
+    from app.worker import worker
+
+    monkeypatch.setattr(worker, "get_settings", lambda user_id=None: Settings(google_vision_enabled=user_id == "on"))
+    pages = {}
+    for owner, count in (("off", 30), ("on", 2)):
+        notebook = _notebook(db_session, _project(db_session, name=owner, owner=owner))
+        pages[owner] = {_page(db_session, notebook, seq, status="ready").id for seq in range(count)}
+    db_session.commit()
+    db_session.expunge_all()
+    loaded, sent = [], []
+
+    def on_load(target, _context):
+        loaded.append(target.id)
+
+    monkeypatch.setattr("app.services.vision_ocr.run_vision_ocr", lambda db, page, owner_id: sent.append(page.id))
+    event.listen(Page, "load", on_load)
+    try:
+        worker.run_vision_ocr_pending(db_session)
+    finally:
+        event.remove(Page, "load", on_load)
+    assert (set(loaded), set(sent)) == (pages["on"], pages["on"])
+
+
 def test_checking_a_local_folder_takes_no_more_queries_for_more_files(db_session, tmp_path, monkeypatch):
     from app.services.ingest import ingest_project
 
