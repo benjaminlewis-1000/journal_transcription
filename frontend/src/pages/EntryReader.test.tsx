@@ -3,9 +3,9 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { notifications } from "@mantine/notifications";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import EntryReader from "./EntryReader";
-import { api, Entry } from "../api/client";
+import { api, ApiError, Entry, Project } from "../api/client";
 import { theme } from "../theme";
 
 vi.mock("../api/client", async (importOriginal) => {
@@ -26,7 +26,15 @@ function renderEntryReader() {
   );
 }
 
+function asRole(my_role: Project["my_role"]) {
+  vi.mocked(api.getProject).mockResolvedValue({
+    id: "p1", name: "P", source_type: "drive", source_path_or_folder_id: "f", grouping_rule: "subfolder", languages: [], archived: false, my_role,
+  });
+}
+
 describe("EntryReader", () => {
+  beforeEach(() => asRole("owner"));
+
   it("renders each entry's date and text", async () => {
     vi.mocked(api.listEntries).mockResolvedValue([
       { id: "e1", date: "2010-06-12", date_source: "header", text: "Dear journal...", page_breaks: null, pictures: [], segments: [] },
@@ -54,6 +62,49 @@ describe("EntryReader", () => {
 
     await waitFor(() => expect(api.stitch).toHaveBeenCalledWith("p1", "nb1"));
     await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(2));
+  });
+
+  it("shows a viewer the entries but nothing to change them with", async () => {
+    // Audit #33: a viewer's Edit, or anyone's Re-stitch but an owner's,
+    // was refused and sent them out of the app.
+    asRole("viewer");
+    vi.mocked(api.listEntries).mockResolvedValue([
+      { id: "e1", date: "2010-06-12", date_source: "header", text: "Dear journal...", page_breaks: null, pictures: [], segments: [] },
+    ]);
+
+    renderEntryReader();
+
+    await waitFor(() => expect(screen.getByText("Dear journal...")).toBeInTheDocument());
+    await waitFor(() => expect(api.getProject).toHaveBeenCalledWith("p1"));
+    expect(screen.queryByRole("button", { name: /re-stitch/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^edit$/i })).not.toBeInTheDocument();
+  });
+
+  it("gives an editor Edit and Re-stitch", async () => {
+    asRole("editor");
+    vi.mocked(api.listEntries).mockResolvedValue([
+      { id: "e1", date: "2010-06-12", date_source: "header", text: "Dear journal...", page_breaks: null, pictures: [], segments: [] },
+    ]);
+
+    renderEntryReader();
+
+    expect(await screen.findByRole("button", { name: /re-stitch/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^edit$/i })).toBeInTheDocument();
+  });
+
+  it("shows why a re-stitch was refused, and stays on the page", async () => {
+    vi.mocked(api.listEntries).mockResolvedValue([]);
+    vi.mocked(api.stitch).mockRejectedValue(new ApiError("Requires editor role on this project", 403));
+
+    const user = userEvent.setup();
+    renderEntryReader();
+
+    await user.click(await screen.findByRole("button", { name: /re-stitch/i }));
+
+    await waitFor(() =>
+      expect(notifications.show).toHaveBeenCalledWith(expect.objectContaining({ message: "Requires editor role on this project", color: "red" }))
+    );
+    expect(screen.getByRole("button", { name: /re-stitch/i })).toBeInTheDocument();
   });
 
   it("lists every entry's date in a sidebar, jumping to it via an anchor link", async () => {

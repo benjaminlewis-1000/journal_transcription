@@ -61,20 +61,26 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // not a {"detail": "..."} body -- fall through to the raw-text form
     }
-    if (res.status === 403) {
-      // Authenticated (nginx/Authelia already let this request through),
-      // just not permitted -- most commonly the Authelia session belongs
-      // to someone without access to this project. A generic error toast
-      // leaves no obvious way out short of knowing to go find the
-      // Authelia logout URL by hand, so land on a dedicated page offering
-      // to log out and sign back in as someone else instead.
+    const method = (init?.method ?? "GET").toUpperCase();
+    if (res.status === 403 && method === "GET") {
+      // Authenticated, just not allowed to *load* this -- most commonly
+      // the Authelia session belongs to someone without access to this
+      // project. A generic error toast leaves no obvious way out short of
+      // knowing to go find the Authelia logout URL by hand, so land on a
+      // dedicated page offering to log out and sign back in as someone
+      // else instead.
       window.location.href = `/forbidden?detail=${encodeURIComponent(detail ?? "Forbidden")}&from=${encodeURIComponent(
         window.location.pathname + window.location.search
       )}`;
       throw new Error(detail ?? "Forbidden");
     }
+    // A refused action (a 403 on anything but loading) is one button this
+    // person's role doesn't allow: an ordinary error for the screen to
+    // show, and they stay where they are. It used to send the whole app
+    // to /forbidden, so an editor drawing a picture box on the reading
+    // screen was thrown out of it (audit #33).
     throw new ApiError(
-      detail ?? `${init?.method ?? "GET"} ${path} failed: ${res.status} ${text}`,
+      detail ?? (res.status === 403 ? "You don't have permission to do that." : `${method} ${path} failed: ${res.status} ${text}`),
       res.status,
       res.headers.get("X-Conflict") ?? undefined
     );
@@ -102,7 +108,13 @@ export interface Project {
   // or set aside (deferred), out of all pages in the project.
   pages_done?: number | null;
   pages_total?: number | null;
+  // The asking person's role here (owner when it's their own admin
+  // project), so screens can leave out what it doesn't allow -- see
+  // utils/projectRole.ts. The api still refuses those either way.
+  my_role?: ProjectRole | null;
 }
+
+export type ProjectRole = "owner" | "editor" | "viewer";
 
 export interface IngestStatus {
   id: string;
@@ -308,6 +320,7 @@ export interface ReviewPage {
 
 export const api = {
   listProjects: () => request<Project[]>("/projects"),
+  getProject: (projectId: string) => request<Project>(`/projects/${projectId}`),
   createProject: (body: Omit<Project, "id" | "archived">) =>
     request<Project>("/projects", { method: "POST", body: JSON.stringify(body) }),
   updateProject: (projectId: string, updates: Partial<Omit<Project, "id" | "archived">>) =>

@@ -18,7 +18,10 @@ router = APIRouter(prefix="/projects/{project_id}", tags=["entries"])
 
 
 @router.post("/notebooks/{notebook_id}/stitch")
-def stitch(project_id: str, notebook_id: str, dry_run: bool = False, current: CurrentUser = Depends(require_project_role("owner")), db: Session = Depends(get_db)):
+def stitch(project_id: str, notebook_id: str, dry_run: bool = False, current: CurrentUser = Depends(require_project_role("editor")), db: Session = Depends(get_db)):
+    """Rebuilds the notebook's entries from its reviewed pages. Editors may
+    (audit #33): their review saves re-stitch anyway, and the reading
+    screen asks for it after a picture box changes."""
     notebook = db.get(Notebook, notebook_id)
     if notebook is None or notebook.project_id != project_id:
         raise HTTPException(status_code=404)

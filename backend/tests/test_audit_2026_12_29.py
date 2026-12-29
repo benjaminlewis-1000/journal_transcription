@@ -282,14 +282,32 @@ def test_one_misshapen_batch_result_doesnt_send_the_rest_back(db_session, tmp_pa
 # -- B. Access and security ----------------------------------------------
 
 
-@audit("#33")
-def test_an_editor_may_restitch_a_notebook(client, db_session):
+def test_an_editor_may_restitch_a_notebook_and_a_viewer_may_not(client, db_session):
     project = _project(db_session)
     notebook = _notebook(db_session, project)
     _member(db_session, project, "helper", "editor")
+    _member(db_session, project, "reader", "viewer")
     db_session.commit()
-    resp = client.post(f"/projects/{project.id}/notebooks/{notebook.id}/stitch", headers=auth_headers("helper"))
-    assert resp.status_code == 200, resp.status_code
+    url = f"/projects/{project.id}/notebooks/{notebook.id}/stitch"
+    codes = [client.post(url, headers=auth_headers(who)).status_code for who in ("helper", "reader")]
+    assert codes == [200, 403], codes
+
+
+def test_each_person_is_told_their_role_in_a_project(client, db_session, tmp_path, monkeypatch):
+    """So screens can leave out what a role can't do (audit #33): from the
+    project itself, the project list, and creating or editing one."""
+    _data_dir(tmp_path, monkeypatch)
+    project = _project(db_session)
+    _member(db_session, project, "helper", "editor")
+    _member(db_session, project, "reader", "viewer")
+    db_session.commit()
+    people = (ADMIN, auth_headers("helper"), auth_headers("reader"))
+    shown = [client.get(f"/projects/{project.id}", headers=who).json()["my_role"] for who in people]
+    listed = [{p["id"]: p["my_role"] for p in client.get("/projects", headers=who).json()}[project.id] for who in people]
+    assert (shown, listed) == (["owner", "editor", "viewer"], ["owner", "editor", "viewer"])
+    made = client.post("/projects", json={"name": "New", "source_type": "drive", "source_path_or_folder_id": "folder-1"}, headers=ADMIN)
+    edited = client.patch(f"/projects/{project.id}", json={"name": "Renamed"}, headers=ADMIN)
+    assert (made.json()["my_role"], edited.json()["my_role"]) == ("owner", "owner")
 
 
 @audit("#34")

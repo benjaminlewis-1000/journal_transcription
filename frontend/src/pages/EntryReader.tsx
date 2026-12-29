@@ -3,8 +3,9 @@ import { notifications } from "@mantine/notifications";
 import { IconRefresh } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
-import { api, Entry, EntrySegment, pictureImageUrl } from "../api/client";
+import { api, Entry, EntrySegment, pictureImageUrl, ProjectRole } from "../api/client";
 import PictureBoxEditor from "../components/PictureBoxEditor";
+import { canEdit, roleOf } from "../utils/projectRole";
 
 function entryAnchorId(entryId: string): string {
   return `entry-${entryId}`;
@@ -148,6 +149,18 @@ export default function EntryReader() {
   const [showBreaks, setShowBreaks] = useState(false);
   const [stitching, setStitching] = useState(false);
   const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  // Viewers only read: no Edit, no Re-stitch (audit #33). Unknown until
+  // the project loads, so nothing editable shows for a moment first.
+  const [role, setRole] = useState<ProjectRole | null>(null);
+  const mayEdit = canEdit(role);
+
+  useEffect(() => {
+    if (!projectId) return;
+    api
+      .getProject(projectId)
+      .then((project) => setRole(roleOf(project)))
+      .catch(() => setRole(null));
+  }, [projectId]);
 
   const reload = () => {
     if (!projectId || !notebookId) return;
@@ -165,6 +178,7 @@ export default function EntryReader() {
         notifications.show({ message: `Stitched ${result.entries} entries`, color: "green" });
         reload();
       })
+      .catch((err: Error) => notifications.show({ message: err.message, color: "red" }))
       .finally(() => setStitching(false));
   };
 
@@ -172,7 +186,10 @@ export default function EntryReader() {
   // after answering; this does it now, so the reload shows them.
   const restitchQuietly = () => {
     if (!projectId || !notebookId) return;
-    api.stitch(projectId, notebookId).finally(reload);
+    api
+      .stitch(projectId, notebookId)
+      .catch((err: Error) => notifications.show({ message: err.message, color: "red" }))
+      .finally(reload);
   };
 
   if (!projectId || !notebookId) return null;
@@ -182,9 +199,11 @@ export default function EntryReader() {
       <Stack gap="lg" style={{ flex: 1, minWidth: 0 }}>
         <Title order={2}>Entries</Title>
         <Group gap="sm">
-          <Button variant="light" w="fit-content" leftSection={<IconRefresh size={16} />} onClick={restitch} loading={stitching}>
-            Re-stitch from current pages
-          </Button>
+          {mayEdit && (
+            <Button variant="light" w="fit-content" leftSection={<IconRefresh size={16} />} onClick={restitch} loading={stitching}>
+              Re-stitch from current pages
+            </Button>
+          )}
           <Switch
             label="Show page breaks"
             checked={showBreaks}
@@ -203,11 +222,13 @@ export default function EntryReader() {
                       {entry.date_source}
                     </Text>
                   </Title>
-                  <Button size="compact-xs" variant="subtle" onClick={() => setEditingEntryId(isEditing ? null : entry.id)}>
-                    {isEditing ? "Done" : "Edit"}
-                  </Button>
+                  {mayEdit && (
+                    <Button size="compact-xs" variant="subtle" onClick={() => setEditingEntryId(isEditing ? null : entry.id)}>
+                      {isEditing ? "Done" : "Edit"}
+                    </Button>
+                  )}
                 </Group>
-                {isEditing ? (
+                {isEditing && mayEdit ? (
                   <Stack gap="md">
                     {entry.segments.map((segment) => (
                       <EditableSegment

@@ -49,6 +49,33 @@ describe("ProjectList", () => {
     expect(screen.getByText("Brazil Mission Scans")).toBeInTheDocument(); // not the raw folder id
   });
 
+  it("shows a viewer only what they can read", async () => {
+    // Audit #33: owner- and editor-only buttons were shown to everyone,
+    // and a refused click sent them out of the app.
+    mockListed();
+    vi.mocked(api.listProjects).mockResolvedValue([{ ...PROJECT, my_role: "viewer" }]);
+    vi.mocked(api.listNotebooks).mockResolvedValue([{ id: "nb1", label: "Book 1", layout: "single", has_reviewed_pages: true }]);
+
+    renderWithProviders(<ProjectList />);
+
+    expect(await screen.findByRole("link", { name: "Read" })).toBeInTheDocument();
+    for (const name of ["Ingest", "Split", "Review", "Deferred", "Failed"]) {
+      expect(screen.queryByRole("button", { name })).not.toBeInTheDocument();
+      expect(screen.queryByRole("link", { name })).not.toBeInTheDocument();
+    }
+  });
+
+  it("shows an editor the review screens but not the owner's ingest", async () => {
+    mockListed();
+    vi.mocked(api.listProjects).mockResolvedValue([{ ...PROJECT, my_role: "editor" }]);
+
+    renderWithProviders(<ProjectList />);
+
+    expect(await screen.findByRole("link", { name: "Review" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Split" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Ingest" })).not.toBeInTheDocument();
+  });
+
   it("disables the Read button for a notebook with no transcribed pages yet", async () => {
     mockListed();
     vi.mocked(api.listNotebooks).mockResolvedValue([{ id: "nb1", label: "Book 1", layout: "single", has_reviewed_pages: false }]);

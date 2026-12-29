@@ -44,6 +44,9 @@ class ProjectOut(BaseModel):
     # decided it and it won't come up for review.
     pages_done: int | None = None
     pages_total: int | None = None
+    # The asking person's role in this project (auth.project_roles), so
+    # screens can leave out what it doesn't allow (audit #33).
+    my_role: str | None = None
 
     class Config:
         from_attributes = True

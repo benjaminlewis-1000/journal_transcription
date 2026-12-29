@@ -7,19 +7,25 @@ import IngestProgress from "../components/IngestProgress";
 import SubmitBatchButton from "../components/SubmitBatchButton";
 import { languageName } from "../constants/languages";
 import { useIngestStatus } from "../hooks/useIngestStatus";
+import { canEdit, isOwner, roleOf } from "../utils/projectRole";
 
 function ProjectCard({ project, notebooks }: { project: Project; notebooks: Notebook[] }) {
   const { status, trigger } = useIngestStatus(project.id);
   const ingesting = status?.status === "running";
+  // Only what this person's role allows (audit #33): owners ingest and
+  // submit, editors review too, viewers read.
+  const role = roleOf(project);
 
   return (
     <Card withBorder shadow="sm" padding="lg" radius="md">
       <Stack gap="sm">
         <Group justify="space-between" align="flex-start">
           <Title order={4}>{project.name}</Title>
-          <Button size="xs" variant="light" leftSection={<IconRefresh size={14} />} onClick={trigger} loading={ingesting}>
-            Ingest
-          </Button>
+          {isOwner(role) && (
+            <Button size="xs" variant="light" leftSection={<IconRefresh size={14} />} onClick={trigger} loading={ingesting}>
+              Ingest
+            </Button>
+          )}
         </Group>
 
         <Group gap={6}>
@@ -59,22 +65,24 @@ function ProjectCard({ project, notebooks }: { project: Project; notebooks: Note
 
         <IngestProgress status={status} />
 
-        <SubmitBatchButton projectId={project.id} />
+        {isOwner(role) && <SubmitBatchButton projectId={project.id} />}
 
-        <Group gap="xs">
-          <Button component={Link} to={`/projects/${project.id}/split`} size="xs" variant="subtle">
-            Split
-          </Button>
-          <Button component={Link} to={`/projects/${project.id}/review`} size="xs" variant="subtle">
-            Review
-          </Button>
-          <Button component={Link} to={`/projects/${project.id}/deferred`} size="xs" variant="subtle">
-            Deferred
-          </Button>
-          <Button component={Link} to={`/projects/${project.id}/failed`} size="xs" variant="subtle" color="red">
-            Failed
-          </Button>
-        </Group>
+        {canEdit(role) && (
+          <Group gap="xs">
+            <Button component={Link} to={`/projects/${project.id}/split`} size="xs" variant="subtle">
+              Split
+            </Button>
+            <Button component={Link} to={`/projects/${project.id}/review`} size="xs" variant="subtle">
+              Review
+            </Button>
+            <Button component={Link} to={`/projects/${project.id}/deferred`} size="xs" variant="subtle">
+              Deferred
+            </Button>
+            <Button component={Link} to={`/projects/${project.id}/failed`} size="xs" variant="subtle" color="red">
+              Failed
+            </Button>
+          </Group>
+        )}
 
         <Stack gap={4}>
           {notebooks.map((nb) => (

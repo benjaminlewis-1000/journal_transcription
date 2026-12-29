@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api } from "./client";
+import { api, ApiError } from "./client";
 
 describe("request", () => {
   const originalLocation = window.location;
@@ -64,5 +64,22 @@ describe("request", () => {
         "&from=" +
         encodeURIComponent("/projects/p1")
     );
+  });
+
+  it("treats a refused action (a 403 on anything but loading) as an ordinary error, staying put", async () => {
+    // One button this person's role doesn't allow -- an editor pressing an
+    // owner-only one, say -- used to send the whole app to /forbidden
+    // (audit #33). The screen shows the message instead.
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(new Response(JSON.stringify({ detail: "Requires owner role on this project" }), { status: 403 }))
+    );
+
+    const err = await api.stitch("p1", "nb1").catch((e) => e);
+
+    expect(err).toBeInstanceOf(ApiError);
+    expect(err.message).toBe("Requires owner role on this project");
+    expect(err.status).toBe(403);
+    expect(window.location.href).toBe("https://journal.example.com/projects/p1");
   });
 });

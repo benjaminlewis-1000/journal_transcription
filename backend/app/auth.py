@@ -208,6 +208,22 @@ def check_project_role(db: Session, current: CurrentUser, project_id: str, min_r
         raise HTTPException(status_code=403, detail="Not a member of this project")
 
 
+def project_roles(current: CurrentUser, projects) -> dict[str, str | None]:
+    """The role `current` has in each of `projects`, judged as
+    `check_project_role` judges it: the owning admin (any admin, for an
+    un-owned project) is its owner, anyone else has their membership's
+    role, or None. For screens to leave out what that role can't do
+    (`ProjectOut.my_role`, audit #33); the routes still check for
+    themselves."""
+    by_membership = {m.project_id: m.role for m in current.user.memberships}
+    return {
+        project.id: "owner"
+        if current.is_admin and project.credential_owner_id in (None, current.user.id)
+        else by_membership.get(project.id)
+        for project in projects
+    }
+
+
 def require_credential_owner(project_id: str, current: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)) -> CurrentUser:
     """For admin actions that are specifically about *managing* a project
     (archiving it, adding/removing its members) rather than just working
