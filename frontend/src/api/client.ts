@@ -41,15 +41,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   });
   if (!res.ok) {
     if (res.status === 401) {
-      // The real gate is nginx's own auth_request in front of this
-      // whole container (see nginx.conf.template) -- this should
-      // never normally fire, since a signed-out visitor gets redirected
-      // to Authelia before any JS runs at all. Confirmed as a real
-      // report without this: a stale cached/back-forward-cached copy
-      // of the shell can bypass that redirect, in which case every API
-      // call just silently 401s with nothing shown to the user and no
-      // way back to login. Redirects the same way nginx's own
-      // @error401 does, as a client-side safety net for that case.
+      // The API checks every request with Authelia itself, and nginx
+      // asks only for the app's page (audit #14), so this is the
+      // ordinary way back to the login once a session ends with the app
+      // open: every API call after that is refused here. Also catches a
+      // stale cached copy of the page that skipped nginx's own check.
+      // Redirects the same way nginx's @error401 does.
       window.location.href = `${AUTHELIA_URL}/?rd=${encodeURIComponent(window.location.href)}`;
       throw new Error("Not authenticated");
     }

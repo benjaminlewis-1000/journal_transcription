@@ -157,33 +157,44 @@ Needed for the Batch API engine. Not needed if you only plan to use the
 
 ## 4. `claude -p` engine (optional, no extra API cost)
 
-Uses your existing Claude Pro plan instead of the API. Requires the `claude`
-CLI to be installed and logged in on the host (or baked into the worker
-image) and plan usage credits turned **off** in your Claude account settings,
-so a runaway script can't start paying per token. See
-`docs` in the build outline for the chunking/resume behavior.
+Uses your existing Claude Pro plan instead of the API. `claude` runs in
+the `claude_cli` container, not on the host. To give it your login, run a
+normal `claude login` in a terminal on any machine. Then upload the
+`~/.claude/.credentials.json` it makes in Settings, under "Claude Pro/Max
+account (claude -p engine)", and pick
+`cli` as the engine. Turn plan usage credits **off** in your Claude account
+settings, so a runaway run can't start paying per token. The worker sends a
+few pages a minute and stops on a usage limit until it resets.
 
 ## 5. Authelia
 
-The app expects to sit behind your existing Authelia forward-auth proxy and
-reads identity from the `Remote-User` / `Remote-Groups` headers (configurable
-via `AUTHELIA_USER_HEADER` / `AUTHELIA_GROUPS_HEADER` in `.env`). Add a
-forward-auth rule for this app's hostname pointing at your existing Authelia
-instance — no changes to Authelia itself are needed. Membership in the
+The app asks your existing Authelia itself; no forward-auth hop in a shared
+proxy is needed (or wanted: each one adds Authelia's round trip to every
+request).
+
+- **The app's page:** the frontend container's own nginx
+  (`frontend/nginx.conf.template`) asks Authelia at `AUTH_DOMAIN` before
+  serving it, and sends a logged-out visitor to the login.
+- **Every API request:** the API asks Authelia's verify endpoint
+  (`AUTHELIA_VERIFY_URL`) with the browser's session cookie
+  (`AUTHELIA_SESSION_COOKIE`; it's scoped to your apex domain, so it's
+  already there once you've logged into anything on it) and the journal's
+  own address. It reads the identity from Authelia's answer: `Remote-User` /
+  `Remote-Groups`, names configurable via `AUTHELIA_USER_HEADER` /
+  `AUTHELIA_GROUPS_HEADER`. A passed check is remembered for 5 minutes.
+
+Both checks name the journal's hostname, so an access-control rule for it
+in Authelia (say `two_factor`) applies to both. Membership in the
 `journal-admins` group (configurable via `JOURNAL_ADMIN_GROUP`) grants the
 admin panel; everything else is controlled per-project in that panel.
 
 ## 6. Expose via Cloudflare Tunnel + Authelia
 
-This assumes the usual shared setup for multi-user apps: a shared
-`cloudflared-tunnel` container runs in
-**token mode**, so its public hostnames are managed remotely in the
-Cloudflare Zero Trust dashboard, not a local `config.yml`. A shared
-`nginx-proxy` container in front of it does the Authelia `auth_request`
-dance and injects the `Remote-User` / `Remote-Groups` headers this app's
-`auth.py` reads. Exposing a container directly with no app-level auth is
-**not** the right model here, since this app has real per-project access
-control to enforce.
+This assumes a shared `cloudflared-tunnel` container in **token mode**, so
+its public hostnames are managed remotely in the Cloudflare Zero Trust
+dashboard, not a local `config.yml`. The tunnel goes straight to this app's
+`frontend` container. The app checks logins itself (section 5), so no
+shared proxy sits in between.
 
 Only the `frontend` container is exposed this way — it's a small nginx that
 serves the built React app and reverse-proxies `/api/*` to the `api`
@@ -199,65 +210,15 @@ need to touch the shared network at all.
    explicit, unique `container_name` too.
    `docker compose up -d --build` is enough; nothing else to configure here.
 
-2. **Add a server block to the shared nginx-proxy's config** — a file
-   shared with your other live apps, so edit it with care. Pick a hostname
-   (e.g. `journal.example.com`) and add a block like your other apps' ones:
-
-   ```nginx
-   server {
-       listen 80;
-       server_name journal.example.com;
-
-       resolver 127.0.0.11 valid=30s ipv6=off;
-
-       error_page 401 = @error401;
-       location @error401 {
-           return 302 https://auth.example.com/?rd=https://$http_host$request_uri;
-       }
-
-       location / {
-           auth_request /authelia;
-           auth_request_set $user $upstream_http_remote_user;
-           auth_request_set $groups $upstream_http_remote_groups;
-           proxy_set_header Remote-User $user;
-           proxy_set_header Remote-Groups $groups;
-           proxy_set_header Origin "";
-
-           set $journal_backend http://journal_frontend:80;
-           proxy_pass $journal_backend;
-       }
-
-       location = /authelia {
-           internal;
-           set $authelia_backend http://authelia:9091;
-           proxy_pass $authelia_backend/api/verify;
-           proxy_set_header X-Forwarded-Proto https;
-           proxy_set_header X-Forwarded-Host $http_host;
-           proxy_set_header X-Original-URL https://$http_host$request_uri;
-           proxy_set_header X-Forwarded-For $remote_addr;
-           proxy_pass_request_body off;
-           proxy_set_header Content-Length "";
-       }
-
-       location /logout {
-           return 302 https://auth.example.com/logout?rd=https://journal.example.com;
-       }
-   }
-   ```
-
-   Then reload: `docker exec proxy nginx -s reload` (no downtime for the
-   other server blocks in that same file).
-
-3. **Add the public hostname in Cloudflare.** Zero Trust dashboard →
+2. **Add the public hostname in Cloudflare.** Zero Trust dashboard →
    Networks → Tunnels → your tunnel → Public Hostname → Add a public
-   hostname. Subdomain `journal`, domain `example.com`, service
-   type **HTTP**, URL `http://proxy:80` — same target every other
-   Authelia-protected app on this tunnel uses; nginx's `server_name`
-   matching on the `Host` header is what actually routes it to the right
-   backend from there. Token-mode tunnels pick this up automatically, no
-   restart needed.
+   hostname. Subdomain `journal`, domain `example.com`, service type
+   **HTTP**, URL `http://journal_frontend:80`. Leave the HTTP Host header
+   as it is: the browser's hostname has to reach the app, since both login
+   checks name the site by it. Token-mode tunnels pick this up
+   automatically, no restart needed.
 
-4. **Add yourself to the `journal-admins` Authelia group** (or whichever
+3. **Add yourself to the `journal-admins` Authelia group** (or whichever
    group `JOURNAL_ADMIN_GROUP` in `.env` names) in Authelia's
    `users_database.yml`, if you haven't already, so your first login
    lands with admin access to create the first project.

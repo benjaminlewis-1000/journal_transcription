@@ -96,14 +96,15 @@ services:
   # Built as a static production bundle served by its own nginx, which also
   # reverse-proxies /api to the `api` service -- NOT the Vite dev server.
   # This is the one container that joins the shared `traefik_proxy` network,
-  # since it's the one the home server's existing Cloudflare Tunnel +
-  # Authelia reverse-proxy setup forwards requests to. See docs/SETUP.md
-  # ("Expose via Cloudflare Tunnel") for how that's wired up.
+  # since it's the one the home server's Cloudflare Tunnel forwards requests
+  # to. See docs/SETUP.md ("Expose via Cloudflare Tunnel") for how that's
+  # wired up.
   frontend:
     container_name: journal_frontend
     build: ./frontend
-    # No host port: reached via journal.example.com through
-    # Cloudflare -> nginx-proxy -> journal_frontend:80 over traefik_proxy.
+    # No host port: reached via journal.example.com through the Cloudflare
+    # tunnel straight to journal_frontend:80 over traefik_proxy. No shared
+    # proxy is in between; this nginx and the API check logins themselves.
     environment:
       # Templated into nginx.conf at container startup -- see
       # frontend/Dockerfile and nginx.conf.template.

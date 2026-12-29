@@ -248,11 +248,11 @@ alembic revision --autogenerate -m "description"
 alembic upgrade head
 
 # CLI (ingest/split/submit/collect/stitch/export) — see cli/__init__.py
-python -m cli ingest --project <name-or-id>
-python -m cli split --project <name> --notebook <name>
-python -m cli submit --project <name> --notebook <name> --engine batch|cli --model <model>
-python -m cli stitch --project <name> --notebook <name> [--dry-run]
-python -m cli export --project <name> --notebook <name> --format md|epub
+python -m cli ingest <project>                 # a project's name or id
+python -m cli split <project> <notebook>
+python -m cli submit <project> [--notebook <name>] --engine batch|cli --model <model>
+python -m cli stitch <project> <notebook> [--dry-run]
+python -m cli export <project> --notebook <name> --format md|epub [--edition text|full]   # or --all
 python -m cli auth google   # one-time OAuth consent flow (GOOGLE_AUTH_MODE=oauth only)
 
 # tests
