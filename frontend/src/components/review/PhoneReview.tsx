@@ -402,6 +402,11 @@ export default function PhoneReview(props: PhoneReviewProps) {
   const [zoomLineN, setZoomLineN] = useState<number | null>(null);
   const zoomLine = lines.find((l) => l.n === zoomLineN) ?? null;
 
+  // A new page starts at its top, not wherever the last one was scrolled to.
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [props.pageId]);
+
   const placed = flagGroupsInOrder(lines, props.lineLayout, props.orphanFlags);
   const openGroups = placed.filter(isOpenGroup);
   const active = placed.find((g) => g.key === props.activeFlagId) ?? null;

@@ -195,6 +195,32 @@ describe("TranscriptionReview on a phone", () => {
     await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
   });
 
+  it("starts a new page at its top, not where the last one was scrolled to", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5" },
+    ]);
+    vi.mocked(api.getPage).mockImplementation((_p, id) => Promise.resolve({ ...PAGE, page_id: id, lines: [{ n: 1, text: `page ${id}`, new_paragraph: false, y: null }], flags: [] }));
+    const scrollTo = vi.spyOn(window, "scrollTo");
+    try {
+      const user = userEvent.setup();
+      renderReview();
+      await screen.findByText("page pg1");
+      scrollTo.mockClear();
+      // Taps on the page itself leave it where it is.
+      await user.click(screen.getByRole("button", { name: "More for line 1" }));
+      await screen.findByTestId("line-menu");
+      await user.keyboard("{Escape}");
+      expect(scrollTo).not.toHaveBeenCalled();
+      await user.click(screen.getByRole("button", { name: /Queue \(2\)/ }));
+      await user.click(within(await screen.findByRole("dialog", { name: "Queue (2)" })).getByText("pg2"));
+      await screen.findByText("page pg2");
+      expect(scrollTo).toHaveBeenCalledWith(0, 0);
+    } finally {
+      scrollTo.mockRestore();
+    }
+  });
+
   it("zooms into a line's handwriting when it's tapped", async () => {
     await openPhonePage();
     const user = userEvent.setup();
