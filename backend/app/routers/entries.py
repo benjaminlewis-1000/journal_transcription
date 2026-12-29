@@ -91,17 +91,10 @@ def export_notebook(
     out_dir = Path(settings.journal_data_dir) / "exports" / project_id
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    if format == "md":
-        path = export_service.export_markdown(db, notebook, out_dir / f"{notebook.label}.md")
-    elif format == "epub":
-        path = export_service.export_epub(db, notebook, out_dir / f"{notebook.label}.epub", edition=edition)
-    elif format in ("html", "pdf"):
-        export = export_service.export_html if format == "html" else export_service.export_pdf
-        try:
-            path = export(db, notebook, out_dir / f"{notebook.label}.{format}")
-        except NotImplementedError as exc:  # placeholders for now: a clear answer, not a 500
-            raise HTTPException(status_code=501, detail=str(exc))
-    else:
+    if format not in export_service.FORMATS:
         raise HTTPException(status_code=400, detail=f"unknown format {format}")
-
+    try:
+        path = export_service.write_export(db, notebook, out_dir, format, edition=edition)
+    except NotImplementedError as exc:  # html/pdf are placeholders for now: a clear answer, not a 500
+        raise HTTPException(status_code=501, detail=str(exc))
     return FileResponse(path)

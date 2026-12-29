@@ -356,14 +356,11 @@ def export(
         out_dir = Path(settings.journal_data_dir) / "exports" / project_row.id
         out_dir.mkdir(parents=True, exist_ok=True)
 
+        if format not in ("md", "epub"):
+            typer.echo(f"Unsupported format for CLI export: {format}", err=True)
+            raise typer.Exit(1)
         for nb in notebooks:
-            if format == "md":
-                path = export_service.export_markdown(db, nb, out_dir / f"{nb.label}.md")
-            elif format == "epub":
-                path = export_service.export_epub(db, nb, out_dir / f"{nb.label}.epub", edition=edition)
-            else:
-                typer.echo(f"Unsupported format for CLI export: {format}", err=True)
-                raise typer.Exit(1)
+            path = export_service.write_export(db, nb, out_dir, format, edition=edition)
             typer.echo(f"Wrote {path}")
     finally:
         db.close()

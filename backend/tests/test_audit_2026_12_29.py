@@ -376,7 +376,6 @@ def test_ingest_refuses_a_local_folder_saved_before_the_rule(db_session, tmp_pat
     assert db_session.query(Scan).count() == 0
 
 
-@audit("#37")
 def test_an_export_stays_in_the_exports_folder(client, db_session, tmp_path, monkeypatch):
     data = _data_dir(tmp_path, monkeypatch)
     project = _project(db_session)
@@ -386,6 +385,36 @@ def test_an_export_stays_in_the_exports_folder(client, db_session, tmp_path, mon
     resp = client.post(f"/projects/{project.id}/notebooks/{notebook.id}/export", params={"format": "md"}, headers=ADMIN)
     _setup(resp.status_code == 200, f"export answered {resp.status_code}")
     assert not (data / "outside.md").exists(), "the export was written outside the exports folder"
+    # Only the finished file is left, no temporary one beside it.
+    assert [p.name for p in (data / "exports" / project.id).iterdir()] == ["_.._outside.md"]
+
+
+def test_an_export_that_fails_leaves_the_last_one_whole(client, db_session, tmp_path, monkeypatch):
+    data = _data_dir(tmp_path, monkeypatch)
+    project = _project(db_session)
+    notebook = _notebook(db_session, project, "Journal 2")
+    db_session.commit()
+    url = f"/projects/{project.id}/notebooks/{notebook.id}/export"
+    _setup(client.post(url, params={"format": "md"}, headers=ADMIN).status_code == 200, "the first export")
+    folder = data / "exports" / project.id
+    before = (folder / "Journal 2.md").read_bytes()
+
+    def half_then_fail(db, nb, out_path):
+        out_path.write_text("# half an exp")
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr("app.services.export.export_markdown", half_then_fail)
+    with pytest.raises(RuntimeError):
+        client.post(url, params={"format": "md"}, headers=ADMIN)
+    assert [p.name for p in folder.iterdir()] == ["Journal 2.md"]
+    assert (folder / "Journal 2.md").read_bytes() == before
+
+
+def test_an_export_file_name_keeps_the_label_readable():
+    from app.services.export import export_file_name
+
+    names = [export_file_name(label, "epub") for label in ("Journal 2", "Diário: São Paulo", "a/b\\c", "..", "")]
+    assert names == ["Journal 2.epub", "Diário_ São Paulo.epub", "a_b_c.epub", "notebook.epub", "notebook.epub"]
 
 
 @audit("#38")

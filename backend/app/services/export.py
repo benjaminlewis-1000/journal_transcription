@@ -10,6 +10,9 @@ from __future__ import annotations
 
 import html
 import io
+import os
+import re
+import uuid
 from pathlib import Path
 
 from ebooklib import epub
@@ -54,6 +57,40 @@ def entry_parts(entry: Entry) -> list[str | dict]:
                 continue
         trimmed.append(part)
     return trimmed
+
+
+FORMATS = ("md", "epub", "html", "pdf")
+
+
+def export_file_name(label: str, ext: str) -> str:
+    """The file an export is saved as: the notebook's label, with anything
+    that could take it out of the exports folder (a "/" or "..", from a
+    Drive folder's name) or upset a file system turned into "_" (audit
+    #37). Letters with accents are kept."""
+    stem = re.sub(r"[^\w .,()'-]+", "_", label).strip(" .") or "notebook"
+    return f"{stem}.{ext}"
+
+
+def write_export(db: Session, notebook: Notebook, out_dir: Path, fmt: str, edition: str = "text") -> Path:
+    """Exports `notebook` as `fmt` into `out_dir`. It's written to a
+    temporary file and then swapped into place, so a download that starts
+    meanwhile gets the old file or the new one, never half of one (two
+    exports of one notebook at once used to write the same file)."""
+    if fmt not in FORMATS:
+        raise ValueError(f"unknown format {fmt}")
+    final = out_dir / export_file_name(notebook.label, fmt)
+    partial = out_dir / f".{final.name}.{uuid.uuid4().hex}.part"
+    try:
+        if fmt == "md":
+            export_markdown(db, notebook, partial)
+        elif fmt == "epub":
+            export_epub(db, notebook, partial, edition=edition)
+        else:
+            (export_html if fmt == "html" else export_pdf)(db, notebook, partial)
+        os.replace(partial, final)
+    finally:
+        partial.unlink(missing_ok=True)
+    return final
 
 
 def export_markdown(db: Session, notebook: Notebook, out_path: Path) -> Path:
