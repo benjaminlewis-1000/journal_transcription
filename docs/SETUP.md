@@ -241,7 +241,11 @@ ssh -L 5173:localhost:5173 <this-host>
 ```
 
 Without it, a frontend change goes live with
-`docker compose up -d --build frontend` (about 15–20 seconds). If you had
+`docker compose up -d --build --no-deps frontend` (about 15–20
+seconds). Leave out `--no-deps` and compose builds the api's image too,
+since the frontend depends on the api; whenever `backend/` has changed
+since the last build, it then restarts the api as well, for a few
+seconds of downtime and a cut-off background "Submit batch". If you had
 wired up a dev hostname in Cloudflare/nginx-proxy/Authelia before, remove
 it there; with nothing behind it, it just answers 502.
 

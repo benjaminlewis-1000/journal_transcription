@@ -126,7 +126,8 @@ services:
   #   docker compose --profile dev up -d frontend_dev
   #   then http://localhost:5173 (or an SSH tunnel to that port)
   # Frontend changes otherwise go live with `docker compose up -d --build
-  # frontend`.
+  # --no-deps frontend` (without --no-deps the api's image is built too,
+  # and the api restarted whenever backend/ changed).
   frontend_dev:
     container_name: journal_frontend_dev
     profiles: ["dev"]

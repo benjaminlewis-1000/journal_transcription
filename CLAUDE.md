@@ -296,7 +296,18 @@ npx tsc --noEmit # type-check only
 ```
 docker compose up -d --build
 docker compose exec api alembic upgrade head
+
+# deploy a frontend change (only the frontend container is rebuilt)
+docker compose up -d --build --no-deps frontend
 ```
+
+Keep the `--no-deps`: the frontend `depends_on` the api, so without it
+compose builds the api image too and, whenever `backend/` changed since
+the last build, recreates `journal_api` (seen twice on 2026-12-29: a few
+seconds of downtime, and a background "Submit batch" cut off partway).
+The api image's own copies matter only for `alembic/` and
+`requirements.txt` (`app/` and `cli/` are bind-mounted); rebuild it on
+purpose when one of those changes.
 
 **A model change that adds a column breaks the live worker the moment
 the file is saved.** The worker runs under `watchfiles` with `app/`
