@@ -18,13 +18,14 @@ file — ask the user for it if you need that context.
 
 ## Open audit findings
 
-`docs/AUDIT_2026-12-15.md` is the working checklist from a full audit
-(data-integrity, isolation, reliability and performance findings, each
-marked with how it was verified). Check it before touching the areas it
-covers. Its reproductions live in `backend/tests/test_audit_2026_12_15.py`
-as strict-xfail tests. A fix makes its test start passing, which fails
-the suite until that test's `@audit(...)` marker is removed and the box
-in the doc is ticked.
+`docs/AUDIT_2026-12-15.md` (#1-#30) and `docs/AUDIT_2026-12-29.md`
+(#31 on) are the working checklists from two full reviews (data-integrity,
+access, reliability and performance findings, each marked with how it was
+verified). Check them before touching the areas they cover. Their
+reproductions live in `backend/tests/test_audit_2026_12_15.py` and
+`test_audit_2026_12_29.py` as strict-xfail tests. A fix makes its test
+start passing, which fails the suite until that test's `@audit(...)`
+marker is removed and the box in the doc is ticked.
 
 ## Planned features
 
