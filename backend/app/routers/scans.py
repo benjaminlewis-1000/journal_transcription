@@ -17,6 +17,7 @@ from app.services.page_image import (
     OriginalMissingError,
     open_original,
     original_size,
+    plain_jpeg_file,
     scan_preview_etag,
     scan_preview_jpeg,
     single_page_crop,
@@ -203,7 +204,11 @@ def get_scan_image(
     headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
     if if_none_match and etag in if_none_match:
         return Response(status_code=304, headers=headers)
-    if scan.rotation == 0 and max_height is None:
+    # The file itself only when it carries no photo metadata: its EXIF (a
+    # phone photo's location, say) went with it, and a browser turns a
+    # picture by its EXIF orientation, so the split line would be drawn on
+    # a turned picture (audit #42). Otherwise it's saved again without.
+    if scan.rotation == 0 and max_height is None and plain_jpeg_file(scan.source_ref):
         return FileResponse(scan.source_ref, headers=headers)
     return Response(scan_preview_jpeg(scan, max_height), media_type="image/jpeg", headers=headers)
 

@@ -570,7 +570,6 @@ def test_a_full_epub_holds_each_page_picture_once(db_session, tmp_path):
     assert len(names) == len(set(names)), sorted({name for name in names if names.count(name) > 1})
 
 
-@audit("#42")
 def test_the_full_size_scan_view_sends_no_photo_metadata(client, db_session, tmp_path):
     project = _project(db_session)
     notebook = _notebook(db_session, project)
@@ -585,6 +584,18 @@ def test_the_full_size_scan_view_sends_no_photo_metadata(client, db_session, tmp
     resp = client.get(f"/projects/{project.id}/scans/{scan.id}/thumbnail", headers=ADMIN)
     _setup(resp.status_code == 200, f"the scan view answered {resp.status_code}")
     assert dict(Image.open(io.BytesIO(resp.content)).getexif()) == {}
+
+
+def test_the_full_size_scan_view_still_sends_a_plain_original_as_it_is(client, db_session, tmp_path):
+    project = _project(db_session)
+    notebook = _notebook(db_session, project)
+    original = tmp_path / "plain.jpg"
+    Image.new("L", (60, 40), 200).save(original, "JPEG")
+    scan = Scan(notebook_id=notebook.id, filename="plain.jpg", source_ref=str(original), file_hash="plain-1")
+    db_session.add(scan)
+    db_session.commit()
+    resp = client.get(f"/projects/{project.id}/scans/{scan.id}/thumbnail", headers=ADMIN)
+    assert resp.content == original.read_bytes()
 
 
 @audit("#43")

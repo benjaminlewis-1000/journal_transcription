@@ -166,13 +166,23 @@ def unchanged_original(page) -> str | None:
         return None
     source = page.scan.source_ref
     with open_original(source) as original:
-        if original.format != "JPEG" or original.mode not in ("RGB", "L"):
+        if not _plain_jpeg(original):
             return None
         if crop.right[0] < original.width:  # render clamps a wider edge to the whole width
             return None
-        if any(key in original.info for key in ("exif", "xmp", "photoshop")):
-            return None
     return source
+
+
+def plain_jpeg_file(source: str) -> bool:
+    """True when the file at `source` may be sent to a browser as it is: a
+    plain JPEG (RGB or greyscale) with no photo metadata. See
+    unchanged_original for why metadata rules it out."""
+    with open_original(source) as original:
+        return _plain_jpeg(original)
+
+
+def _plain_jpeg(original: Image.Image) -> bool:
+    return original.format == "JPEG" and original.mode in ("RGB", "L") and not any(key in original.info for key in ("exif", "xmp", "photoshop"))
 
 
 def page_jpeg(page) -> bytes:
