@@ -598,7 +598,6 @@ def test_the_full_size_scan_view_still_sends_a_plain_original_as_it_is(client, d
     assert resp.content == original.read_bytes()
 
 
-@audit("#43")
 def test_notebooks_are_ordered_by_number_not_as_text(client, db_session):
     project = _project(db_session)
     tenth = _page(db_session, _notebook(db_session, project, "Journal 10"), 0, status="transcribed")
@@ -607,6 +606,18 @@ def test_notebooks_are_ordered_by_number_not_as_text(client, db_session):
     resp = client.get(f"/projects/{project.id}/pages/review-queue", headers=ADMIN)
     _setup(resp.status_code == 200, f"the review queue answered {resp.status_code}")
     assert [item["page_id"] for item in resp.json()] == [second.id, tenth.id]
+
+
+def test_the_notebook_list_and_split_review_order_notebooks_by_number(client, db_session):
+    project = _project(db_session)
+    for label in ("Journal 10", "Journal 2"):
+        notebook = _notebook(db_session, project, label)
+        db_session.add(Scan(notebook_id=notebook.id, filename="s.jpg", source_ref="/x/s.jpg", file_hash=f"h-{label}", is_spread=False, human_reviewed=False, split_score=0.5))
+    db_session.commit()
+    listed = [nb["label"] for nb in client.get(f"/projects/{project.id}/notebooks", headers=ADMIN).json()]
+    queue = client.get(f"/projects/{project.id}/scans/split-queue", headers=ADMIN)
+    _setup(queue.status_code == 200, f"the split queue answered {queue.status_code}")
+    assert (listed, [item["notebook_label"] for item in queue.json()]) == (["Journal 2", "Journal 10"], ["Journal 2", "Journal 10"])
 
 
 # -- D. Performance ------------------------------------------------------

@@ -19,6 +19,7 @@ from app.schemas import (
     PictureBoxIn,
     SetIncludeImage,
 )
+from app.services.naming import natural_sort_key
 from app.services.notebook_pages import (
     notebook_ids_showing,
     notebook_membership_clause,
@@ -445,7 +446,11 @@ def review_queue(
     if notebook_id:
         query = query.filter(notebook_membership_clause(db, notebook_id))
     pages = query.all()
-    pages.sort(key=lambda page: resolve_display_notebook(db, page, project_id, notebook_id)[1:])
+    def reading_order(page):
+        _, label, seq = resolve_display_notebook(db, page, project_id, notebook_id)
+        return natural_sort_key(label), seq  # "Journal 2" before "Journal 10" (audit #43)
+
+    pages.sort(key=reading_order)
 
     # Two small aggregates instead of eager-loading every page's full
     # run/span history (confirmed live, 2026-12-15: that used to take

@@ -5,13 +5,15 @@ from app.auth import CurrentUser, require_project_role
 from app.db import get_db
 from app.models import Notebook, Page
 from app.schemas import NotebookLayoutUpdate, NotebookOut
+from app.services.naming import natural_sort_key
 
 router = APIRouter(prefix="/projects/{project_id}/notebooks", tags=["notebooks"])
 
 
 @router.get("", response_model=list[NotebookOut])
 def list_notebooks(project_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
-    notebooks = db.query(Notebook).filter_by(project_id=project_id).all()
+    # By number, "Journal 2" before "Journal 10" (audit #43); unordered before.
+    notebooks = sorted(db.query(Notebook).filter_by(project_id=project_id), key=lambda nb: natural_sort_key(nb.label))
     reviewed_notebook_ids = {
         row[0]
         for row in db.query(Page.notebook_id)

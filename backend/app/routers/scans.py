@@ -11,6 +11,7 @@ from app.auth import CurrentUser, require_project_role
 from app.db import get_db
 from app.models import Notebook, NotebookPage, OcrRun, Page, PageText, Project, Scan
 from app.schemas import ApproveSplitBody, LayoutFix, RotationFix, SplitFix
+from app.services.naming import natural_sort_key
 from app.services.notebook_pages import close_seq_gaps, insert_seq_for_scan
 from app.services.originals_check import mark_missing
 from app.services.page_image import (
@@ -93,6 +94,11 @@ def split_queue(
         singles_q = singles_q.filter(Scan.notebook_id == notebook_id)
     spreads = spreads_q.order_by(Notebook.sort_key, Scan.split_score.asc()).all()
     singles = singles_q.order_by(Notebook.sort_key, Scan.discovered_at.asc()).all()
+    # Notebooks by number, "Journal 2" before "Journal 10" (audit #43);
+    # stable, so each notebook's own order above stays.
+    by_number = {nb.id: natural_sort_key(nb.label) for nb in db.query(Notebook).filter_by(project_id=project_id)}
+    spreads.sort(key=lambda s: by_number[s.notebook_id])
+    singles.sort(key=lambda s: by_number[s.notebook_id])
 
     return [
         {
