@@ -101,10 +101,9 @@ def test_poll_batches_leaves_a_fresh_in_progress_batch_alone(db_session, tmp_pat
     assert page.status == "submitted"
 
 
-def test_a_collect_that_fails_partway_commits_none_of_it(db_session, tmp_path, monkeypatch):
-    """Audit 2026-12-15 #1: the error handler used to commit whatever the
-    collect had got through, leaving those pages transcribed under a batch
-    still "submitted" -- for the next tick to apply all over again."""
+def _attach_then_fail(db_session, tmp_path, monkeypatch, error):
+    """Collects a one-page batch whose result fails to apply halfway (after
+    attach_transcription has written the page's text), with `error`."""
     from app.services import batch_collect
     from app.services.transcription_results import attach_transcription
 
@@ -123,15 +122,34 @@ def test_a_collect_that_fails_partway_commits_none_of_it(db_session, tmp_path, m
 
     def attach_then_fail(db, pg, run, page_json):
         attach_transcription(db, pg, run, page_json)
-        raise RuntimeError("boom, halfway through")
+        raise error
 
     monkeypatch.setattr(batch_collect, "BatchEngine", Engine)
     monkeypatch.setattr(batch_collect, "attach_transcription", attach_then_fail)
-
     worker.poll_batches(db_session)
-
     db_session.expire_all()
+    return page, batch
+
+
+def test_a_database_error_while_collecting_commits_none_of_it(db_session, tmp_path, monkeypatch):
+    """Audit 2026-12-15 #1: the error handler used to commit whatever the
+    collect had got through, leaving those pages transcribed under a batch
+    still "submitted" -- for the next tick to apply all over again. A
+    database error still fails the whole collect (audit #32 changed this
+    only for a result that can't be applied)."""
+    from sqlalchemy.exc import OperationalError
+
+    page, batch = _attach_then_fail(db_session, tmp_path, monkeypatch, OperationalError("UPDATE", {}, Exception("database is locked")))
     assert (page.status, page.text, batch.status, batch.poll_failures) == ("submitted", None, "submitted", 1)
+
+
+def test_a_result_that_fails_to_apply_costs_only_its_page_with_nothing_half_applied(db_session, tmp_path, monkeypatch):
+    """Audit #32: anything else that goes wrong applying a result is that
+    result's problem. Its page counts a failure and goes back to be sent
+    again, nothing it wrote is kept, and the batch is done, so nothing is
+    applied twice."""
+    page, batch = _attach_then_fail(db_session, tmp_path, monkeypatch, RuntimeError("boom, halfway through"))
+    assert (page.status, page.text, page.transcription_attempts, batch.status, batch.poll_failures) == ("ready", None, 1, "collected", 0)
 
 
 def test_pages_still_missing_after_repeated_downloads_are_sent_back_to_be_resubmitted(db_session, tmp_path, monkeypatch):

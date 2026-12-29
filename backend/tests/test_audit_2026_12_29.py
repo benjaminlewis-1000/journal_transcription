@@ -234,7 +234,6 @@ def _batch_result(page_id, transcription):
     }
 
 
-@audit("#32")
 def test_one_misshapen_batch_result_doesnt_send_the_rest_back(db_session, tmp_path, monkeypatch):
     from app.services import batch_collect
 
@@ -275,6 +274,8 @@ def test_one_misshapen_batch_result_doesnt_send_the_rest_back(db_session, tmp_pa
     statuses = [db_session.get(Page, page.id).status for page in pages]
     assert statuses == ["transcribed", "ready", "transcribed"], statuses
     assert db_session.get(Page, pages[1].id).transcription_attempts == 1
+    # Nothing of the odd result is left half-applied on its page.
+    assert db_session.query(PageText).filter_by(page_id=pages[1].id).count() == 0
     assert db_session.get(Batch, batch.id).status == "collected"
 
 

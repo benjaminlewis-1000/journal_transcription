@@ -5,7 +5,10 @@ remember to trigger collection by hand.
 """
 from __future__ import annotations
 
+import logging
+
 from sqlalchemy import update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.models import Batch, Page, Project, Run
@@ -14,6 +17,8 @@ from app.services.pages_review import ensure_review_cache
 from app.services.pricing import compute_cost
 from app.services.transcribe import BatchEngine
 from app.services.transcription_results import attach_transcription
+
+log = logging.getLogger("journal.batch_collect")
 
 
 def _awaiting(page: Page | None, run: Run) -> bool:
@@ -32,6 +37,23 @@ def db_newest_run(page: Page) -> Run | None:
     from sqlalchemy.orm import object_session
 
     return object_session(page).query(Run).filter_by(page_id=page.id).order_by(Run.created_at.desc()).first()
+
+
+def _apply_result(db: Session, page: Page, run: Run, entry: dict, page_json: dict) -> None:
+    run.raw_json = page_json
+    run.tokens_in = entry["tokens_in"]
+    run.tokens_out = entry["tokens_out"]
+    run.tokens_cache_write = entry["tokens_cache_write"]
+    run.tokens_cache_read = entry["tokens_cache_read"]
+    run.cost = compute_cost(
+        model=run.model,
+        input_tokens=entry["tokens_in"] or 0,
+        output_tokens=entry["tokens_out"] or 0,
+        cache_write_tokens=entry["tokens_cache_write"] or 0,
+        cache_read_tokens=entry["tokens_cache_read"] or 0,
+        batch=True,
+    )
+    attach_transcription(db, page, run, page_json)
 
 
 def collect_batch_results(db: Session, batch: Batch) -> dict:
@@ -86,21 +108,25 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
             record_transcription_failure(page, reason)
             continue
 
-        run.raw_json = page_json
-        run.tokens_in = entry["tokens_in"]
-        run.tokens_out = entry["tokens_out"]
-        run.tokens_cache_write = entry["tokens_cache_write"]
-        run.tokens_cache_read = entry["tokens_cache_read"]
-        run.cost = compute_cost(
-            model=run.model,
-            input_tokens=entry["tokens_in"] or 0,
-            output_tokens=entry["tokens_out"] or 0,
-            cache_write_tokens=entry["tokens_cache_write"] or 0,
-            cache_read_tokens=entry["tokens_cache_read"] or 0,
-            batch=True,
-        )
-
-        attach_transcription(db, page, run, page_json)
+        # Each result in a savepoint of its own: one that is valid JSON but
+        # the wrong shape (an "uncertain" item with no "text", say) makes
+        # attach_transcription raise, and that must cost only its own page.
+        # It used to fail the whole collect, and after a few tries every
+        # page in the batch went back to be sent and paid for again,
+        # results already applied included (audit #32).
+        # A database error isn't this result's fault ("database is locked",
+        # say): it fails the whole collect, as before, for the next tick to
+        # try again with nothing applied, rather than resending a page whose
+        # result was fine.
+        try:
+            with db.begin_nested():
+                _apply_result(db, page, run, entry, page_json)
+        except SQLAlchemyError:
+            raise
+        except Exception as exc:
+            log.warning("batch %s: the result for page %s couldn't be applied: %r", batch.id, page_id, exc)
+            record_transcription_failure(page, f"the transcription came back in a shape that couldn't be used ({type(exc).__name__}: {exc})")
+            continue
         transcribed_pages.append(page)
         collected += 1
 
