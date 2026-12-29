@@ -3,12 +3,12 @@ import re
 from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
-from sqlalchemy import case, func, or_, update
+from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from app.timeutil import utcnow
 from app.auth import CurrentUser, get_current_user, project_roles, require_admin, require_credential_owner, require_project_role, visible_project_ids
-from app.db import get_db
+from app.db import get_db, lock_for_writing
 from app.models import IngestRun, Notebook, Page, Project, ProjectMember, User
 from app.schemas import ProjectCreate, ProjectOut, ProjectUpdate
 from app.services.ingest_run import run_ingest_tracked, running_ingest
@@ -81,7 +81,7 @@ def create_project(body: ProjectCreate, current: CurrentUser = Depends(require_a
     _check_source(body.source_type, body.source_path_or_folder_id)
     # A fast double-click made two (audit #38). The write lock first, so
     # two requests at the same instant can't both find no such project.
-    db.execute(update(User).where(User.id == current.user.id).values(id=User.id).execution_options(synchronize_session=False))
+    lock_for_writing(db, User.display_name, current.user.id)
     if db.query(Project).filter_by(name=body.name, credential_owner_id=current.user.id).first() is not None:
         db.rollback()
         raise HTTPException(status_code=409, detail=f"You already have a project called {body.name}.")
@@ -175,7 +175,7 @@ def trigger_ingest(
     # One at a time (audit #26: a double-click started two, downloading
     # everything twice). Locked first, so two clicks at the same instant
     # can't both find none running.
-    db.execute(update(Project).where(Project.id == project_id).values(name=Project.name).execution_options(synchronize_session=False))
+    lock_for_writing(db, Project.name, project_id)
     running = running_ingest(db, project_id)
     if running is not None:
         db.commit()

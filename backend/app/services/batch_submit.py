@@ -32,6 +32,7 @@ from sqlalchemy import case, or_, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from app.db import rollback_quietly
 from app.timeutil import utcnow
 from app.config import get_settings
 from app.models import Batch, CliCallLog, Notebook, Page, Project, Run, Scan
@@ -640,10 +641,7 @@ def _cli_failure_reason(exc: Exception) -> str:
 
 
 def _rollback(db: Session) -> None:
-    try:
-        db.rollback()
-    except Exception:
-        log.exception("rollback failed")
+    rollback_quietly(db, log, "a submission's session")
 
 
 def _set_cli_failures_in_a_row(owner_id: str | None, count: int) -> None:

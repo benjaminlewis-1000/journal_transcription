@@ -7,10 +7,11 @@ from __future__ import annotations
 
 import logging
 
-from sqlalchemy import update
+
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
+from app.db import lock_for_writing
 from app.models import Batch, Page, Project, Run
 from app.services.batch_submit import record_transcription_failure
 from app.services.pages_review import ensure_review_cache
@@ -83,7 +84,7 @@ def collect_batch_results(db: Session, batch: Batch) -> dict:
     # worker's, or a click on Collect -- may have applied these results
     # while this one was downloading them (audit #26). Applying them twice
     # would add every flag twice.
-    db.execute(update(Batch).where(Batch.id == batch.id).values(status=Batch.status).execution_options(synchronize_session=False))
+    lock_for_writing(db, Batch.status, batch.id)
     db.refresh(batch)
     if batch.status != "submitted":
         db.rollback()

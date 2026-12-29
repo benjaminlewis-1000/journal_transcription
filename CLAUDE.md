@@ -51,8 +51,8 @@ out on). One that can't be settled is re-checked hourly, and its pages
 go back to `ready` by themselves after 29 days, when Anthropic has
 deleted any results. Only a 4xx answer means "nothing was created"
 (`BatchEngine.submit` raises `UploadUnconfirmed` for everything else). And make any new "already running?" or "already
-there?" check take the write lock before it reads (`_lock_page_for_writing`,
-the ingest route) or two requests at the same instant both get "no".
+there?" check take the write lock before it reads (`app.db.lock_for_writing`)
+or two requests at the same instant both get "no".
 
 The worker writes `worker_heartbeat.json` after each pass; the admin
 banner flags it after 15 minutes without one. A new background job should

@@ -17,7 +17,7 @@ from sqlalchemy import or_
 
 from app.timeutil import utcnow
 from app.config import get_settings
-from app.db import SessionLocal
+from app.db import SessionLocal, rollback_quietly
 from app.models import Batch, Notebook, NotebookPage, OcrRun, Page, Project, Scan
 from app.routers.scans import score_pending_scans
 from app.services.originals_check import mark_missing
@@ -47,14 +47,7 @@ _last_original_problems: tuple[int, int] | None = None
 
 
 def _rollback(db) -> None:
-    """Make the session usable again after a failure. A rollback that
-    itself fails (the connection is gone) is logged, not raised: the
-    caller is already handling an error, and the next phase or tick
-    tries again."""
-    try:
-        db.rollback()
-    except Exception:
-        log.exception("rolling back the worker's session failed")
+    rollback_quietly(db, log, "the worker's session")
 
 
 def _fail_batch(db, batch: Batch, reason: str) -> None:
@@ -678,15 +671,14 @@ HEARTBEAT_FILE = "worker_heartbeat.json"
 
 def _record_heartbeat() -> None:
     import json
-    import os
     from datetime import timezone
     from pathlib import Path
 
+    from app.atomic_files import write_atomically
+
     try:
         path = Path(get_settings().journal_data_dir) / HEARTBEAT_FILE
-        tmp = path.with_name(path.name + ".tmp")
-        tmp.write_text(json.dumps({"finished_at": datetime.now(timezone.utc).isoformat()}))
-        os.replace(tmp, path)
+        write_atomically(path, json.dumps({"finished_at": datetime.now(timezone.utc).isoformat()}))
     except Exception:
         log.exception("couldn't record the worker's heartbeat")
 

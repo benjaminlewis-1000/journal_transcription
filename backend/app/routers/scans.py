@@ -4,12 +4,12 @@ from datetime import datetime
 
 from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import FileResponse, Response
-from sqlalchemy import update
+
 from sqlalchemy.orm import Session
 
 from app.timeutil import utcnow
 from app.auth import CurrentUser, require_project_role
-from app.db import get_db
+from app.db import get_db, lock_for_writing
 from app.models import Notebook, NotebookPage, OcrRun, Page, PageText, Project, Scan
 from app.schemas import ApproveSplitBody, LayoutFix, RotationFix, SplitFix
 from app.services.naming import natural_sort_key
@@ -549,12 +549,7 @@ def _write_scores(db: Session, results: list) -> int:
         return 0
     # A write first, so SQLite takes its write lock now and the reads below
     # see the current database (as stitch does).
-    db.execute(
-        update(Scan)
-        .where(Scan.id.in_([row.id for row, _ in results]))
-        .values(split_status=Scan.split_status)
-        .execution_options(synchronize_session=False)
-    )
+    lock_for_writing(db, Scan.split_status, *[row.id for row, _ in results])
     scored = 0
     for row, result in results:
         scan = db.get(Scan, row.id, populate_existing=True)  # as it is now, not as this session last saw it

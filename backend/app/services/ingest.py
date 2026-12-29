@@ -31,6 +31,7 @@ from typing import Callable
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from app.db import lock_for_writing
 from app.timeutil import utcnow
 from app.config import SECRETS_DIR, get_settings
 from app.models import Notebook, NotebookPage, Page, Project, Scan
@@ -206,9 +207,7 @@ class _Writer:
         # below sees the current database: another ingest (the worker's,
         # or one started from the app) may have recorded the same file
         # while this one was downloading. Stitch does the same.
-        db.execute(
-            update(Project).where(Project.id == self.project.id).values(name=Project.name).execution_options(synchronize_session=False)
-        )
+        lock_for_writing(db, Project.name, self.project.id)
         for item in batch:
             if isinstance(item, _NewScan):
                 self._write_new(item)
