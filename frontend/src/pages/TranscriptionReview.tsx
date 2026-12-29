@@ -44,6 +44,9 @@ const IDLE_MINUTES = IDLE_RELEASE_MS / 60_000;
 // How often a visible window re-checks (and refreshes) its page's lease.
 const LEASE_CHECK_MS = 15_000;
 const IDLE_CHECK_MS = 15_000;
+// How often the queue is fetched again while it's on screen (see
+// keepQueueFresh).
+export const QUEUE_REFRESH_MS = 30_000;
 // The floating save bar's distance from the window's bottom right corner.
 export const SAVE_BAR_INSET = 18;
 // How long the idle exit waits for pending saves before giving up and
@@ -1074,14 +1077,14 @@ export default function TranscriptionReview() {
   // the queue (pages may have been reviewed or taken meanwhile). `focus`
   // and `visibilitychange` both fire on a tab switch -- one check is
   // enough.
-  const onReturnRef = useRef<() => void>(() => undefined);
+  const loadQueueRef = useRef<() => void>(() => undefined);
   useEffect(() => {
     let lastReturnAt = 0;
     const onReturn = () => {
       if (document.visibilityState !== "visible" || Date.now() - lastReturnAt < 2_000) return;
       lastReturnAt = Date.now();
       checkHoldRef.current();
-      onReturnRef.current();
+      loadQueueRef.current();
     };
     window.addEventListener("focus", onReturn);
     document.addEventListener("visibilitychange", onReturn);
@@ -1167,18 +1170,11 @@ export default function TranscriptionReview() {
         }
       });
     loadQueue();
-    // Keeps the greyed-out "reserved" state in the queue sidebar
-    // reasonably live -- this is purely cosmetic (see acquirePageLease's
-    // own atomic check for what actually prevents a collision, and its
-    // refusal of a page that's already been reviewed), so a 30s poll is
-    // plenty, plus a refresh whenever this window comes back to the
-    // front. Pages reviewed in this reviewer's other windows in the same
-    // browser drop out immediately (the "reviewed" message).
-    onReturnRef.current = loadQueue;
-    const interval = setInterval(loadQueue, 30_000);
+    // Fetched again while it's on screen (see keepQueueFresh) and whenever
+    // this window comes back to the front.
+    loadQueueRef.current = loadQueue;
     return () => {
-      clearInterval(interval);
-      onReturnRef.current = () => undefined;
+      loadQueueRef.current = () => undefined;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectId]);
@@ -1618,6 +1614,35 @@ export default function TranscriptionReview() {
   );
   const canMarkReviewed = openFlags.length === 0 && unaddressedDateCandidates.length === 0;
   const pageLost = !!current && lostPage?.pageId === current.page_id;
+
+  // Keeps the queue reasonably fresh while it's on screen: which pages are
+  // reserved (greyed out), and how many are left. Purely cosmetic
+  // (acquirePageLease's own atomic check is what prevents a collision, and
+  // it refuses a page already reviewed), so every QUEUE_REFRESH_MS is
+  // plenty, plus a refresh whenever this window comes back to the front;
+  // pages reviewed in this reviewer's other windows in this browser drop
+  // out at once (the "reviewed" message). Never while the window is
+  // hidden. On a phone the queue is on screen only while its drawer is open
+  // (or there's no page to show): each fetch is the whole queue (220 KB for
+  // 1,500 pages), and fetching it in the background was nearly all the
+  // data a phone used sitting on a page (30 MB an hour, measured
+  // 2026-12-28). A locked page keeps it coming either way: that's how this
+  // window sees the page free again (onQueueLoadedRef).
+  const [phoneQueueOpen, setPhoneQueueOpen] = useState(false);
+  const keepQueueFresh = !isPhone || !current || phoneQueueOpen || pageLost;
+  useEffect(() => {
+    if (!projectId || !keepQueueFresh) return;
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") loadQueueRef.current();
+    }, QUEUE_REFRESH_MS);
+    return () => clearInterval(interval);
+  }, [projectId, keepQueueFresh]);
+  // Opening the phone's queue fetches it then, so it isn't the list from
+  // when the page opened.
+  const onPhoneQueueOpenChange = useCallback((open: boolean) => {
+    setPhoneQueueOpen(open);
+    if (open) loadQueueRef.current();
+  }, []);
 
   // The computer's save bar floats over the bottom right corner of the
   // page; the page leaves room under its end for it, so its last lines
@@ -2207,6 +2232,7 @@ export default function TranscriptionReview() {
         dismissedCandidateLines={dismissedCandidateLines}
         around={around}
         queue={{ count: queue.length, reservedByOthers: reservedByOthers.length, list: queueList(QUEUE_FILL) }}
+        onQueueOpenChange={onPhoneQueueOpenChange}
         modelBadge={
           current.model && (
             <Badge size="sm" variant="light" color={modelColor(current.model)}>

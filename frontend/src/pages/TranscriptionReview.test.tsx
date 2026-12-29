@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import TranscriptionReview, { IDLE_RELEASE_MS, neighborPlacement, SAVE_BAR_INSET } from "./TranscriptionReview";
+import TranscriptionReview, { IDLE_RELEASE_MS, neighborPlacement, QUEUE_REFRESH_MS, SAVE_BAR_INSET } from "./TranscriptionReview";
 import { api, ReviewFlag, ReviewPage } from "../api/client";
 import { theme } from "../theme";
 
@@ -52,6 +52,14 @@ function renderReview() {
 async function openQueuePage(idPattern: RegExp) {
   fireEvent.click(await screen.findByText(idPattern));
 }
+
+/** The window going out of view (another tab, the computer locked) or
+ * coming back. `showAgain` undoes it for the next test. */
+function setVisibility(state: "visible" | "hidden") {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  fireEvent(document, new Event("visibilitychange"));
+}
+const showAgain = () => Reflect.deleteProperty(document, "visibilityState");
 
 describe("TranscriptionReview", () => {
   // Every test gets a free, unleased page by default -- acquirePageLease
@@ -1725,6 +1733,33 @@ describe("TranscriptionReview", () => {
 
     expect(await screen.findByText("edited in the other window")).toBeInTheDocument();
     expect(screen.queryByTestId("lost-page-banner")).not.toBeInTheDocument();
+  });
+
+  it("fetches the queue again every 30 s while the window is in view, never while it's hidden, and at once on coming back", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+      renderReview();
+      await screen.findByText("second line");
+      const fetches = () => vi.mocked(api.reviewQueue).mock.calls.length;
+      const start = fetches();
+
+      await vi.advanceTimersByTimeAsync(QUEUE_REFRESH_MS);
+      expect(fetches()).toBe(start + 1);
+
+      setVisibility("hidden");
+      await vi.advanceTimersByTimeAsync(3 * QUEUE_REFRESH_MS);
+      expect(fetches()).toBe(start + 1);
+
+      setVisibility("visible");
+      expect(fetches()).toBe(start + 2);
+      await vi.advanceTimersByTimeAsync(QUEUE_REFRESH_MS);
+      expect(fetches()).toBe(start + 3);
+    } finally {
+      showAgain();
+      vi.useRealTimers();
+    }
   });
 
   it("leaves room under the page for the save bar, so the page's end scrolls clear of it, however tall the bar gets", async () => {

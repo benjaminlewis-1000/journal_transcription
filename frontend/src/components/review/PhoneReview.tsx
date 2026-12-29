@@ -351,6 +351,9 @@ export interface PhoneReviewProps {
   dismissedCandidateLines: Set<number>;
   around: PageNeighbors | undefined;
   queue: { count: number; reservedByOthers: number; list: ReactNode };
+  // The queue drawer opening and closing: the screen fetches the queue
+  // only while it's open (see TranscriptionReview's keepQueueFresh).
+  onQueueOpenChange: (open: boolean) => void;
   modelBadge: ReactNode;
   // Why this window can't change the page any more, if it can't.
   lostBanner: ReactNode;
@@ -399,6 +402,12 @@ export const FLASH_MS = 1500;
 export default function PhoneReview(props: PhoneReviewProps) {
   const { lines, flags, natural, pitch } = props;
   const [queueOpen, setQueueOpen] = useState(false);
+  const { onQueueOpenChange } = props;
+  useEffect(() => {
+    if (!queueOpen) return;
+    onQueueOpenChange(true);
+    return () => onQueueOpenChange(false);
+  }, [queueOpen, onQueueOpenChange]);
   const [zoomLineN, setZoomLineN] = useState<number | null>(null);
   const zoomLine = lines.find((l) => l.n === zoomLineN) ?? null;
 

@@ -2,7 +2,7 @@ import { MantineProvider } from "@mantine/core";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import TranscriptionReview from "./TranscriptionReview";
+import TranscriptionReview, { QUEUE_REFRESH_MS } from "./TranscriptionReview";
 import { api, ReviewPage } from "../api/client";
 import { FLASH_MS, PHONE_QUERY, stripBand, zoomScrollFor } from "../components/review/PhoneReview";
 import { lineAt, MAX_PAGE_ZOOM, pinchTo, ZOOM_STEP } from "../components/review/WholePage";
@@ -66,6 +66,14 @@ function pictureLoads(size = NATURAL) {
   Object.defineProperty(probe, "naturalHeight", { value: size.h, configurable: true });
   fireEvent.load(probe);
 }
+
+/** The phone locked, or the browser switched away from, and back. */
+function setVisibility(state: "visible" | "hidden") {
+  Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+  fireEvent(document, new Event("visibilitychange"));
+}
+const showAgain = () => Reflect.deleteProperty(document, "visibilityState");
+const queueFetches = () => vi.mocked(api.reviewQueue).mock.calls.length;
 
 async function openPhonePage(page: ReviewPage = PAGE) {
   vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: page.page_id, open_flags: page.flags.length, model: "claude-sonnet-5-5" }]);
@@ -271,6 +279,119 @@ describe("TranscriptionReview on a phone", () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([]);
     renderReview();
     expect(await screen.findByTestId("phone-review-empty")).toHaveTextContent("Queue (0)");
+  });
+
+  // --- Data: the queue is the whole list (220 KB for 1,500 pages), so a
+  // phone fetches it only while it's on screen.
+
+  it("doesn't fetch the queue in the background while a page is open, only on coming back to the window", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await openPhonePage({ ...PAGE, flags: [] });
+      const start = queueFetches();
+      await vi.advanceTimersByTimeAsync(3 * QUEUE_REFRESH_MS);
+      expect(queueFetches()).toBe(start);
+
+      setVisibility("hidden");
+      setVisibility("visible");
+      expect(queueFetches()).toBe(start + 1);
+    } finally {
+      showAgain();
+      vi.useRealTimers();
+    }
+  });
+
+  it("fetches the queue when its drawer opens, again every 30 s while it's open, and not once it's put away", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await openPhonePage({ ...PAGE, flags: [] });
+      const start = queueFetches();
+      fireEvent.click(screen.getByRole("button", { name: /Queue \(1\)/ }));
+      const drawer = await screen.findByRole("dialog", { name: "Queue (1)" });
+      expect(queueFetches()).toBe(start + 1);
+      await vi.advanceTimersByTimeAsync(QUEUE_REFRESH_MS);
+      expect(queueFetches()).toBe(start + 2);
+      // Never while the phone is locked, even with it open.
+      setVisibility("hidden");
+      await vi.advanceTimersByTimeAsync(2 * QUEUE_REFRESH_MS);
+      expect(queueFetches()).toBe(start + 2);
+      showAgain();
+
+      fireEvent.keyDown(drawer, { key: "Escape" });
+      await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+      await vi.advanceTimersByTimeAsync(3 * QUEUE_REFRESH_MS);
+      expect(queueFetches()).toBe(start + 2);
+      // Opening it again fetches it again.
+      fireEvent.click(screen.getByRole("button", { name: /Queue \(1\)/ }));
+      await screen.findByRole("dialog", { name: "Queue (1)" });
+      expect(queueFetches()).toBe(start + 3);
+    } finally {
+      showAgain();
+      vi.useRealTimers();
+    }
+  });
+
+  it("shows pages taken or reviewed meanwhile when the drawer opens", async () => {
+    await openPhonePage({ ...PAGE, flags: [] });
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg7", open_flags: 2, model: "claude-sonnet-5-5", leased_by: "mom", leased_by_name: "Mom" },
+    ]);
+    fireEvent.click(screen.getByRole("button", { name: /Queue \(1\)/ }));
+    const drawer = await screen.findByRole("dialog");
+    expect(await within(drawer).findByText("Reserved by Mom")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Queue \(2\)/ })).toBeInTheDocument();
+  });
+
+  it("keeps fetching the queue while there's no page to show, and opens one as soon as there is", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue([]);
+      vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+      renderReview();
+      await screen.findByTestId("phone-review-empty");
+      vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" }]);
+      await vi.advanceTimersByTimeAsync(QUEUE_REFRESH_MS);
+      expect(await screen.findByTestId("phone-review")).toBeInTheDocument();
+      // On a page now: no more fetching in the background.
+      const onPage = queueFetches();
+      await vi.advanceTimersByTimeAsync(3 * QUEUE_REFRESH_MS);
+      expect(queueFetches()).toBe(onPage);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps fetching the queue while the page is locked, and takes the page back once the queue shows it free", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await openPhonePage({ ...PAGE, flags: [] });
+      // Someone else takes it; the next lease check finds out.
+      vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5", leased_by: "mom", leased_by_name: "Mom" }]);
+      vi.mocked(api.acquirePageLease).mockRejectedValue(Object.assign(new Error("This page is already being reviewed by Mom."), { status: 409 }));
+      fireEvent.mouseMove(window);
+      await vi.advanceTimersByTimeAsync(20_000);
+      await screen.findByTestId("lost-page-banner");
+
+      const locked = queueFetches();
+      await vi.advanceTimersByTimeAsync(QUEUE_REFRESH_MS);
+      expect(queueFetches()).toBe(locked + 1);
+      expect(screen.getByTestId("lost-page-banner")).toBeInTheDocument();
+
+      // They let it go.
+      vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" }]);
+      vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true });
+      vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [], lines: [{ n: 1, text: "edited by Mom", new_paragraph: true, y: null }] });
+      await vi.advanceTimersByTimeAsync(QUEUE_REFRESH_MS);
+      expect(await screen.findByText("edited by Mom")).toBeInTheDocument();
+      expect(screen.queryByTestId("lost-page-banner")).not.toBeInTheDocument();
+      // Back on it: no more fetching in the background.
+      const back = queueFetches();
+      await vi.advanceTimersByTimeAsync(3 * QUEUE_REFRESH_MS);
+      expect(queueFetches()).toBe(back);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("says so when the page picture can't be loaded", async () => {

@@ -205,7 +205,14 @@ Measured with a 1,492-page queue, drawing every row took the phone 8 s
 to load and the computer 1.3 s per click (it was redrawn with the whole
 screen). Keep its props the same from render to render (`openFromQueue`,
 the `QUEUE_*` styles) so a click elsewhere doesn't draw it again, and
-don't map the whole queue into elements anywhere else.
+don't map the whole queue into elements anywhere else. Each fetch of the
+queue is the whole list (220 KB for 1,500 pages), so it's fetched again
+only while it's on screen (`keepQueueFresh`: always on a computer, on a
+phone while its drawer is open or no page is shown), while the page on
+screen is locked, and on coming back to the window -- never while the
+window is hidden. Fetching it every 30 s in the background was 30 MB an
+hour on a phone sitting on one page. A new background poll should be
+gated the same way.
 
 **Split Review's line moves go through `moveLine`** (`SplitReview.tsx`,
 audit #18): the move shows at once and updates the scan by `scan_id`,
