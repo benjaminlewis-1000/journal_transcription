@@ -4,7 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { Profiler, StrictMode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import TranscriptionReview, { IDLE_RELEASE_MS, neighborPlacement, QUEUE_REFRESH_MS, SAVE_BAR_INSET } from "./TranscriptionReview";
+import TranscriptionReview, { IDLE_RELEASE_MS, QUEUE_REFRESH_MS, SAVE_BAR_INSET } from "./TranscriptionReview";
+import { neighborPlacement } from "../utils/lineSpacing";
 import { api, ReviewFlag, ReviewPage } from "../api/client";
 import { theme } from "../theme";
 

@@ -7,6 +7,7 @@ import { clickedCharIndex } from "../../utils/caret";
 import { FlagChoices, flagGroupColor, flagShowsStruck, LanguageSelect } from "./FlagChoices";
 import { PageBand } from "./PageBand";
 import WholePage from "./WholePage";
+import { groupKey } from "../../utils/flagLayout";
 
 /** The review screen switches to this layout below this width -- the
  * width the rest of the app (Mantine's "sm") treats as a phone. */
@@ -86,7 +87,6 @@ function FlagWord({ group, label, isOpen, onTap }: { group: ReviewFlag[]; label:
   );
 }
 
-const groupKey = (group: ReviewFlag[]) => group.map((f) => f.id).join("+");
 
 /** One flag group where it shows on the page: its line (null for one
  * that matches no line, shown at the top) and the words it's on there

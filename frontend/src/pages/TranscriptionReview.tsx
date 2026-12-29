@@ -21,6 +21,8 @@ import PhoneReview, { PHONE_QUERY } from "../components/review/PhoneReview";
 import PictureBoxEditor from "../components/PictureBoxEditor";
 import { modelColor, QueueItem, QueueList } from "../components/review/QueueList";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
+import { anchorTextForCandidates, computeLineLayouts, groupKey, groupOverlappingFlags, layoutLineFlags, LineLayout } from "../utils/flagLayout";
+import { LINE_HEIGHT_RATIO, LINE_PADDING_BLOCK, MAX_FONT_PX, medianGap, MIN_FONT_PX, neighborPlacement } from "../utils/lineSpacing";
 import { clickedCharIndex } from "../utils/caret";
 import { conflictCode, isLeaseConflict, PageTextSaver, SaveStatus } from "../utils/pageTextSaver";
 import { ReviewChannel, ReviewMessage } from "../utils/reviewChannel";
@@ -86,228 +88,6 @@ const LOST_TITLES: Record<LostKind, string> = {
   stale: "This page was changed somewhere else",
   reviewed: "This page was marked reviewed elsewhere",
 };
-
-
-/** Lays out every flag on a line, not just one: finds each flag's
- * (non-overlapping) position in `lineText` via indexOf, left to right,
- * and returns the text split into plain/flagged segments to render in
- * order. A flag whose text doesn't appear verbatim (e.g. the model's own
- * flag text disagreed with its line text -- confirmed happening in
- * practice, not hypothetical) or that overlaps an earlier match is
- * returned separately in `unlocated` rather than silently dropped --
- * the caller still renders it, just not inline at a text position.
- */
-/** The actual substring to treat as `flag`'s location within `lineText`
- * -- usually `flag.text` itself, but a model's flagged "text" sometimes
- * disagrees with its own line's spelling even when one of its own `alts`
- * matches the line verbatim (confirmed on a real page: text "L.D!",
- * line read "LD!" -- with alts ["LD!", "L.D!"], the *first* alt was the
- * one actually in the line). Falling back through alts here is what lets
- * both inline highlighting and resolving actually find the right spot,
- * instead of the flag silently becoming "unlocated" -- which also meant
- * resolving it was a no-op, since `line.split(flag.text)` never found a
- * separator to split on in the first place.
- */
-function levenshtein(a: string, b: string): number {
-  const dp = Array.from({ length: a.length + 1 }, (_, i) => [i, ...Array(b.length).fill(0)]);
-  for (let j = 0; j <= b.length; j++) dp[0][j] = j;
-  for (let i = 1; i <= a.length; i++) {
-    for (let j = 1; j <= b.length; j++) {
-      dp[i][j] =
-        a[i - 1] === b[j - 1]
-          ? dp[i - 1][j - 1]
-          : 1 + Math.min(dp[i - 1][j], dp[i][j - 1], dp[i - 1][j - 1]);
-    }
-  }
-  return dp[a.length][b.length];
-}
-
-/** Exact-match fallback for when a flag's own spelling (text, or every
- * alt) disagrees with the line's actual spelling -- confirmed on a real
- * page: flag text "Elisabete" (alts ["Elisabete", "Elizabeth"]), line
- * read "Elizabete" -- none of the three match verbatim. Scans the
- * line's words for the closest one by edit distance to flag.text or any
- * alt, within a threshold loose enough to catch a one/two-letter spelling
- * slip but not loose enough to misfire on an unrelated short word.
- */
-function fuzzyAnchorTextFor(lineText: string, flag: ReviewFlag): string | null {
-  const words = lineText.match(/[A-Za-zÀ-ÿ]+/g) ?? [];
-  const candidates = [flag.text, ...flag.alts];
-  let best: { word: string; dist: number } | null = null;
-  for (const word of words) {
-    for (const candidate of candidates) {
-      const dist = levenshtein(word.toLowerCase(), candidate.toLowerCase());
-      const threshold = Math.max(1, Math.floor(candidate.length * 0.3));
-      if (dist <= threshold && (best === null || dist < best.dist)) {
-        best = { word, dist };
-      }
-    }
-  }
-  return best?.word ?? null;
-}
-
-function anchorTextForCandidates(lineText: string, candidates: string[]): string | null {
-  // Longest matching candidate wins, not just the first one found --
-  // confirmed live (2026-12-15): a phrase-level non-English tag
-  // ("Eu gosto machinas") sharing a bbox with the single word it
-  // contains ("machinas", from an older, already-resolved flag) merges
-  // into the same group (see groupOverlappingFlags), and `.find` was
-  // returning whichever candidate happened to come first in the merged
-  // group's flag order -- here, the short word from the oldest flag --
-  // collapsing the whole group's anchor down to just that word instead
-  // of the phrase a human had deliberately tagged.
-  const exactMatches = candidates.filter((c) => lineText.includes(c));
-  if (exactMatches.length) return exactMatches.reduce((longest, c) => (c.length > longest.length ? c : longest));
-  return fuzzyAnchorTextForCandidates(lineText, candidates);
-}
-
-function fuzzyAnchorTextForCandidates(lineText: string, candidates: string[]): string | null {
-  const words = lineText.match(/[A-Za-zÀ-ÿ]+/g) ?? [];
-  let best: { word: string; dist: number } | null = null;
-  for (const word of words) {
-    for (const candidate of candidates) {
-      const dist = levenshtein(word.toLowerCase(), candidate.toLowerCase());
-      const threshold = Math.max(1, Math.floor(candidate.length * 0.3));
-      if (dist <= threshold && (best === null || dist < best.dist)) {
-        best = { word, dist };
-      }
-    }
-  }
-  return best?.word ?? null;
-}
-
-function bboxesOverlap(
-  a: { x0: number; y0: number; x1: number; y1: number },
-  b: { x0: number; y0: number; x1: number; y1: number }
-): boolean {
-  return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
-}
-
-/** Two independent flags (e.g. an "uncertain spelling" flag and a
- * separate "reads awkwardly" flag from the disagreement pass) can both
- * point at the very same word or phrase -- confirmed on a real page,
- * "Funnel Singing" flagged twice over for two different reasons, with
- * the same bbox. Resolving one used to leave the other stranded: its own
- * text/alts described the *pre-edit* wording, which no longer existed
- * anywhere in the line once the first flag's resolution changed it, so
- * it could never be located (or resolved) again. Grouping by bbox overlap
- * lets one popover show every reason and resolve every flag in the group
- * with a single chosen replacement.
- */
-function groupOverlappingFlags(lineFlags: ReviewFlag[]): ReviewFlag[][] {
-  const groups: ReviewFlag[][] = [];
-  for (const flag of lineFlags) {
-    const match = flag.bbox
-      ? groups.find((g) => g.some((other) => other.bbox && bboxesOverlap(flag.bbox!, other.bbox!)))
-      : undefined;
-    if (match) {
-      match.push(flag);
-    } else {
-      groups.push([flag]);
-    }
-  }
-  return groups;
-}
-
-function groupKey(group: ReviewFlag[]): string {
-  return group.map((f) => f.id).join("+");
-}
-
-function layoutLineFlags(
-  lineText: string,
-  lineFlags: ReviewFlag[]
-): { segments: { text: string; group: ReviewFlag[] | null }[]; unlocated: ReviewFlag[][] } {
-  const groups = groupOverlappingFlags(lineFlags);
-  const matches: { start: number; end: number; group: ReviewFlag[] }[] = [];
-  const unlocated: ReviewFlag[][] = [];
-  for (const group of groups) {
-    const candidates = Array.from(new Set(group.flatMap((f) => [f.text, ...f.alts])));
-    const anchor = anchorTextForCandidates(lineText, candidates);
-    const idx = anchor !== null ? lineText.indexOf(anchor) : -1;
-    if (idx === -1) {
-      unlocated.push(group);
-    } else {
-      matches.push({ start: idx, end: idx + anchor!.length, group });
-    }
-  }
-  // Longest-first on a tied start, not just array order -- confirmed
-  // live (2026-12-15): tagging "Eu gosto machinas" as a phrase, when
-  // "machinas" (or an earlier, shorter attempt at the same phrase) was
-  // already flagged starting at the same character, kept losing the
-  // inline slot to whichever flag simply happened to come first in the
-  // flags array (effectively creation order) -- not the one that
-  // actually covers the most text. A human tagging a longer phrase is
-  // always the more useful one to show inline.
-  matches.sort((a, b) => a.start - b.start || b.end - b.start - (a.end - a.start));
-
-  const kept: typeof matches = [];
-  let cursor = 0;
-  for (const m of matches) {
-    if (m.start < cursor) {
-      // Words lying wholly inside words already flagged are about those
-      // same words: one group, one highlight showing both reasons, one
-      // choice settling both. Resolving replaces the group's longest
-      // words found in the line (anchorTextForCandidates), which are the
-      // outer flag's -- the very words highlighted. Confirmed live on
-      // 626fcd61 (2026-12-28): "Because" and "Because he acted totally"
-      // weren't grouped by their boxes (the phrase's was a bad estimate,
-      // two lines down), so "Because" showed as ⚠ not found in a line
-      // plainly holding it. Words only partly overlapping still can't
-      // share one highlight (neither flag's words would be the ones
-      // replaced), so they stay listed after the line.
-      const outer = kept[kept.length - 1];
-      if (outer && m.end <= outer.end) {
-        outer.group = [...outer.group, ...m.group];
-      } else {
-        unlocated.push(m.group);
-      }
-      continue;
-    }
-    kept.push(m);
-    cursor = m.end;
-  }
-
-  const segments: { text: string; group: ReviewFlag[] | null }[] = [];
-  let pos = 0;
-  for (const m of kept) {
-    if (m.start > pos) segments.push({ text: lineText.slice(pos, m.start), group: null });
-    segments.push({ text: lineText.slice(m.start, m.end), group: m.group });
-    pos = m.end;
-  }
-  if (pos < lineText.length) segments.push({ text: lineText.slice(pos), group: null });
-
-  return { segments, unlocated };
-}
-
-// The backend snaps every line's y onto a uniform, real pixel-measured
-// grid (see backend/app/services/pages_review.py's
-// _apply_even_spacing_cadence) -- but that grid's pitch is measured off
-// the *source scan*, and a scan can be a few thousand pixels tall. Scaling
-// the image down to fit a normal browser column width shrinks that same
-// pitch down to just a few rendered pixels -- tighter than even one line
-// of normal-sized text can fit in. A line's position has to stay an exact
-// multiple of that pitch (no per-line adjustment, ever -- an earlier
-// version let an overlong line push itself and everything after it down
-// a little to avoid overlapping, which looked like "the spacing is wrong
-// again" even though the underlying grid never moved). What actually
-// keeps every row exactly on the grid is: text never wraps (see
-// `whiteSpace: "nowrap"` below, so a row is always exactly one line
-// tall regardless of content length -- it scrolls sideways instead), and
-// the font shrinks when the pitch is tight so that one line's own natural
-// height still fits inside its slot.
-const MIN_FONT_PX = 9;
-const MAX_FONT_PX = 14; // matches Mantine's "sm" Text size, the previous fixed size
-const LINE_HEIGHT_RATIO = 1.55; // Mantine's default body line-height multiplier
-const LINE_PADDING_BLOCK = 2;
-
-function medianGap(values: number[]): number | null {
-  if (values.length < 2) return null;
-  const diffs: number[] = [];
-  for (let i = 1; i < values.length; i++) diffs.push(values[i] - values[i - 1]);
-  diffs.sort((a, b) => a - b);
-  const mid = Math.floor(diffs.length / 2);
-  return diffs.length % 2 ? diffs[mid] : (diffs[mid - 1] + diffs[mid]) / 2;
-}
 
 
 function FlagPopover({
@@ -427,7 +207,7 @@ const Line = memo(function Line({
   onDismissCandidate,
 }: {
   line: ReviewLine;
-  layout: { segments: { text: string; group: ReviewFlag[] | null }[]; unlocated: ReviewFlag[][] } | undefined;
+  layout: LineLayout | undefined;
   isEditing: boolean;
   top: number | null;
   fontSizePx: number;
@@ -772,26 +552,6 @@ function SaveStatusIndicator({
   }
 }
 
-// Where the neighbouring pages' words go (see NeighborLine): one line-gap
-// above the first line and below the last, as if they were two more
-// lines. If the first line sits too close to the top of the scan for
-// that, `shift` moves the scan and every line down by the difference,
-// keeping the lines level with the scan. `before`/`after` are null when
-// the lines aren't positioned against the scan (no OCR): then the words
-// simply flow before and after them.
-export function neighborPlacement(
-  lineTops: (number | null)[],
-  pitch: number,
-  hasBefore: boolean
-): { shift: number; before: number | null; after: number | null } {
-  const placed = lineTops.filter((top): top is number => top !== null);
-  if (placed.length === 0) return { shift: 0, before: null, after: null };
-  const first = Math.min(...placed);
-  const last = Math.max(...placed);
-  const shift = hasBefore ? Math.max(0, Math.ceil(pitch - first)) : 0;
-  return { shift, before: first + shift - pitch, after: last + shift + pitch };
-}
-
 // The last words of the page before ("before", above the first line) or
 // the first words of the page after ("after", below the last line), laid
 // out like a line but read-only: context for whether the first line
@@ -875,16 +635,7 @@ export default function TranscriptionReview() {
   // the ONE line that actually changed) by resolveFlagGroup and the
   // non-English tagging flow -- rendering a line is a single Map.get(),
   // nothing more.
-  const [lineLayout, setLineLayout] = useState<Map<number, { segments: { text: string; group: ReviewFlag[] | null }[]; unlocated: ReviewFlag[][] }>>(new Map());
-
-  const computeLineLayouts = (lns: ReviewLine[], flgs: ReviewFlag[]) => {
-    const map = new Map<number, { segments: { text: string; group: ReviewFlag[] | null }[]; unlocated: ReviewFlag[][] }>();
-    for (const line of lns) {
-      const lineFlags = flgs.filter((f) => f.line === line.n && f.text !== "");
-      if (lineFlags.length) map.set(line.n, layoutLineFlags(line.text, lineFlags));
-    }
-    return map;
-  };
+  const [lineLayout, setLineLayout] = useState<Map<number, LineLayout>>(new Map());
 
   // Recomputes just one line's entry (its text or its flags actually
   // changed) and patches it into the existing map -- every other line's
