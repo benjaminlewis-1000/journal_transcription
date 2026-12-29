@@ -61,8 +61,19 @@ def _page_progress(db: Session, project_id: str) -> tuple[int, int]:
     return int(done), int(total)
 
 
+def _check_source(source_type: str, source: str) -> None:
+    if source_type == "local":
+        from app.services.ingest import LocalFolderRefused, check_local_folder
+
+        try:
+            check_local_folder(source)
+        except LocalFolderRefused as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+
+
 @router.post("", response_model=ProjectOut)
 def create_project(body: ProjectCreate, current: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
+    _check_source(body.source_type, body.source_path_or_folder_id)
     project = Project(**body.model_dump(), credential_owner_id=current.user.id)
     db.add(project)
     db.flush()
@@ -95,7 +106,10 @@ def update_project(
     project = db.get(Project, project_id)
     if project is None:
         raise HTTPException(status_code=404)
-    for field, value in body.model_dump(exclude_unset=True).items():
+    changes = body.model_dump(exclude_unset=True)
+    if {"source_type", "source_path_or_folder_id"} & changes.keys():
+        _check_source(changes.get("source_type", project.source_type), changes.get("source_path_or_folder_id", project.source_path_or_folder_id))
+    for field, value in changes.items():
         setattr(project, field, value)
     db.commit()
     return _out(project, project_roles(current, [project]))

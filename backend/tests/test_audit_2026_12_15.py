@@ -16,7 +16,7 @@ from app.config import Settings
 from app.models import Batch, Notebook, Page, Project, Run, Scan, Span
 from app.routers.scans import score_pending_scans
 from app.services.page_image import page_picture
-from tests.conftest import TEST_CROP, add_user, auth_headers, write_test_original
+from tests.conftest import TEST_CROP, add_user, auth_headers, write_test_original, local_scans_folder
 
 
 def audit(item: str):
@@ -27,7 +27,7 @@ def _local_project(client, headers, tmp_path, monkeypatch, name="Mission"):
     monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
     resp = client.post(
         "/projects",
-        json={"name": name, "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+        json={"name": name, "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]},
         headers=headers,
     )
     return resp.json()["id"]

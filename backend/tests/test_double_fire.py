@@ -14,7 +14,7 @@ from app.config import Settings
 from app.models import Batch, DateMarker, IngestRun, Notebook, Page, PageText, Project, Run, Scan, Span
 from app.services import batch_collect, batch_submit
 from app.services.batch_submit import SubmitBusy
-from tests.conftest import TEST_CROP, auth_headers
+from tests.conftest import TEST_CROP, auth_headers, local_scans_folder
 from tests.test_worker_batch_auto_submit import _make_project_with_ready_pages
 
 GOOD = {"lines": [{"n": 1, "text": "ok", "new_paragraph": True}], "uncertain": []}
@@ -420,7 +420,7 @@ def _reviewed_page(client, db_session, tmp_path, monkeypatch):
     monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
     headers = auth_headers("root", "journal-admins")
     project_id = client.post(
-        "/projects", json={"name": "M", "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]}, headers=headers
+        "/projects", json={"name": "M", "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]}, headers=headers
     ).json()["id"]
     nb = Notebook(project_id=project_id, label="nb", sort_key="nb")
     db_session.add(nb)
@@ -470,7 +470,7 @@ def test_starting_an_ingest_twice_returns_the_one_already_running(client, db_ses
     monkeypatch.setattr("app.routers.projects.run_ingest_tracked", lambda project_id, run_id: None)  # stays "running"
     headers = auth_headers("root", "journal-admins")
     project_id = client.post(
-        "/projects", json={"name": "M", "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]}, headers=headers
+        "/projects", json={"name": "M", "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]}, headers=headers
     ).json()["id"]
 
     first = client.post(f"/projects/{project_id}/ingest", headers=headers).json()
@@ -485,7 +485,7 @@ def test_an_ingest_that_stopped_partway_shows_as_failed_and_a_new_one_can_start(
     monkeypatch.setattr("app.routers.projects.run_ingest_tracked", lambda project_id, run_id: None)
     headers = auth_headers("root", "journal-admins")
     project_id = client.post(
-        "/projects", json={"name": "M", "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]}, headers=headers
+        "/projects", json={"name": "M", "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]}, headers=headers
     ).json()["id"]
     stuck = IngestRun(project_id=project_id, started_at=datetime.utcnow() - timedelta(hours=1), last_progress_at=datetime.utcnow() - timedelta(minutes=11))
     db_session.add(stuck)

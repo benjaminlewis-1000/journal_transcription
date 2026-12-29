@@ -31,7 +31,7 @@ from typing import Callable
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
-from app.config import get_settings
+from app.config import SECRETS_DIR, get_settings
 from app.models import Notebook, NotebookPage, Page, Project, Scan
 from app.services.naming import group_key, natural_sort_key
 from app.services.notebook_pages import next_notebook_seq
@@ -275,6 +275,26 @@ class _Writer:
             db.flush()
 
 
+class LocalFolderRefused(ValueError):
+    """A local-folder project pointed at a folder it mustn't read."""
+
+
+def check_local_folder(path: str) -> None:
+    """Refuses a folder inside the app's data folder (its database,
+    settings, every project's downloaded originals) or the secrets folder,
+    or one that holds either: ingest reads every folder below the one it's
+    given. Any admin could otherwise point a project at another admin's
+    scans and ingest them (audit #35). Any other folder is allowed."""
+    folder = Path(path).expanduser().resolve()
+    protected = (
+        ("the app's data folder", Path(get_settings().journal_data_dir).expanduser().resolve()),
+        ("the secrets folder", SECRETS_DIR.resolve()),
+    )
+    for what, root in protected:
+        if folder.is_relative_to(root) or root.is_relative_to(folder):
+            raise LocalFolderRefused(f"A local folder can't be inside {what}, or hold it. Put the scans in a folder of their own.")
+
+
 def ingest_local_folder(db: Session, project: Project, on_progress: ProgressCallback | None = None) -> IngestOutcome:
     """Ingest from a local folder source. Originals are read in place and
     never moved; nothing is copied for the local-folder case since the
@@ -284,6 +304,7 @@ def ingest_local_folder(db: Session, project: Project, on_progress: ProgressCall
     A file is read (hashed) again only when its size or modified time
     differs from when it last was (audit #16).
     """
+    check_local_folder(project.source_path_or_folder_id)  # again, for a project saved before the rule
     root = Path(project.source_path_or_folder_id)
     writer = _Writer(db, project)
 

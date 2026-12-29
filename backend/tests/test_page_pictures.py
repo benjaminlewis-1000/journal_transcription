@@ -6,7 +6,7 @@ from PIL import Image
 
 from app.config import Settings
 from app.models import Notebook, Page, PagePicture, PageText, Run, Scan, User
-from tests.conftest import TEST_CROP, auth_headers
+from tests.conftest import TEST_CROP, auth_headers, local_scans_folder
 
 HEADERS = auth_headers("root", "journal-admins")
 
@@ -15,7 +15,7 @@ def _project_with_page(client, db, tmp_path, monkeypatch, name="Mission", status
     monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
     project_id = client.post(
         "/projects",
-        json={"name": name, "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+        json={"name": name, "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]},
         headers=HEADERS,
     ).json()["id"]
     original = tmp_path / f"{name}.jpg"

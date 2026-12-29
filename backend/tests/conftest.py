@@ -100,3 +100,12 @@ def write_test_original(path) -> str:
 
     Image.new("RGB", (40, 60), "white").save(path, "JPEG")
     return str(path)
+
+
+def local_scans_folder(tmp_path):
+    """A folder for a test's local-folder project, beside its tmp_path, not
+    in it: tests use tmp_path as the data folder, and a local folder may
+    not sit inside the data folder or hold it (audit #35)."""
+    folder = tmp_path.parent / f"{tmp_path.name}-scans"
+    folder.mkdir(exist_ok=True)
+    return folder

@@ -12,7 +12,7 @@ from app.models import Notebook, Page, Scan
 from app.routers.scans import score_pending_scans
 from app.services import page_image
 from app.services.page_image import SPINE_FILL_COLOR, PageCrop, page_jpeg, render, single_page_crop, spread_page_crops
-from tests.conftest import auth_headers
+from tests.conftest import auth_headers, local_scans_folder
 
 
 def _spread(width=1000, height=700, spine_x=500, spine_width=20) -> Image.Image:
@@ -92,7 +92,7 @@ def test_changing_the_split_code_does_not_move_an_existing_page(client, db_sessi
     monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
     project_id = client.post(
         "/projects",
-        json={"name": "Mission", "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+        json={"name": "Mission", "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]},
         headers=headers,
     ).json()["id"]
     notebook = Notebook(project_id=project_id, label="nb", sort_key="nb")
@@ -126,7 +126,7 @@ def served_page(client, db_session, tmp_path, monkeypatch):
     monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
     project_id = client.post(
         "/projects",
-        json={"name": "Mission", "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+        json={"name": "Mission", "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]},
         headers=headers,
     ).json()["id"]
     notebook = Notebook(project_id=project_id, label="nb", sort_key="nb")

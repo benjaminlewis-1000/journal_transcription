@@ -12,7 +12,7 @@ from app.models import Notebook, OcrRun, Page, Project, Scan
 from app.services import vision_ocr
 from app.services.vision_ocr import VisionAccountError
 from app.worker import worker
-from tests.conftest import TEST_CROP, add_user, auth_headers
+from tests.conftest import TEST_CROP, add_user, auth_headers, local_scans_folder
 
 OWNER = "admin-a"
 
@@ -201,7 +201,7 @@ def test_failed_pages_lists_pages_vision_gave_up_on_and_retry_requeues_them(clie
     monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
     project_id = client.post(
         "/projects",
-        json={"name": "M", "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+        json={"name": "M", "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]},
         headers=headers,
     ).json()["id"]
     nb = Notebook(project_id=project_id, label="Journal 1", sort_key="1")

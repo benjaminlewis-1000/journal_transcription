@@ -7,7 +7,7 @@ from sqlalchemy.orm import sessionmaker
 from app.models import IngestRun, Notebook, Project
 from app.services.ingest import IngestProgress, ingest_local_folder
 from app.services.ingest_run import run_ingest_tracked
-from tests.conftest import auth_headers
+from tests.conftest import auth_headers, local_scans_folder
 
 
 def _independent_session_factory(db_session):
@@ -41,9 +41,10 @@ def _make_local_project(db, tmp_path, name="p"):
     # files that hash identically would correctly collapse into one
     # scan, which would look like an ingest bug here rather than the
     # dedup working.
-    _write_stable_file(tmp_path / "page_0001.jpg", color=100)
-    _write_stable_file(tmp_path / "page_0002.jpg", color=200)
-    project = Project(name=name, source_type="local", source_path_or_folder_id=str(tmp_path))
+    scans = local_scans_folder(tmp_path)
+    _write_stable_file(scans / "page_0001.jpg", color=100)
+    _write_stable_file(scans / "page_0002.jpg", color=200)
+    project = Project(name=name, source_type="local", source_path_or_folder_id=str(scans))
     db.add(project)
     db.commit()
     return project

@@ -6,7 +6,7 @@ from PIL import Image
 
 from app.models import DateMarker, Notebook, Page, PageText, Project, Run, Scan
 from app.services import export as export_service
-from tests.conftest import TEST_CROP
+from tests.conftest import TEST_CROP, local_scans_folder
 
 
 def _write_test_image(path, color=(200, 150, 100)):
@@ -174,7 +174,7 @@ def test_asking_for_html_or_pdf_says_not_built_yet_instead_of_crashing(client, d
     headers = auth_headers("root", "journal-admins")
     project_id = client.post(
         "/projects",
-        json={"name": "M", "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+        json={"name": "M", "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]},
         headers=headers,
     ).json()["id"]
     notebook = Notebook(project_id=project_id, label="nb", sort_key="nb")

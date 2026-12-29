@@ -3,7 +3,7 @@ context (app/services/page_neighbors.py)."""
 from app.models import Notebook, OcrRun, Page, PageText, Project, Run, Scan
 from app.services.ocr_align import pack_word
 from app.services.page_neighbors import page_neighbors
-from tests.conftest import TEST_CROP, auth_headers
+from tests.conftest import TEST_CROP, auth_headers, local_scans_folder
 
 
 def _notebook(db):
@@ -95,7 +95,7 @@ def test_the_route_answers_for_its_own_project_only(client, db_session, monkeypa
     headers = auth_headers("root", "journal-admins")
     make = lambda name: client.post(  # noqa: E731
         "/projects",
-        json={"name": name, "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+        json={"name": name, "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]},
         headers=headers,
     ).json()["id"]
     mine, other = make("Mine"), make("Other")

@@ -9,14 +9,14 @@ from app.config import Settings
 from app.models import Notebook, Page, Project, Scan
 from app.routers.scans import score_pending_scans
 from app.services import page_image
-from tests.conftest import TEST_CROP, auth_headers
+from tests.conftest import TEST_CROP, auth_headers, local_scans_folder
 
 
 def _make_project(client, headers, tmp_path, monkeypatch):
     monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
     resp = client.post(
         "/projects",
-        json={"name": "Mission", "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+        json={"name": "Mission", "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]},
         headers=headers,
     )
     return resp.json()["id"]

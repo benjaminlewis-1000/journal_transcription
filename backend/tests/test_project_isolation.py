@@ -4,7 +4,7 @@ from PIL import Image
 from app.config import Settings
 from app.models import Batch, Notebook, Page, Project, ProjectMember, Scan, User
 from app.routers.scans import score_pending_scans
-from tests.conftest import TEST_CROP, auth_headers
+from tests.conftest import TEST_CROP, auth_headers, local_scans_folder
 
 
 def _make_project_with_page(db, name, source_path):
@@ -112,7 +112,7 @@ def _two_projects_with_outsider(client, db_session, tmp_path, monkeypatch):
     for name in ("A", "B"):
         resp = client.post(
             "/projects",
-            json={"name": name, "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+            json={"name": name, "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]},
             headers=root,
         )
         ids.append(resp.json()["id"])

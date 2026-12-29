@@ -1,6 +1,6 @@
 from app.config import Settings
 from app.models import Notebook, Page, Scan
-from tests.conftest import TEST_CROP, auth_headers, write_test_original
+from tests.conftest import TEST_CROP, auth_headers, write_test_original, local_scans_folder
 
 
 class _FakeBatchEngine:
@@ -28,7 +28,7 @@ def _patch_engine(monkeypatch, tmp_path):
 def _make_project_with_ready_pages(client, headers, tmp_path, db_session, count, notebook_label="nb", human_reviewed=True):
     project_id = client.post(
         "/projects",
-        json={"name": "Mission", "source_type": "local", "source_path_or_folder_id": str(tmp_path), "languages": ["en"]},
+        json={"name": "Mission", "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]},
         headers=headers,
     ).json()["id"]
     notebook = Notebook(project_id=project_id, label=notebook_label, sort_key=notebook_label, layout="single")

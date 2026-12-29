@@ -335,7 +335,6 @@ def test_the_api_login_check_tells_authelia_which_site(monkeypatch):
     assert sites == [["https:", "", "journal.example.org"], ["https:", "", "other.example.org"]], asked
 
 
-@audit("#35")
 def test_a_local_folder_project_cannot_read_the_apps_own_data(client, db_session, tmp_path, monkeypatch):
     data = _data_dir(tmp_path, monkeypatch)
     (data / "originals" / "someone-elses-project").mkdir(parents=True)
@@ -359,6 +358,22 @@ def test_a_local_folder_project_cannot_read_the_apps_own_data(client, db_session
     assert allowed.status_code == 200, allowed.status_code
     moved = client.patch(f"/projects/{allowed.json()['id']}", json={"source_path_or_folder_id": str(data / "originals")}, headers=ADMIN)
     assert moved.status_code == 400, moved.status_code
+
+
+def test_ingest_refuses_a_local_folder_saved_before_the_rule(db_session, tmp_path, monkeypatch):
+    from app.services.ingest import LocalFolderRefused, ingest_project
+
+    data = _data_dir(tmp_path, monkeypatch)
+    folder = data / "originals" / "someone-elses-project"
+    folder.mkdir(parents=True)
+    Image.new("L", (40, 60), 128).save(folder / "page001.jpg", "JPEG")
+    old = time.time() - 60
+    os.utime(folder / "page001.jpg", (old, old))
+    project = _project(db_session, source=str(folder))
+    db_session.commit()
+    with pytest.raises(LocalFolderRefused):
+        ingest_project(db_session, project)
+    assert db_session.query(Scan).count() == 0
 
 
 @audit("#37")

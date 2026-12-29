@@ -236,12 +236,16 @@ def _per_admin_overrides_path(user_id: str) -> Path:
     return Path(_base_settings().journal_data_dir) / "settings" / f"{user_id}.json"
 
 
+# The secrets volume mount (docker-compose.yml): every credential file.
+SECRETS_DIR = Path("/secrets")
+
+
 def per_admin_secrets_dir(user_id: str) -> Path:
     """Where a given admin's uploaded credential files live -- a
     subdirectory of the same /secrets volume mount every other credential
     already used, just namespaced per admin instead of flat.
     """
-    return Path("/secrets") / user_id
+    return SECRETS_DIR / user_id
 
 
 # Keyed by the overrides file's own path (as a string) rather than a
