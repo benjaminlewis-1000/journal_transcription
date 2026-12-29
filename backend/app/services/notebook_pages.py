@@ -7,7 +7,7 @@ that model's own docstring for why it exists).
 from __future__ import annotations
 
 from sqlalchemy import func, or_, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from app.models import Notebook, NotebookPage, Page, Scan
 
@@ -174,11 +174,23 @@ def pages_with_seq_for_notebook(db: Session, notebook_id: str) -> list[tuple[Pag
     alongside the page rather than reading `page.seq` directly once a
     pointer page might be in the mix.
     """
-    primary = [(p, p.seq) for p in db.query(Page).filter_by(notebook_id=notebook_id).all()]
+    primary = [(p, p.seq) for p in db.query(Page).filter_by(notebook_id=notebook_id).options(*_page_parts()).all()]
     pointer = [
-        (np.page, np.seq) for np in db.query(NotebookPage).filter_by(notebook_id=notebook_id).all()
+        (np.page, np.seq)
+        for np in db.query(NotebookPage).filter_by(notebook_id=notebook_id).options(*_page_parts(NotebookPage.page)).all()
     ]
     return sorted(primary + pointer, key=lambda t: t[1])
+
+
+def _page_parts(via=None) -> list:
+    """What stitch, the reading screen and the exports read from every
+    page -- its text, date markers and pictures -- loaded for all of a
+    notebook's pages at once, one query each, rather than page by page as
+    each is touched (audit #44: stitching the biggest notebook once
+    reviewed took 1,600 queries and 1.3 s, all of it under the write
+    lock). `via`: the relationship the pages are reached through."""
+    parts = (Page.text, Page.date_markers, Page.pictures)
+    return [selectinload(via).selectinload(part) if via is not None else selectinload(part) for part in parts]
 
 
 def notebook_ids_showing(db: Session, page: Page) -> list[str]:

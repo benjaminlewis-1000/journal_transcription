@@ -567,7 +567,6 @@ def _reviewed_notebook(db, project, label, pages):
     return notebook
 
 
-@audit("#44")
 def test_stitching_takes_no_more_queries_for_more_pages(db_session):
     from app.services.stitch import stitch_notebook
 
@@ -580,7 +579,6 @@ def test_stitching_takes_no_more_queries_for_more_pages(db_session):
     assert counts[1] <= counts[0] + 2, f"SELECTs for 3 pages, then 12: {counts}"
 
 
-@audit("#44")
 def test_the_reading_screen_takes_no_more_queries_for_more_pages(client, db_session):
     from app.services.stitch import stitch_notebook
 
