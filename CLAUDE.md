@@ -584,9 +584,13 @@ What does work, confirmed live end-to-end: a normal interactive
 same pattern as the Google credential upload, see
 `POST /admin/settings/claude-credential`. `claude_cli/app.py` stages each
 admin's uploaded file into its own `HOME` before running `claude -p`, and
-always passes `--add-dir /data` -- without it, `claude -p` silently
-declines to read page images outside directories it's been explicitly
-granted, with no error, just an apologetic refusal in `result` text.
+passes `--add-dir` with the picture's own folder (`_picture_folder`: a
+cut picture's per-call folder under `/data/tmp/`, or the project's
+originals folder; audit #36, it used to be all of `/data`) -- without
+it, `claude -p` silently declines to read page images outside
+directories it's been explicitly granted, with no error, just an
+apologetic refusal in `result` text. Its tests are `claude_cli/test_app.py`
+(run from `claude_cli/` with the backend's venv).
 Don't resurrect the setup-token/auth-login automation without first
 confirming Anthropic has fixed one of those two paths.
 

@@ -46,6 +46,7 @@ from pydantic import BaseModel
 app = FastAPI()
 
 SECRETS_ROOT = Path("/secrets")
+DATA_ROOT = Path("/data")
 HOMES_ROOT = Path("/tmp/claude_homes")
 PROJECTS_ROOT = Path("/tmp/claude_projects")
 
@@ -97,17 +98,30 @@ def _clear_session_history(home: Path) -> None:
         cred.write_bytes(saved)
 
 
-def _run_claude(owner_id: str, prompt: str, model: str | None, timeout: int) -> dict:
+def _picture_folder(image_path: str) -> Path:
+    """The one folder claude -p may read for a transcription: the picture's
+    own. A cut picture is alone in a folder of its own under /data/tmp, and
+    an original read in place is in its project's originals folder. It used
+    to be all of /data, the database and the settings files with API keys
+    included (audit #36)."""
+    folder = Path(image_path).resolve().parent
+    if folder.parent not in (DATA_ROOT / "tmp", DATA_ROOT / "originals"):
+        raise HTTPException(status_code=400, detail="The picture must be in /data/tmp/<its folder>/ or /data/originals/<project>/.")
+    return folder
+
+
+def _run_claude(owner_id: str, prompt: str, model: str | None, timeout: int, read_folder: Path | None = None) -> dict:
     home = _home_dir_for(owner_id)
     project_dir = _project_dir_for(owner_id)
     # `claude -p` refuses to read files outside directories it's been
     # explicitly granted (confirmed live: it declined to read a page
     # image under /data with "read permission for that path hasn't been
     # granted" rather than erroring or prompting, since -p has no TTY to
-    # prompt on) -- /data is this container's whole page-image mount
-    # (see docker-compose.yml), so grant it wholesale rather than
-    # per-page.
-    cmd = ["claude", "-p", prompt, "--output-format", "json", "--add-dir", "/data"]
+    # prompt on), so the picture's folder is granted -- that one only
+    # (`_picture_folder`).
+    cmd = ["claude", "-p", prompt, "--output-format", "json"]
+    if read_folder is not None:
+        cmd += ["--add-dir", str(read_folder)]
     if model:
         cmd += ["--model", model]
     env = {**os.environ, "HOME": str(home)}
@@ -127,7 +141,7 @@ class TranscribeIn(BaseModel):
 
 @app.post("/transcribe")
 def transcribe(body: TranscribeIn):
-    return _run_claude(body.owner_id, f"{body.prompt}\n\nImage file: {body.image_path}", body.model, timeout=120)
+    return _run_claude(body.owner_id, f"{body.prompt}\n\nImage file: {body.image_path}", body.model, timeout=120, read_folder=_picture_folder(body.image_path))
 
 
 class VerifyIn(BaseModel):

@@ -15,6 +15,7 @@ import base64
 import json
 import os
 import re
+import shutil
 import uuid
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
@@ -314,19 +315,21 @@ def _shared_picture_file(page: PageInput) -> Iterator[str]:
     """claude -p reads the page's picture from a file, inside the
     claude_cli container -- which mounts the same data volume (read-only).
     An original that is the picture is used where it is; otherwise the
-    picture goes in a file under the data dir's tmp/ (there at the same
-    path), deleted once the call returns."""
+    picture goes in a folder of its own under the data dir's tmp/ (there
+    at the same path), removed once the call returns. claude -p may read
+    only the picture's folder (claude_cli's `--add-dir`), so a folder of
+    its own means this one picture, not other pages' (audit #36)."""
     if page.file_path is not None:
         yield page.file_path
         return
-    tmp_dir = Path(get_settings().journal_data_dir) / "tmp"
-    tmp_dir.mkdir(parents=True, exist_ok=True)
-    path = tmp_dir / f"{page.page_id}-{uuid.uuid4().hex}.jpg"
+    folder = Path(get_settings().journal_data_dir) / "tmp" / uuid.uuid4().hex
+    folder.mkdir(parents=True)
+    path = folder / f"{page.page_id}.jpg"
     path.write_bytes(page.jpeg)
     try:
         yield str(path)
     finally:
-        path.unlink(missing_ok=True)
+        shutil.rmtree(folder, ignore_errors=True)
 
 
 class CliEngine:

@@ -17,6 +17,7 @@ import os
 import time
 import zipfile
 from datetime import date
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
@@ -374,6 +375,19 @@ def test_ingest_refuses_a_local_folder_saved_before_the_rule(db_session, tmp_pat
     with pytest.raises(LocalFolderRefused):
         ingest_project(db_session, project)
     assert db_session.query(Scan).count() == 0
+
+
+def test_a_cut_picture_for_claude_p_sits_alone_in_a_folder_of_its_own(tmp_path, monkeypatch):
+    """claude -p may read only the picture's folder (claude_cli's --add-dir;
+    audit #36), so that folder must hold this one picture."""
+    from app.services.transcribe import PageInput, _shared_picture_file
+
+    _data_dir(tmp_path, monkeypatch)
+    with _shared_picture_file(PageInput(page_id="p1", jpeg=b"one", languages=[])) as path, _shared_picture_file(PageInput(page_id="p2", jpeg=b"two", languages=[])) as other:
+        folder = Path(path).parent
+        assert [f.name for f in folder.iterdir()] == ["p1.jpg"]
+        assert Path(other).parent != folder
+    assert not folder.exists()
 
 
 def test_an_export_stays_in_the_exports_folder(client, db_session, tmp_path, monkeypatch):
