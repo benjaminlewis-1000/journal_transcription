@@ -258,6 +258,8 @@ python -m cli auth google   # one-time OAuth consent flow (GOOGLE_AUTH_MODE=oaut
 # tests
 pytest                      # all tests
 pytest tests/test_stitch.py -k idempotent   # one test by name
+scripts/test_in_image.sh    # the same tests on production's Python 3.12 / SQLite
+                            # (a throwaway container of the api image, no network)
 ```
 
 `backend/tests/private/` is git-ignored and holds regression tests built
