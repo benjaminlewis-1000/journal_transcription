@@ -370,7 +370,13 @@ the SPA shell, not `/api/` (it cost ~250 ms on every request, audit #14):
 **the API's own check is the only thing protecting the data**, and
 `tests/test_every_route_requires_login.py` fails if any route but
 `/health` can be reached without it -- every new route must sit behind
-`get_current_user` (usually via `require_project_role`). The Vite dev
+`get_current_user` (usually via `require_project_role`). That nginx never
+lets a browser keep the shell (a kept copy would skip its login check),
+but lets it keep the hash-named code under `/assets/` for good, on a
+200 or 304 only (never the redirect to login a logged-out request gets),
+and gzips text but not pictures or exports. After changing it, run
+`frontend/scripts/check_nginx.py` (needs Docker), which runs it for real,
+logged in and out. The Vite dev
 server (`frontend_dev`) is local-only, behind the compose `dev` profile --
 don't publish it again. `get_current_user` then maps
 that identity to a `users` row. Inside the app, `project_members` decides

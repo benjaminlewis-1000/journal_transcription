@@ -1,6 +1,33 @@
+# How long a browser may keep the app's code (location /assets/ below):
+# for good, but only a file actually sent (200) or confirmed unchanged
+# (304). Anything else -- above all the redirect to the login page that a
+# logged-out request gets -- is never kept: a kept redirect would send the
+# code file to the login page even after logging in, and the app wouldn't
+# load.
+map $status $assets_cache_control {
+    200     "private, max-age=31536000, immutable";
+    304     "private, max-age=31536000, immutable";
+    default "no-store";
+}
+
 server {
     listen 80;
     server_name _;
+
+    # Compress what's sent, text only: the review queue (220 KB of JSON
+    # for 1,500 pages) goes out as about 37 KB, the app's code (843 KB) as
+    # about 230 KB. Pictures are JPEGs, already compressed, so they're left
+    # as they are (and so are their ETags); exports (Markdown, EPUB) aren't
+    # listed either, so a download still shows its size. Nothing here
+    # streams a response, which compressing would hold back. `any`:
+    # nginx otherwise skips compressing a request that came through a
+    # proxy (one with a Via header), as the Cloudflare tunnel's may.
+    gzip on;
+    gzip_comp_level 5;
+    gzip_min_length 1024;
+    gzip_proxied any;
+    gzip_vary on;
+    gzip_types application/json application/javascript text/javascript text/css text/plain image/svg+xml;
 
     # Re-resolve container names (and, below, ${AUTH_DOMAIN}) at
     # request time via Docker's embedded DNS, rather than once at nginx
@@ -101,10 +128,23 @@ server {
         # redirect, so a signed-out visitor who'd previously loaded the
         # app sees the shell (empty, since every /api/ call then 401s)
         # instead of being bounced to Authelia. Confirmed as the live
-        # explanation for a real report of exactly that. Hashed JS/CSS
-        # bundles under /assets/ are unaffected -- they carry no data of
-        # their own and are fine to cache normally.
+        # explanation for a real report of exactly that. The app's code
+        # has its own location, below.
         add_header Cache-Control "no-store" always;
         try_files $uri $uri/ /index.html;
+    }
+
+    # The app's code and styles. Each build names them by a hash of their
+    # contents, so a browser can keep them for good: a changed file has a
+    # new name, and the shell (never kept, above) always names the current
+    # ones. Until 2026-12-28 they fell under `location /`'s no-store, and a
+    # phone downloaded all 843 KB again every time the app was opened.
+    # Still only sent to someone logged in (auth_request above applies
+    # here too), and `private` keeps them out of Cloudflare's cache. They
+    # hold no data: that comes from /api/, which checks the login itself
+    # on every request. A missing one is a 404, not the shell.
+    location /assets/ {
+        add_header Cache-Control $assets_cache_control always;
+        try_files $uri =404;
     }
 }
