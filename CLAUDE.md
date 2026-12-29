@@ -215,6 +215,20 @@ window is hidden. Fetching it every 30 s in the background was 30 MB an
 hour on a phone sitting on one page. A new background poll should be
 gated the same way.
 
+**The review screen is split by job** (audit #50).
+- `pages/TranscriptionReview.tsx` keeps the state, saves, page
+  reservations, other windows and the idle exit, and hands them to one of
+  two layouts: `components/review/PhoneReview.tsx` or `DesktopReview.tsx`.
+- The line edits are `hooks/review/useLineEdits.ts`, and the queue is
+  `useReviewQueue.ts`.
+- Flag placement and line spacing are `utils/flagLayout.ts` and
+  `utils/lineSpacing.ts`.
+
+A line's row (`ReviewLine.tsx`) is memoized, so every handler it gets must
+be the same function every render. That's why useLineEdits reads state
+through refs. `TranscriptionReview.test.tsx` fails if a click redraws
+more than its own rows, or a keystroke redraws anything.
+
 **Split Review's line moves go through `moveLine`** (`SplitReview.tsx`,
 audit #18): the move shows at once and updates the scan by `scan_id`,
 never by its place in the list (approving shifts every scan up a place
