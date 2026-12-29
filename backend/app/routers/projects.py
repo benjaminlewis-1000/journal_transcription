@@ -11,7 +11,7 @@ from app.auth import CurrentUser, get_current_user, project_roles, require_admin
 from app.db import get_db, lock_for_writing
 from app.models import IngestRun, Notebook, Page, Project, ProjectMember, User
 from app.schemas import ProjectCreate, ProjectOut, ProjectUpdate
-from app.services.ingest_run import run_ingest_tracked, running_ingest
+from app.services.ingest_run import RECENT_CHECK, last_finished_run, run_ingest_tracked, running_ingest, start_run
 from app.services.notebook_pages import project_membership_clause
 from app.services.project_delete import delete_project as delete_project_cascade
 from app.services.project_delete import remove_unused_originals
@@ -160,6 +160,7 @@ def delete_project(
 def trigger_ingest(
     project_id: str,
     background_tasks: BackgroundTasks,
+    if_not_recent: bool = False,
     current: CurrentUser = Depends(require_project_role("owner")),
     db: Session = Depends(get_db),
 ):
@@ -168,21 +169,21 @@ def trigger_ingest(
     its live phase/counts rather than waiting on this request, which
     could otherwise block for as long as the whole folder takes to walk
     and download.
+
+    `if_not_recent`: the projects page asking on opening (audit #45) --
+    skipped, with the last check's id, if one succeeded within
+    RECENT_CHECK. The Ingest button always checks.
     """
     project = db.get(Project, project_id)
     if project is None:
         raise HTTPException(status_code=404)
-    # One at a time (audit #26: a double-click started two, downloading
-    # everything twice). Locked first, so two clicks at the same instant
-    # can't both find none running.
-    lock_for_writing(db, Project.name, project_id)
-    running = running_ingest(db, project_id)
-    if running is not None:
-        db.commit()
-        return {"ingest_run_id": running.id, "already_running": True}
-    run = IngestRun(project_id=project_id, last_progress_at=utcnow())
-    db.add(run)
-    db.commit()
+    if if_not_recent:
+        last = last_finished_run(db, project_id, status="done")
+        if last is not None and utcnow() - last.finished_at < RECENT_CHECK:
+            return {"ingest_run_id": last.id, "skipped": True}
+    run, already_running = start_run(db, project_id)
+    if already_running:
+        return {"ingest_run_id": run.id, "already_running": True}
     background_tasks.add_task(run_ingest_tracked, project_id, run.id)
     return {"ingest_run_id": run.id}
 
@@ -207,8 +208,10 @@ def ingest_status(project_id: str, current: CurrentUser = Depends(require_projec
         "added_count": run.added_count,
         "changed_files": run.changed_files,
         "error": run.error,
-        "started_at": run.started_at.isoformat(),
-        "finished_at": run.finished_at.isoformat() if run.finished_at else None,
+        # UTC, marked so ("Z"): the projects page shows when the last
+        # check was, in the viewer's own timezone.
+        "started_at": run.started_at.isoformat() + "Z",
+        "finished_at": run.finished_at.isoformat() + "Z" if run.finished_at else None,
     }
 
 

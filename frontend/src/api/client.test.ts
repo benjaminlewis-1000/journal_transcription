@@ -82,4 +82,17 @@ describe("request", () => {
     expect(err.status).toBe(403);
     expect(window.location.href).toBe("https://journal.example.com/projects/p1");
   });
+
+  it("asks for a check on opening with if_not_recent, and the Ingest button without it (audit #45)", async () => {
+    const fetchMock = vi.fn().mockImplementation(async () => new Response(JSON.stringify({ ingest_run_id: "r1" }), { status: 200 }));
+    vi.stubGlobal("fetch", fetchMock);
+
+    await api.triggerIngest("p1", { ifNotRecent: true });
+    await api.triggerIngest("p1");
+
+    expect(fetchMock.mock.calls.map(([url, init]) => [url, init?.method])).toEqual([
+      ["/api/projects/p1/ingest?if_not_recent=true", "POST"],
+      ["/api/projects/p1/ingest", "POST"],
+    ]);
+  });
 });

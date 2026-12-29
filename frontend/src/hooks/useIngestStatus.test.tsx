@@ -1,12 +1,12 @@
 import { render, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useIngestStatus } from "./useIngestStatus";
 import { api } from "../api/client";
 
 vi.mock("../api/client");
 
-function Probe({ projectId }: { projectId: string }) {
-  const { status, trigger } = useIngestStatus(projectId);
+function Probe({ projectId, checkOnOpen }: { projectId: string; checkOnOpen?: boolean }) {
+  const { status, trigger } = useIngestStatus(projectId, { checkOnOpen });
   return (
     <div>
       <div data-testid="status">{status ? `${status.status}:${status.phase}` : "none"}</div>
@@ -16,6 +16,8 @@ function Probe({ projectId }: { projectId: string }) {
 }
 
 describe("useIngestStatus", () => {
+  beforeEach(() => sessionStorage.clear());
+
   it("checks for an already-running ingest on mount and keeps polling it to completion", async () => {
     vi.mocked(api.ingestStatus)
       .mockResolvedValueOnce({
@@ -94,5 +96,64 @@ describe("useIngestStatus", () => {
 
     expect(api.triggerIngest).toHaveBeenCalledWith("p1");
     await waitFor(() => expect(getByTestId("status").textContent).toBe("running:adding"));
+  });
+
+  // --- checkOnOpen (audit #45) ---
+
+  it("with checkOnOpen, asks for a check the first time this tab shows the project, then shows it", async () => {
+    vi.mocked(api.triggerIngest).mockResolvedValue({ ingest_run_id: "r2" });
+    vi.mocked(api.ingestStatus).mockResolvedValue({
+      id: "r2",
+      status: "done",
+      phase: "done",
+      total_files: 2,
+      processed_files: 2,
+      added_count: 0,
+      changed_files: [],
+      error: null,
+      started_at: "x",
+      finished_at: "y",
+    });
+
+    const { getByTestId } = render(<Probe projectId="p1" checkOnOpen />);
+
+    await waitFor(() => expect(getByTestId("status").textContent).toBe("done:done"));
+    expect(api.triggerIngest).toHaveBeenCalledWith("p1", { ifNotRecent: true });
+    expect(api.triggerIngest).toHaveBeenCalledTimes(1);
+  });
+
+  it("asks only once per tab for a project, and separately for another", async () => {
+    vi.mocked(api.triggerIngest).mockResolvedValue({ ingest_run_id: "r2", skipped: true });
+    vi.mocked(api.ingestStatus).mockResolvedValue(null);
+
+    render(<Probe projectId="p1" checkOnOpen />).unmount();
+    render(<Probe projectId="p1" checkOnOpen />).unmount();
+    render(<Probe projectId="p2" checkOnOpen />).unmount();
+
+    await waitFor(() => expect(api.triggerIngest).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(api.triggerIngest).mock.calls.map((c) => c[0])).toEqual(["p1", "p2"]);
+  });
+
+  it("still asks when the tab's storage can't be used (the server skips a recent check)", async () => {
+    vi.mocked(api.triggerIngest).mockResolvedValue({ ingest_run_id: "r2", skipped: true });
+    vi.mocked(api.ingestStatus).mockResolvedValue(null);
+    const blocked = vi.spyOn(Storage.prototype, "getItem").mockImplementation(() => {
+      throw new DOMException("blocked", "SecurityError");
+    });
+    try {
+      render(<Probe projectId="p1" checkOnOpen />);
+      await waitFor(() => expect(api.triggerIngest).toHaveBeenCalledWith("p1", { ifNotRecent: true }));
+    } finally {
+      blocked.mockRestore();
+    }
+  });
+
+  it("without checkOnOpen, only reads the status", async () => {
+    vi.mocked(api.ingestStatus).mockResolvedValue(null);
+
+    render(<Probe projectId="p1" />);
+
+    await waitFor(() => expect(api.ingestStatus).toHaveBeenCalledTimes(1));
+    expect(api.triggerIngest).not.toHaveBeenCalled();
   });
 });

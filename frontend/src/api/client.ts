@@ -329,8 +329,13 @@ export const api = {
     request(`/projects/${projectId}?confirm_name=${encodeURIComponent(confirmName)}`, { method: "DELETE" }),
   // Starts ingest in the background and returns right away -- poll
   // ingestStatus() for its live phase/counts rather than waiting on this.
-  triggerIngest: (projectId: string) =>
-    request<{ ingest_run_id: string }>(`/projects/${projectId}/ingest`, { method: "POST" }),
+  // `ifNotRecent`: the projects page asking on opening (audit #45) -- the
+  // server skips it ("skipped") if a check succeeded in the last 10 minutes.
+  triggerIngest: (projectId: string, opts?: { ifNotRecent?: boolean }) =>
+    request<{ ingest_run_id: string; already_running?: boolean; skipped?: boolean }>(
+      `/projects/${projectId}/ingest${opts?.ifNotRecent ? "?if_not_recent=true" : ""}`,
+      { method: "POST" }
+    ),
   ingestStatus: (projectId: string) => request<IngestStatus | null>(`/projects/${projectId}/ingest-status`),
 
   listNotebooks: (projectId: string) => request<Notebook[]>(`/projects/${projectId}/notebooks`),

@@ -148,7 +148,7 @@ export default function App() {
           <SetupStatusBanner />
           <TimezoneReminderBanner timezone={timezone} />
           <Routes>
-            <Route path="/" element={<ProjectList />} />
+            <Route path="/" element={<ProjectList timezone={timezone} />} />
             <Route path="/forbidden" element={<Forbidden />} />
             <Route path="/account" element={<AccountPage />} />
             <Route path="/projects/:projectId/split" element={<SplitReview />} />

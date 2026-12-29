@@ -474,15 +474,15 @@ def _check_originals(db: Session, projects: list[Project]) -> list[SetupIssue]:
 
 
 def _check_ingest_failures(projects: list[Project]) -> list[SetupIssue]:
-    """Project.last_ingest_error is written by the worker's
-    run_auto_discovery on a failed ingest attempt (a Drive API error,
-    typically) and cleared automatically the moment a later tick
-    succeeds -- so this issue disappears on its own once whatever was
-    wrong heals, same as the claude -p credential check above. Before
-    this field existed, an auto-discovery failure only ever reached the
-    worker's own container logs -- the one ingestion path with no human
-    expected to notice it's stuck (unlike a manual "Ingest" click, which
-    already surfaces its own error via /ingest-status).
+    """Project.last_ingest_error is written by a failed check for new
+    scans (a Drive API error, typically) -- the worker's (daily for Drive,
+    every pass for a local folder), the projects page's on opening, or the
+    Ingest button's -- and cleared by the next one that succeeds, so this
+    issue disappears on its own once whatever was wrong heals, same as the
+    claude -p credential check above. Before this field existed, an
+    auto-discovery failure only ever reached the worker's own container
+    logs -- the one ingestion path with no human expected to notice it's
+    stuck.
     """
     issues: list[SetupIssue] = []
     for project in projects:
@@ -491,11 +491,12 @@ def _check_ingest_failures(projects: list[Project]) -> list[SetupIssue]:
                 SetupIssue(
                     id=f"auto_ingest_failing_{project.id}",
                     severity="warning",
-                    title=f"Auto-discovery is failing for '{project.name}'",
+                    title=f"Checking for new scans is failing for '{project.name}'",
                     detail=project.last_ingest_error,
                     steps=[
-                        "Often transient (a Drive API hiccup) -- it'll clear itself the next time the worker's "
-                        "background sync tick succeeds, no action needed.",
+                        "Often transient (a Drive API hiccup) -- it clears itself the next time a check succeeds: "
+                        "the worker tries a Drive folder again an hour after a failure, and Ingest on the projects "
+                        "page checks at once.",
                         "If it keeps failing, check the Drive credential and the folder's sharing permissions.",
                     ],
                 )

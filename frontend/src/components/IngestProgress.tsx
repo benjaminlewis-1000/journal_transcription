@@ -1,6 +1,7 @@
 import { Alert, Progress, Text } from "@mantine/core";
 import { IconAlertTriangle, IconCheck } from "@tabler/icons-react";
 import { IngestStatus } from "../api/client";
+import { formatInTimezone } from "../utils/time";
 
 function phaseLabel(status: IngestStatus): string {
   if (status.phase === "listing") return "Walking through folders...";
@@ -15,12 +16,13 @@ function phaseLabel(status: IngestStatus): string {
 }
 
 /** Renders whatever `useIngestStatus` currently has -- a live phase/count
- * while running, a green summary once done, or a clear error (not just
- * logged server-side) if it failed. `null` renders nothing, not a blank
- * loading state, since "no ingest has ever run for this project" is a
- * normal, common case.
+ * while running, a green summary once done (when, in the viewer's
+ * `timezone` once it's known: with Drive checked once a day, that's worth
+ * seeing), or a clear error (not just logged server-side) if it failed.
+ * `null` renders nothing, not a blank loading state, since "no ingest has
+ * ever run for this project" is a normal, common case.
  */
-export default function IngestProgress({ status }: { status: IngestStatus | null }) {
+export default function IngestProgress({ status, timezone }: { status: IngestStatus | null; timezone?: string | null }) {
   if (!status) return null;
 
   if (status.status === "failed") {
@@ -32,11 +34,13 @@ export default function IngestProgress({ status }: { status: IngestStatus | null
   }
 
   if (status.status === "done") {
+    const when = status.finished_at && timezone ? ` ${formatInTimezone(status.finished_at, timezone)}` : "";
+    const found =
+      status.added_count === 0 ? "nothing new" : `added ${status.added_count} new scan${status.added_count === 1 ? "" : "s"}`;
     return (
       <>
         <Text size="xs" c="green">
-          <IconCheck size={12} style={{ verticalAlign: "middle" }} /> Added {status.added_count} new scan
-          {status.added_count === 1 ? "" : "s"}
+          <IconCheck size={12} style={{ verticalAlign: "middle" }} /> Checked{when}: {found}
         </Text>
         {status.changed_files.length > 0 && (
           <Alert color="yellow" icon={<IconAlertTriangle size={16} />} py={6} mt={4}>

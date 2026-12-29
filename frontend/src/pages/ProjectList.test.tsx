@@ -1,6 +1,6 @@
 import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import ProjectList from "./ProjectList";
 import { api, IngestStatus, Project } from "../api/client";
 import { renderWithProviders } from "../test/renderWithProviders";
@@ -22,12 +22,17 @@ function mockListed(status: IngestStatus | null = null) {
   vi.mocked(api.listProjects).mockResolvedValue([PROJECT]);
   vi.mocked(api.listNotebooks).mockResolvedValue([]);
   vi.mocked(api.ingestStatus).mockResolvedValue(status);
+  // The check every owner's Drive project asks for on opening (audit #45).
+  vi.mocked(api.triggerIngest).mockResolvedValue({ ingest_run_id: "r0", skipped: true });
   // SubmitBatchButton renders nothing when transcription is off --
   // the common default, so most ProjectList tests don't need to care.
   vi.mocked(api.readyCount).mockResolvedValue({ ready: 0, deferred: 0, reviewed_ready: 0, min_pages: 20, transcription_enabled: false });
 }
 
 describe("ProjectList", () => {
+  // The tab's memory of which projects it has asked to check (audit #45).
+  beforeEach(() => sessionStorage.clear());
+
   it("shows an empty state with no projects", async () => {
     vi.mocked(api.listProjects).mockResolvedValue([]);
 
@@ -140,7 +145,7 @@ describe("ProjectList", () => {
     await user.click(screen.getByRole("button", { name: /ingest/i }));
 
     expect(api.triggerIngest).toHaveBeenCalledWith("p1");
-    expect(await screen.findByText(/Added 3 new scans/)).toBeInTheDocument();
+    expect(await screen.findByText(/added 3 new scans/)).toBeInTheDocument();
   });
 
   it("shows a clear error, not a silent failure, when ingest fails", async () => {
@@ -179,7 +184,7 @@ describe("ProjectList", () => {
 
     renderWithProviders(<ProjectList />);
 
-    expect(await screen.findByText(/Added 0 new scans/)).toBeInTheDocument();
+    expect(await screen.findByText(/nothing new/)).toBeInTheDocument();
     expect(screen.getByText(/2 files changed since last ingest/)).toBeInTheDocument();
     expect(screen.getByText(/page_0003\.jpg, page_0007\.jpg/)).toBeInTheDocument();
   });
@@ -203,5 +208,62 @@ describe("ProjectList", () => {
 
     await screen.findByText("Brazil Mission Journals");
     expect(screen.queryByTestId("review-progress")).not.toBeInTheDocument();
+  });
+
+  // --- Opening the page asks for a check of each Drive project (audit #45) ---
+
+  it("asks for a check of an owner's Drive project on opening, once per tab", async () => {
+    mockListed();
+
+    const first = renderWithProviders(<ProjectList />);
+    await waitFor(() => expect(api.triggerIngest).toHaveBeenCalledWith("p1", { ifNotRecent: true }));
+    first.unmount();
+
+    // Coming back to the page (or reloading it) in the same tab.
+    renderWithProviders(<ProjectList />);
+    await waitFor(() => expect(api.ingestStatus).toHaveBeenCalledTimes(2));
+    expect(api.triggerIngest).toHaveBeenCalledTimes(1);
+  });
+
+  it("doesn't ask for editors or viewers, who can't ingest", async () => {
+    for (const my_role of ["editor", "viewer"] as const) {
+      sessionStorage.clear();
+      mockListed();
+      vi.mocked(api.listProjects).mockResolvedValue([{ ...PROJECT, my_role }]);
+
+      const view = renderWithProviders(<ProjectList />);
+      await waitFor(() => expect(api.ingestStatus).toHaveBeenCalled());
+      expect(api.triggerIngest).not.toHaveBeenCalled();
+      view.unmount();
+    }
+  });
+
+  it("doesn't ask for a local folder, which the worker checks every minute anyway", async () => {
+    mockListed();
+    vi.mocked(api.listProjects).mockResolvedValue([{ ...PROJECT, source_type: "local", source_display_name: null }]);
+
+    renderWithProviders(<ProjectList />);
+
+    await waitFor(() => expect(api.ingestStatus).toHaveBeenCalled());
+    expect(api.triggerIngest).not.toHaveBeenCalled();
+  });
+
+  it("says when the project was last checked, in the viewer's own timezone", async () => {
+    mockListed({
+      id: "r1",
+      status: "done",
+      phase: "done",
+      total_files: 1299,
+      processed_files: 1299,
+      added_count: 0,
+      changed_files: [],
+      error: null,
+      started_at: "2026-12-29T20:39:55Z",
+      finished_at: "2026-12-29T20:40:01Z",
+    });
+
+    renderWithProviders(<ProjectList timezone="America/New_York" />);
+
+    expect(await screen.findByText(/Checked Dec 29, 2026, 3:40\sPM: nothing new/)).toBeInTheDocument();
   });
 });

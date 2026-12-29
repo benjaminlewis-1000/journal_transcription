@@ -1,8 +1,8 @@
 """Background worker: checks originals, picks up new scans and scores their
 splits, submits ready pages for transcription and collects the results,
-and runs Vision OCR, all without blocking the UI. Also runs the auto-discovery watcher
-for projects configured with it, picking up new scans as they land —
-e.g. while Grandpa's journals are being scanned.
+and runs Vision OCR, all without blocking the UI. New scans are looked for
+in a Drive folder once a day and in a local folder on every pass (see
+run_auto_discovery).
 
 A separate process from the API (same codebase), started by
 `docker-compose.yml`'s `worker` service.
@@ -27,6 +27,10 @@ logging.basicConfig(level=logging.INFO)
 log = logging.getLogger("journal.worker")
 
 POLL_INTERVAL_SECONDS = 60
+# How often a Drive folder is listed for new scans by the worker itself
+# (audit #45; see run_auto_discovery), and how soon after a failed check.
+DRIVE_CHECK_EVERY = timedelta(hours=24)
+DRIVE_RETRY_AFTER_FAILURE = timedelta(hours=1)
 VISION_OCR_BATCH_SIZE = 20  # per tick, so one slow/failing page can't stall the whole queue indefinitely
 # How many waiting pages a tick reads, fewest tries first: enough for its
 # VISION_OCR_BATCH_SIZE calls with pages skipped on the way, not all of
@@ -122,11 +126,31 @@ def poll_batches(db) -> None:
 
 
 def run_auto_discovery(db) -> None:
-    from datetime import datetime
+    """Looks for new scans: a Drive folder once a day (audit #45), a local
+    folder on every pass.
 
+    Listing the Drive folder took about 6 s and 8 Drive calls (1,299 files
+    in 8 folders, measured 2026-12-29), and new scans come rarely, so the
+    user chose once a day; opening the projects page asks for a check too
+    (trigger_ingest's `if_not_recent`), and the Ingest button checks at
+    once. Each Drive check is an IngestRun, the same as the button's, so
+    the next one is due DRIVE_CHECK_EVERY after the last finished check of
+    any kind, or DRIVE_RETRY_AFTER_FAILURE after a failed one. A local
+    folder costs only a look at file sizes and dates on this machine.
+    """
     from app.services.ingest import ingest_project
 
     for project in db.query(Project).filter_by(archived=False).all():
+        if project.source_type == "drive":
+            try:
+                _check_drive_if_due(db, project)
+            except Exception as exc:
+                db.rollback()  # first: reading project.id needs a usable session
+                log.exception("auto-discovery failed for project %s", project.id)
+                project.last_ingest_error = str(exc) or repr(exc)
+                project.last_ingest_error_at = utcnow()
+                db.commit()
+            continue
         try:
             outcome = ingest_project(db, project)
             if outcome.new_scans:
@@ -151,6 +175,24 @@ def run_auto_discovery(db) -> None:
             project.last_ingest_error = str(exc)
             project.last_ingest_error_at = utcnow()
             db.commit()
+
+
+def _check_drive_if_due(db, project) -> None:
+    """One Drive project's daily check, recorded as an IngestRun (see
+    run_auto_discovery). run_ingest_tracked records its own outcome, the
+    admin banner's error included; skipped while another check runs."""
+    from app.services.ingest_run import last_finished_run, run_ingest_tracked, start_run
+
+    last = last_finished_run(db, project.id)
+    if last is not None:
+        wait = DRIVE_CHECK_EVERY if last.status == "done" else DRIVE_RETRY_AFTER_FAILURE
+        if utcnow() - last.finished_at < wait:
+            return
+    run, already_running = start_run(db, project.id)
+    if already_running:
+        return
+    run_ingest_tracked(project.id, run.id)
+    db.expire_all()  # what that run's own session wrote
 
 
 def run_batch_auto_submit(db) -> None:

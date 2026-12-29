@@ -9,12 +9,15 @@ import { languageName } from "../constants/languages";
 import { useIngestStatus } from "../hooks/useIngestStatus";
 import { canEdit, isOwner, roleOf } from "../utils/projectRole";
 
-function ProjectCard({ project, notebooks }: { project: Project; notebooks: Notebook[] }) {
-  const { status, trigger } = useIngestStatus(project.id);
-  const ingesting = status?.status === "running";
+function ProjectCard({ project, notebooks, timezone }: { project: Project; notebooks: Notebook[]; timezone?: string | null }) {
   // Only what this person's role allows (audit #33): owners ingest and
   // submit, editors review too, viewers read.
   const role = roleOf(project);
+  // A Drive folder is otherwise checked for new scans once a day (audit
+  // #45): opening this page asks for a check too, once per tab, for the
+  // people who can ingest. A local folder is checked every minute anyway.
+  const { status, trigger } = useIngestStatus(project.id, { checkOnOpen: isOwner(role) && project.source_type === "drive" });
+  const ingesting = status?.status === "running";
 
   return (
     <Card withBorder shadow="sm" padding="lg" radius="md">
@@ -63,7 +66,7 @@ function ProjectCard({ project, notebooks }: { project: Project; notebooks: Note
           </Tooltip>
         )}
 
-        <IngestProgress status={status} />
+        <IngestProgress status={status} timezone={timezone} />
 
         {isOwner(role) && <SubmitBatchButton projectId={project.id} />}
 
@@ -114,7 +117,9 @@ function ProjectCard({ project, notebooks }: { project: Project; notebooks: Note
   );
 }
 
-export default function ProjectList() {
+/** `timezone`: the viewer's own (App has it from /me), for when each
+ * project was last checked for new scans. */
+export default function ProjectList({ timezone }: { timezone?: string | null } = {}) {
   const [projects, setProjects] = useState<Project[]>([]);
   const [notebooksByProject, setNotebooksByProject] = useState<Record<string, Notebook[]>>({});
 
@@ -142,7 +147,7 @@ export default function ProjectList() {
       <Title order={2}>Projects</Title>
       <SimpleGrid cols={{ base: 1, sm: 2, lg: 3 }} spacing="lg">
         {projects.map((project) => (
-          <ProjectCard key={project.id} project={project} notebooks={notebooksByProject[project.id] ?? []} />
+          <ProjectCard key={project.id} project={project} notebooks={notebooksByProject[project.id] ?? []} timezone={timezone} />
         ))}
       </SimpleGrid>
     </Stack>

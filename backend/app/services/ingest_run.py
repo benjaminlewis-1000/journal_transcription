@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 
 from app.timeutil import utcnow
-from app.db import SessionLocal
+from app.db import SessionLocal, lock_for_writing
 from app.models import IngestRun, Project
 from app.services.ingest import IngestProgress, ingest_project
 
@@ -30,6 +30,11 @@ log = logging.getLogger("journal.ingest_run")
 # forever (audit #26). The worker's own auto-discovery picks the files up
 # either way.
 STALLED_AFTER = timedelta(minutes=10)
+
+# Opening the app asks for a check of each Drive project (the projects
+# page, once per browser tab -- audit #45), unless one succeeded this
+# recently: two tabs, or a reload, needn't list Drive again.
+RECENT_CHECK = timedelta(minutes=10)
 
 
 def running_ingest(db: Session, project_id: str) -> IngestRun | None:
@@ -53,6 +58,47 @@ def running_ingest(db: Session, project_id: str) -> IngestRun | None:
     db.commit()
     log.warning("ingest run %s for project %s stalled: %s", run.id, project_id, run.error)
     return None
+
+
+def last_finished_run(db: Session, project_id: str, status: str | None = None) -> IngestRun | None:
+    """The project's most recently finished check (`done` or `failed`, or
+    only `status`), whoever started it: the worker's daily one, the
+    projects page on opening, or the Ingest button."""
+    query = db.query(IngestRun).filter(IngestRun.project_id == project_id, IngestRun.finished_at.isnot(None))
+    query = query.filter(IngestRun.status == status) if status else query.filter(IngestRun.status.in_(("done", "failed")))
+    return query.order_by(IngestRun.finished_at.desc()).first()
+
+
+def start_run(db: Session, project_id: str) -> tuple[IngestRun, bool]:
+    """A new `running` IngestRun for the project, committed, or the one
+    already running: (run, already_running). One at a time (audit #26: a
+    double-click started two, downloading everything twice), so the write
+    lock comes first and two callers at the same instant can't both find
+    none running. The caller then runs it with run_ingest_tracked."""
+    lock_for_writing(db, Project.name, project_id)
+    running = running_ingest(db, project_id)
+    if running is not None:
+        db.commit()
+        return running, True
+    run = IngestRun(project_id=project_id, last_progress_at=utcnow())
+    db.add(run)
+    db.commit()
+    return run, False
+
+
+def _record_outcome_on_project(db: Session, project: Project, error: str | None) -> None:
+    """For the admin banner (setup_check._check_ingest_failures): a failed
+    check is shown there until one succeeds. Any check counts, the Ingest
+    button's too: with Drive checked once a day, waiting for the worker's
+    next one to clear it could take a day."""
+    if error is None:
+        if project.last_ingest_error is not None:
+            log.info("checking for new scans works again for project %s", project.name)
+            project.last_ingest_error = None
+            project.last_ingest_error_at = None
+    else:
+        project.last_ingest_error = error[:1000]
+        project.last_ingest_error_at = utcnow()
 
 
 def run_ingest_tracked(project_id: str, run_id: str) -> None:
@@ -104,11 +150,21 @@ def run_ingest_tracked(project_id: str, run_id: str) -> None:
             run.added_count = len(outcome.new_scans)
             run.changed_files = outcome.changed_files
             run.finished_at = utcnow()
+            _record_outcome_on_project(db, project, None)
             db.commit()
+            if outcome.new_scans:
+                log.info("ingested %d new scans for project %s", len(outcome.new_scans), project.name)
+            if outcome.changed_files:
+                log.warning("%d file(s) changed since last ingest for project %s: %s", len(outcome.changed_files), project.name, outcome.changed_files)
         except Exception as exc:
+            # First: a database error leaves the session unusable until
+            # it's rolled back, and the run's own row is what records it.
+            db.rollback()
+            log.exception("checking for new scans failed for project %s", project_id)
             run.status = "failed"
-            run.error = str(exc)
+            run.error = str(exc) or repr(exc)
             run.finished_at = utcnow()
+            _record_outcome_on_project(db, project, run.error)
             db.commit()
     finally:
         db.close()
