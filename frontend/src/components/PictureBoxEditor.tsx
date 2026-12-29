@@ -3,6 +3,7 @@ import { useMediaQuery } from "@mantine/hooks";
 import { notifications } from "@mantine/notifications";
 import { useEffect, useRef, useState } from "react";
 import { api, PictureBox } from "../api/client";
+import { useBackCloses } from "../hooks/useBackCloses";
 import { PHONE_QUERY } from "./review/PhoneReview";
 import { LatestValueSender } from "../utils/latestValueSender";
 
@@ -190,6 +191,8 @@ export default function PictureBoxEditor({
   const close = () => {
     Promise.all(boxes.map((b) => sender.settled(b.id))).finally(onClose);
   };
+  // On a phone or tablet, back closes it (see useBackCloses).
+  useBackCloses(opened && touch, close);
 
   const pct = (value: number, of: number) => `${(value / of) * 100}%`;
   const shown = draft ? [...boxes.filter((b) => b.id !== draft.id), draft] : boxes;

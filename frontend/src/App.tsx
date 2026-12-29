@@ -1,5 +1,5 @@
 import { AppShell, Burger, Group, NavLink as MantineNavLink, Stack, Text } from "@mantine/core";
-import { useDisclosure } from "@mantine/hooks";
+import { useDisclosure, useMediaQuery } from "@mantine/hooks";
 import {
   IconLogout,
   IconNotebook,
@@ -12,7 +12,9 @@ import { NavLink, Route, Routes, useLocation } from "react-router-dom";
 import { api } from "./api/client";
 import SetupStatusBanner from "./components/SetupStatusBanner";
 import TimezoneReminderBanner from "./components/TimezoneReminderBanner";
+import { PHONE_QUERY } from "./components/review/PhoneReview";
 import { SetupStatusProvider } from "./context/SetupStatusContext";
+import { useBackCloses } from "./hooks/useBackCloses";
 import AccountPage from "./pages/AccountPage";
 import AdminPanel from "./pages/AdminPanel";
 import DeferredPages from "./pages/DeferredPages";
@@ -38,6 +40,12 @@ export default function App() {
   // space even on desktop, so the nav collapses to hamburger-only there
   // too instead of permanently reserving 240px the way it does elsewhere.
   const isReviewPage = /^\/projects\/[^/]+\/review$/.test(location.pathname);
+  // On a phone the menu covers the page, and back closes it.
+  const isPhone = useMediaQuery(PHONE_QUERY, false, { getInitialValueInEffect: false });
+  useBackCloses(navOpened && Boolean(isPhone), closeNav);
+  // The narrowest phones (under 400 px) have no room for the name beside
+  // the title.
+  const tooNarrowForName = useMediaQuery("(max-width: 25em)", false, { getInitialValueInEffect: false });
 
   // A route change means the user just navigated -- on mobile the navbar
   // is an overlay drawer (see breakpoint/collapsed below), and leaving it
@@ -67,14 +75,16 @@ export default function App() {
       padding="lg"
     >
       <AppShell.Header>
-        <Group h="100%" px="md" justify="space-between">
-          <Group gap="xs">
+        <Group h="100%" px="md" justify="space-between" wrap="nowrap">
+          <Group gap="xs" wrap="nowrap">
             <Burger opened={navOpened} onClick={toggleNav} hiddenFrom={isReviewPage ? undefined : "sm"} size="sm" />
             <img src="/favicon.svg" alt="" width={24} height={24} />
-            <Text fw={600}>Journal Transcription</Text>
+            <Text fw={600} style={{ whiteSpace: "nowrap" }}>
+              Journal Transcription
+            </Text>
           </Group>
-          {displayName && (
-            <Text size="sm" c="dimmed">
+          {displayName && !tooNarrowForName && (
+            <Text size="sm" c="dimmed" truncate style={{ minWidth: 0 }}>
               {displayName}
             </Text>
           )}

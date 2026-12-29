@@ -1,5 +1,5 @@
 import { MantineProvider } from "@mantine/core";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TranscriptionReview from "./TranscriptionReview";
@@ -7,6 +7,7 @@ import { api, ReviewPage } from "../api/client";
 import { FLASH_MS, PHONE_QUERY, stripBand, zoomScrollFor } from "../components/review/PhoneReview";
 import { lineAt, MAX_PAGE_ZOOM, pinchTo, ZOOM_STEP } from "../components/review/WholePage";
 import { boxInStrip } from "../components/review/PageBand";
+import { backClosesSettled } from "../hooks/useBackCloses";
 import { theme } from "../theme";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
@@ -997,5 +998,222 @@ describe("lineAt", () => {
   });
   it("finds none when no line has a place", () => {
     expect(lineAt(150, lines.map((l) => ({ ...l, y: null })), 100)).toBeNull();
+  });
+});
+
+describe("Back on a phone", () => {
+  beforeEach(async () => {
+    window.matchMedia = ((query: string) => ({
+      matches: query === PHONE_QUERY,
+      media: query,
+      onchange: null,
+      addListener: () => {},
+      removeListener: () => {},
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      dispatchEvent: () => false,
+    })) as typeof window.matchMedia;
+    vi.mocked(api.me).mockResolvedValue({ id: "me", auth_subject: "me", display_name: "Me", is_admin: false, timezone: "UTC" });
+    vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.releasePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.releasePageLeaseBeacon).mockReturnValue(undefined);
+    vi.mocked(api.updatePageText).mockReset();
+    vi.mocked(api.updatePageText).mockResolvedValue({ ok: true });
+    vi.mocked(api.resolveFlag).mockReset();
+    vi.mocked(api.resolveFlag).mockResolvedValue(undefined);
+    vi.mocked(api.createNonEnglishFlag).mockReset();
+    vi.mocked(api.pageNeighbors).mockResolvedValue({ previous: null, next: null });
+    vi.mocked(api.listPictures).mockResolvedValue([]);
+    await settled();
+    // The review screen's own step; the steps panels add copy it.
+    history.pushState({ place: "review" }, "");
+  });
+  afterEach(() => {
+    window.matchMedia = realMatchMedia;
+  });
+
+  const settled = () => waitFor(() => expect(backClosesSettled()).toBe(true), { timeout: 2000 });
+  const marks = (): string[] => (history.state as { openPanels?: string[] } | null)?.openPanels ?? [];
+  const onReviewScreen = () => (history.state as { place?: string } | null)?.place === "review";
+  /** Android's back gesture (an iPhone's swipe from the edge). */
+  const back = async () => {
+    await settled();
+    expect(marks().length).toBeGreaterThan(0); // something is open to close
+    const popped = new Promise<void>((resolve) => window.addEventListener("popstate", () => resolve(), { once: true }));
+    await act(async () => {
+      history.back();
+      await popped;
+    });
+    await settled();
+    expect(onReviewScreen()).toBe(true);
+    expect(screen.getByTestId("phone-review")).toBeInTheDocument();
+  };
+
+  it("adds nothing to history while nothing is open", async () => {
+    const length = history.length;
+    await openPhonePage();
+    await settled();
+    expect(history.length).toBe(length);
+    expect(marks()).toEqual([]);
+  });
+
+  it("closes the queue", async () => {
+    await openPhonePage();
+    await userEvent.setup().click(screen.getByRole("button", { name: /Queue \(1\)/ }));
+    await screen.findByRole("dialog");
+    await back();
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  });
+
+  it("closes a flag's choices, leaving the flag undecided", async () => {
+    await openPhonePage(FLAGGED);
+    await userEvent.setup().click(screen.getByText("wrld"));
+    await screen.findByTestId("flag-sheet-body");
+    await back();
+    await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
+    expect(api.resolveFlag).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "4 flags" })).toBeInTheDocument();
+  });
+
+  it("closes a line's menu", async () => {
+    await openPhonePage();
+    await userEvent.setup().click(screen.getByRole("button", { name: "More for line 2" }));
+    await screen.findByTestId("line-menu");
+    await back();
+    await waitFor(() => expect(screen.queryByTestId("line-menu")).not.toBeInTheDocument());
+  });
+
+  it("closes a zoomed line", async () => {
+    await openPhonePage();
+    await userEvent.setup().click(screen.getByTestId("strip-2"));
+    await screen.findByTestId("strip-2-zoomed");
+    await back();
+    await waitFor(() => expect(screen.queryByTestId("strip-2-zoomed")).not.toBeInTheDocument());
+  });
+
+  it("closes the whole page without going to a line", async () => {
+    await openPhonePage();
+    await userEvent.setup().click(screen.getByRole("button", { name: "Page" }));
+    await screen.findByTestId("whole-page");
+    await back();
+    await waitFor(() => expect(screen.queryByTestId("whole-page")).not.toBeInTheDocument());
+    expect(document.querySelector("[data-flash]")).toBeNull();
+  });
+
+  it("closes the pictures editor", async () => {
+    await openPhonePage();
+    await userEvent.setup().click(screen.getByRole("button", { name: /^Pictures/ }));
+    await screen.findByText("Pictures on this page");
+    await back();
+    await waitFor(() => expect(screen.queryByText("Pictures on this page")).not.toBeInTheDocument());
+  });
+
+  it("finishes the line being typed, saving it as Done does", async () => {
+    await openPhonePage();
+    const user = userEvent.setup();
+    await user.click(screen.getByText("second line"));
+    await user.type(screen.getByRole("textbox", { name: "Line 2" }), " more");
+    await back();
+    expect(screen.queryByRole("textbox", { name: "Line 2" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("typed-2")).toHaveTextContent("second line more");
+    await waitFor(() => expect(vi.mocked(api.updatePageText).mock.lastCall?.[2]).toContainEqual(expect.objectContaining({ n: 2, text: "second line more" })));
+  });
+
+  it("calls off picking a language first, still typing; a second back finishes the line", async () => {
+    await openPhonePage();
+    const user = userEvent.setup();
+    await user.click(screen.getByText("second line"));
+    const box = screen.getByRole("textbox", { name: "Line 2" }) as HTMLTextAreaElement;
+    box.setSelectionRange(7, 11); // "line"
+    await user.click(screen.getByRole("button", { name: /Another language/ }));
+    expect(screen.getByText("Tag “line” as:")).toBeInTheDocument();
+    await settled();
+    expect(marks()).toHaveLength(2);
+    await back();
+    expect(screen.queryByText(/as:/)).not.toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "Line 2" })).toBeInTheDocument();
+    await back();
+    expect(screen.queryByRole("textbox", { name: "Line 2" })).not.toBeInTheDocument();
+    expect(api.createNonEnglishFlag).not.toHaveBeenCalled();
+    expect(marks()).toEqual([]);
+  });
+
+  it("goes from a line's menu to the new line's editor on one step, which back then finishes", async () => {
+    await openPhonePage({ ...PAGE, flags: [] });
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "More for line 2" }));
+    await screen.findByTestId("line-menu");
+    await settled();
+    const length = history.length;
+    await user.click(screen.getByRole("button", { name: "Insert a line above" }));
+    expect(await screen.findByRole("textbox", { name: "Line 1.5" })).toHaveValue("");
+    await settled();
+    expect(history.length).toBe(length);
+    expect(marks()).toHaveLength(1);
+    await back();
+    expect(screen.queryByRole("textbox")).not.toBeInTheDocument();
+    expect(marks()).toEqual([]);
+  });
+
+  it("takes the step off a panel closed by its own button, so back isn't spent on it", async () => {
+    await openPhonePage();
+    const user = userEvent.setup();
+    await user.click(screen.getByTestId("strip-2"));
+    await screen.findByTestId("strip-2-zoomed");
+    await settled();
+    expect(marks()).toHaveLength(1);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("strip-2-zoomed")).not.toBeInTheDocument());
+    await settled();
+    expect(marks()).toEqual([]);
+    expect(onReviewScreen()).toBe(true);
+  });
+
+  it("takes the step off a flag's choices when a choice closes them", async () => {
+    await openPhonePage(FLAGGED);
+    const user = userEvent.setup();
+    await user.click(screen.getByText("wrld"));
+    await user.click(within(await screen.findByTestId("flag-sheet-body")).getByRole("button", { name: "world" }));
+    await user.click(within(screen.getByTestId("flag-sheet-body")).getByRole("button", { name: "Use this" }));
+    await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
+    expect(api.resolveFlag).toHaveBeenCalledTimes(1);
+    await settled();
+    expect(marks()).toEqual([]);
+    expect(onReviewScreen()).toBe(true);
+  });
+
+  it("takes the step off a flag's choices put away because another window took the page", async () => {
+    // The page's lease is checked on a timer from when it opens.
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await openPhonePage(FLAGGED);
+      fireEvent.click(screen.getByText("wrld"));
+      await screen.findByTestId("flag-sheet-body");
+      await settled();
+      expect(marks()).toHaveLength(1);
+      vi.mocked(api.acquirePageLease).mockRejectedValue(Object.assign(new Error("This page is already being reviewed by Mom."), { status: 409 }));
+      fireEvent.mouseMove(window);
+      await vi.advanceTimersByTimeAsync(60_000);
+      await screen.findByTestId("lost-page-banner");
+      await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
+    } finally {
+      vi.useRealTimers();
+    }
+    await settled();
+    expect(marks()).toEqual([]);
+    expect(onReviewScreen()).toBe(true);
+  });
+
+  it("adds nothing to history on a computer, where a flag's choices open beside it", async () => {
+    window.matchMedia = realMatchMedia;
+    const length = history.length;
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    renderReview();
+    await userEvent.setup().click(await screen.findByText("wrld"));
+    await screen.findByRole("button", { name: "world" });
+    await settled();
+    expect(history.length).toBe(length);
+    expect(marks()).toEqual([]);
   });
 });

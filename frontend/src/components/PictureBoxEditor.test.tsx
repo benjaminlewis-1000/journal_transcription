@@ -1,5 +1,6 @@
 import { MantineProvider } from "@mantine/core";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { backClosesSettled } from "../hooks/useBackCloses";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import PictureBoxEditor, { COARSE_POINTER, dragTo, TOUCH_GRAB } from "./PictureBoxEditor";
 import { PHONE_QUERY } from "./review/PhoneReview";
@@ -134,8 +135,17 @@ describe("PictureBoxEditor", () => {
     await waitFor(() => expect(api.updatePicture).toHaveBeenCalledWith("p1", "pg1", { id: "b1", x0: 100, y0: 100, x1: 340, y1: 220 }));
   });
 
+  const settled = () => waitFor(() => expect(backClosesSettled()).toBe(true), { timeout: 2000 });
+  const marks = (): string[] => (history.state as { openPanels?: string[] } | null)?.openPanels ?? [];
+
   it("is small and in a box on a computer, with a mouse-sized corner and ×", async () => {
+    await settled();
+    const length = history.length;
     await openEditor([{ id: "b1", x0: 100, y0: 100, x1: 300, y1: 200 }]);
+    await settled();
+    // Back isn't caught on a computer: no step of its own.
+    expect(history.length).toBe(length);
+    expect(marks()).toEqual([]);
     await screen.findByTestId("picture-box");
     expect(screen.getByRole("dialog").closest("[data-full-screen]")).toBeNull();
     expect(screen.getByTestId("picture-corner-se").style.width).toBe("12px");
@@ -181,6 +191,28 @@ describe("PictureBoxEditor", () => {
         // clear of the top right corner's grab area
         expect(parseFloat(del.style.right)).toBeGreaterThanOrEqual(TOUCH_GRAB / 2);
         expect(screen.getByText(/^Drag a finger across the page/)).toBeInTheDocument();
+      });
+
+      it(`closes on back on ${what}, once its saves are in`, async () => {
+        window.matchMedia = matching(query);
+        await settled();
+        let finishSave: (box: PictureBox) => void = () => undefined;
+        vi.mocked(api.updatePicture).mockImplementation(() => new Promise((resolve) => (finishSave = resolve)));
+        const { overlay, onClose } = await openEditor([{ id: "b1", x0: 100, y0: 100, x1: 300, y1: 200 }]);
+        const box = await screen.findByTestId("picture-box");
+        act(() => drag(box, overlay, [100, 75], [110, 85])); // a move, its save still out
+        await settled();
+        expect(marks()).toHaveLength(1);
+        const popped = new Promise<void>((resolve) => window.addEventListener("popstate", () => resolve(), { once: true }));
+        await act(async () => {
+          history.back();
+          await popped;
+        });
+        expect(onClose).not.toHaveBeenCalled();
+        await act(async () => finishSave({ id: "b1", x0: 120, y0: 120, x1: 320, y1: 220 }));
+        await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+        await settled();
+        expect(marks()).toEqual([]);
       });
     }
   });

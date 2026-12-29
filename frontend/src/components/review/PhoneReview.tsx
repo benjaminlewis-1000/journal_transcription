@@ -2,6 +2,7 @@ import { ActionIcon, Badge, Box, Button, Divider, Drawer, Group, Modal, Stack, S
 import { ReactNode, useEffect, useRef, useState } from "react";
 import type { DateCandidate, DateMarker, PageNeighbor, PageNeighbors, ReviewFlag, ReviewLine } from "../../api/client";
 import { DateChoices, dateChipLook } from "./DateChoices";
+import { useBackCloses } from "../../hooks/useBackCloses";
 import { clickedCharIndex } from "../../utils/caret";
 import { FlagChoices, flagGroupColor, flagShowsStruck, LanguageSelect } from "./FlagChoices";
 import { PageBand } from "./PageBand";
@@ -452,6 +453,21 @@ export default function PhoneReview(props: PhoneReviewProps) {
   // The line whose menu (insert, paragraph, remove, date) is open.
   const [menuLineN, setMenuLineN] = useState<number | null>(null);
   const menuLine = lines.find((l) => l.n === menuLineN) ?? null;
+
+  // Back (Android's gesture, an iPhone's swipe from the edge) closes
+  // whichever of these is open rather than leaving the screen. Back while
+  // typing finishes the line, as Done does (Android's first back only
+  // puts the keyboard away); picking a language for some of its words
+  // goes first.
+  useBackCloses(queueOpen, () => setQueueOpen(false));
+  useBackCloses(active !== null && !props.locked, () => openFlag(null));
+  useBackCloses(menuLine !== null && !props.locked, () => setMenuLineN(null));
+  useBackCloses(zoomLine !== null, () => setZoomLineN(null));
+  useBackCloses(wholePageOpen, () => setWholePageOpen(false));
+  useBackCloses(props.editingLineN !== null, () => {
+    if (props.editingLineN !== null) props.onCommitEdit(props.editingLineN);
+  });
+  useBackCloses(props.langTagPrompt !== null, props.onCancelLangTag);
   const dateOf = (line: ReviewLine) => {
     const marker = props.dateMarkers.find((m) => m.line_n === line.n) ?? null;
     const candidate =

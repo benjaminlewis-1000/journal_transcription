@@ -191,6 +191,14 @@ version bump is automatic), but a new *editor* of page text should send
 version, flags and date markers, computed per request), not
 `text_version`, which misses flag/date changes.
 
+**A panel that covers the page on a phone closes on back** (Android's
+gesture, an iPhone's edge swipe): give it `useBackCloses(opened, close)`
+(`hooks/useBackCloses.ts`), as the review screen's drawers, sheets and
+full-screen views, the picture editor and the app's menu have. It adds a
+marked history step per open panel and takes it off again when the panel
+closes any other way; don't push history entries for panels by hand.
+Only on a phone or touch screen: on a computer back still leaves the page.
+
 **Split Review's line moves go through `moveLine`** (`SplitReview.tsx`,
 audit #18): the move shows at once and updates the scan by `scan_id`,
 never by its place in the list (approving shifts every scan up a place
