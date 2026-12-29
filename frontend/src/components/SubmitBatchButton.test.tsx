@@ -73,6 +73,24 @@ describe("SubmitBatchButton", () => {
     );
   });
 
+  it("says the claude -p pages are being sent, as the button now answers before they go", async () => {
+    vi.mocked(api.readyCount).mockResolvedValue({ ready: 3, deferred: 0, reviewed_ready: 3, min_pages: 20, transcription_enabled: true });
+    vi.mocked(api.submitBatch).mockResolvedValue({ sending: 3, engine: "cli" });
+    const { notifications } = await import("@mantine/notifications");
+
+    const user = userEvent.setup();
+    renderWithProviders(<SubmitBatchButton projectId="p1" />);
+
+    await screen.findByText(/3 pages reviewed/);
+    await user.click(screen.getByRole("button", { name: /submit batch/i }));
+
+    await waitFor(() =>
+      expect(notifications.show).toHaveBeenCalledWith(
+        expect.objectContaining({ message: "Sending 3 pages via claude -p, one at a time. The count here goes down as each one finishes." })
+      )
+    );
+  });
+
   it("polls the ready count periodically instead of only fetching once on mount", async () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     vi.mocked(api.readyCount).mockResolvedValue({ ready: 25, deferred: 0, reviewed_ready: 25, min_pages: 20, transcription_enabled: true });

@@ -404,6 +404,8 @@ export const api = {
     return request<
       | { batches: string[]; pages: number; held?: boolean; min_pages?: number; auto_aged?: boolean }
       | { done: number; skipped: number; pages: number; held?: boolean; min_pages?: number; usage_limit_hit?: boolean }
+      // claude -p: answered at once, the pages sent after (audit #39).
+      | { sending: number; engine: "cli"; held?: undefined }
     >(`/projects/${projectId}/batches/submit${qs ? `?${qs}` : ""}`, { method: "POST" });
   },
 

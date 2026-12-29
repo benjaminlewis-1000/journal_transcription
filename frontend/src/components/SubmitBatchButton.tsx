@@ -79,13 +79,17 @@ export default function SubmitBatchButton({ projectId }: { projectId: string }) 
           return;
         }
         setHeld(null);
-        // Two distinct response shapes depending on the engine actually
-        // used -- "batches" (Batch API, async) vs "done"/"skipped"
-        // (claude -p, already transcribed by the time this resolves).
+        // A response shape per engine: "batches" (the Batch API, async);
+        // "sending" (claude -p: answered at once, the pages sent one at a
+        // time after -- the count above drops as each finishes, from its
+        // own 15 s refresh; audit #39); "done"/"skipped" (claude -p, from an
+        // api older than that).
         const message =
           "batches" in result
             ? `Submitted ${result.pages} page${result.pages === 1 ? "" : "s"} across ${result.batches.length} batch${result.batches.length === 1 ? "" : "es"}`
-            : `Transcribed ${result.done}/${result.pages} page${result.pages === 1 ? "" : "s"} via claude -p${result.skipped ? `, ${result.skipped} skipped` : ""}${result.usage_limit_hit ? " (stopped early: hit Pro usage limit)" : ""}`;
+            : "sending" in result
+              ? `Sending ${result.sending} page${result.sending === 1 ? "" : "s"} via claude -p, one at a time. The count here goes down as each one finishes.`
+              : `Transcribed ${result.done}/${result.pages} page${result.pages === 1 ? "" : "s"} via claude -p${result.skipped ? `, ${result.skipped} skipped` : ""}${result.usage_limit_hit ? " (stopped early: hit Pro usage limit)" : ""}`;
         notifications.show({ message, color: "green" });
         reload();
       })

@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, require_project_role
@@ -6,7 +6,7 @@ from app.config import get_settings
 from app.db import get_db
 from app.models import Batch, Notebook, Page, Project, Scan
 from app.services.batch_collect import collect_batch_results
-from app.services.batch_submit import SubmitBusy, submit_ready_pages, submit_ready_pages_via_cli
+from app.services.batch_submit import SubmitBusy, preview_cli_submission, send_via_cli_in_background, submit_ready_pages
 from app.services.notebook_pages import notebook_membership_clause, project_membership_clause
 from app.services.batch_uploads import resend_unconfirmed
 from app.services.transcribe import TranscriptionDisabledError, UploadUnconfirmed
@@ -70,6 +70,7 @@ def ready_count(project_id: str, notebook_id: str | None = None, current: Curren
 @router.post("/submit")
 def submit_batch(
     project_id: str,
+    background_tasks: BackgroundTasks,
     notebook_id: str | None = None,
     model: str | None = None,
     force: bool = False,
@@ -80,10 +81,12 @@ def submit_batch(
     whichever engine the project's admin has configured
     (`journal_default_engine`) -- the Batch API (async, splitting into
     multiple batches if the 256MB payload cap requires it) or claude -p
-    (synchronous, one real call per page, same as an explicit `cli
-    submit --engine cli` invocation -- no per-call page limit here the
-    way the worker's own automatic tick has, since a human clicking this
-    button is already an explicit, one-off action).
+    (one real call per page, same as an explicit `cli submit --engine cli`
+    invocation -- no per-call page limit here the way the worker's own
+    automatic tick has, since a human clicking this button is already an
+    explicit, one-off action). For claude -p it answers at once with
+    `{"sending": N}` and sends after answering
+    (`batch_submit.send_via_cli_in_background`, audit #39).
 
     The actual gate/threshold/submit logic lives in
     app.services.batch_submit, shared with the CLI and the worker's
@@ -94,7 +97,13 @@ def submit_batch(
     settings = get_settings(project.credential_owner_id)
     try:
         if settings.journal_default_engine == "cli":
-            return submit_ready_pages_via_cli(db, project, notebook_id=notebook_id, model=model, force=force)
+            # Answers at once with what it's sending; the sending happens
+            # after the answer, one page at a time (audit #39: inside the
+            # request it outlasted nginx's 60 s).
+            preview = preview_cli_submission(db, project, notebook_id=notebook_id, force=force)
+            if preview.get("sending"):
+                background_tasks.add_task(send_via_cli_in_background, db.get_bind(), project.id, notebook_id, model, force)
+            return preview
         return submit_ready_pages(db, project, notebook_id=notebook_id, model=model, force=force)
     except TranscriptionDisabledError as exc:
         raise HTTPException(status_code=403, detail=str(exc))

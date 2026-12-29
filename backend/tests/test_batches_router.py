@@ -90,8 +90,9 @@ def test_submit_routes_to_cli_engine_when_thats_the_configured_default(client, d
     resp = client.post(f"/projects/{project_id}/batches/submit", headers=headers)
     assert resp.status_code == 200
     body = resp.json()
-    assert body["done"] == 3
+    assert body["sending"] == 3  # answered at once, sent after (audit #39)
     assert "batches" not in body
+    db_session.expire_all()
     assert db_session.query(Page).filter_by(status="transcribed").count() == 3
     from app.models import Batch
 
@@ -198,3 +199,38 @@ def test_a_page_waiting_past_24h_submits_even_below_the_threshold(client, db_ses
     assert body.get("held") is not True
     assert body["auto_aged"] is True
     assert db_session.query(Page).filter_by(status="submitted").count() == 3
+
+
+def test_submit_with_claude_p_is_refused_at_once_while_another_submission_runs(client, db_session, tmp_path, monkeypatch):
+    from datetime import datetime, timedelta
+
+    from app.models import Project
+
+    _patch_engine(monkeypatch, tmp_path)
+    headers = auth_headers("root", "journal-admins")
+    _enable_transcription(client, headers)
+    client.put("/admin/settings", json={"journal_default_engine": "cli", "batch_min_pages": 1}, headers=headers)
+    project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=2)
+    project = db_session.get(Project, project_id)
+    project.submit_lease_token, project.submit_lease_until = "the worker's", datetime.utcnow() + timedelta(minutes=5)
+    db_session.commit()
+
+    resp = client.post(f"/projects/{project_id}/batches/submit", headers=headers)
+
+    assert resp.status_code == 409
+    db_session.expire_all()
+    assert db_session.query(Page).filter_by(status="ready").count() == 2
+
+
+def test_submit_with_claude_p_and_nothing_ready_sends_nothing(client, db_session, tmp_path, monkeypatch):
+    _patch_engine(monkeypatch, tmp_path)
+    headers = auth_headers("root", "journal-admins")
+    _enable_transcription(client, headers)
+    client.put("/admin/settings", json={"journal_default_engine": "cli", "batch_min_pages": 1}, headers=headers)
+    project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=2, human_reviewed=False)
+    sent = []
+    monkeypatch.setattr("app.routers.batches.send_via_cli_in_background", lambda *a: sent.append(a))
+
+    resp = client.post(f"/projects/{project_id}/batches/submit", headers=headers)
+
+    assert (resp.status_code, resp.json()["pages"], "sending" in resp.json(), sent) == (200, 0, False, [])

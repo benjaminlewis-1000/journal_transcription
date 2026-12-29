@@ -491,7 +491,6 @@ def test_creating_the_same_project_twice_makes_one(client, db_session, tmp_path,
 # -- C. Reliability ------------------------------------------------------
 
 
-@audit("#39")
 def test_submit_with_claude_p_answers_before_sending(client, db_session, tmp_path, monkeypatch):
     """With the cli engine, Submit batch answers with how many pages are
     going and sends them after answering (the test client runs that work

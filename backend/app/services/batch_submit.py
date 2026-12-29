@@ -135,6 +135,14 @@ class SubmitBusy(RuntimeError):
     """Another submission for this project holds its mark right now."""
 
 
+def _busy_text(until: datetime | None) -> str:
+    return (
+        "A submission for this project is already running"
+        + (f" (it frees up by {until:%H:%M} UTC at the latest if it has stopped)" if until else "")
+        + " -- try again once it's done."
+    )
+
+
 class _SubmitLease:
     def __init__(self, db: Session, project_id: str):
         self.db = db
@@ -157,11 +165,7 @@ class _SubmitLease:
         if result.rowcount != 1:
             self.db.rollback()
             until = self.db.query(Project.submit_lease_until).filter(Project.id == self.project_id).scalar()
-            raise SubmitBusy(
-                "A submission for this project is already running"
-                + (f" (it frees up by {until:%H:%M} UTC at the latest if it has stopped)" if until else "")
-                + " -- try again once it's done."
-            )
+            raise SubmitBusy(_busy_text(until))
         self.db.commit()
 
     def renew(self, step: timedelta) -> bool:
@@ -405,6 +409,47 @@ def _submit_batches(db: Session, project: Project, settings, pages: list[Page], 
         "pages": len(pages),
         "auto_aged": aged_past_hold and below_threshold and not force,
     }
+
+
+def preview_cli_submission(db: Session, project: Project, notebook_id: str | None = None, force: bool = False) -> dict:
+    """What "Submit batch" with the cli engine is about to send, checked
+    as submit_ready_pages_via_cli checks it (transcription on, the pages
+    gathered the same way, the submit lease free) but sending nothing, so
+    the button can answer at once and leave the sending to
+    `send_via_cli_in_background` (audit #39). Raises
+    TranscriptionDisabledError or SubmitBusy like the real thing."""
+    settings = get_settings(project.credential_owner_id)
+    require_transcription_enabled(project.credential_owner_id)
+    pages, held, missing_scan_ids = _gather_submittable_pages(db, project, settings, notebook_id=notebook_id, force=force, enforce_min_pages=False)
+    if held is not None:
+        return {"done": 0, "skipped": 0, "missing_scan_ids": missing_scan_ids, **held}
+    until = db.query(Project.submit_lease_until).filter(Project.id == project.id).scalar()
+    if until is not None and until > datetime.utcnow():
+        raise SubmitBusy(_busy_text(until))
+    return {"sending": len(pages), "engine": "cli", "missing_scan_ids": missing_scan_ids}
+
+
+def send_via_cli_in_background(bind, project_id: str, notebook_id: str | None, model: str | None, force: bool) -> None:
+    """The sending behind a "Submit batch" click with the cli engine, after
+    the click has had its answer (FastAPI BackgroundTasks), in a session
+    of its own (`bind` is the request session's, so tests use their own
+    database). One page at a time under the submit lease, as the worker's
+    tick sends them, and stopping the same ways (usage limit, failures in
+    a row). It used to run inside the request, past nginx's 60 s, so the
+    button showed an error while the sending carried on (audit #39). A
+    restart of the api stops it partway; the rest stay ready, for the
+    worker or another click."""
+    with Session(bind, autoflush=False) as db:
+        project = db.get(Project, project_id)
+        if project is None:
+            return
+        try:
+            result = submit_ready_pages_via_cli(db, project, notebook_id=notebook_id, model=model, force=force)
+            log.info("Submit batch for project %s via claude -p: %s", project_id, {k: result.get(k) for k in ("done", "skipped", "usage_limit_hit", "cap_hit")})
+        except SubmitBusy:
+            log.info("Submit batch for project %s: another submission started first, which sends them instead", project_id)
+        except Exception:
+            log.exception("Submit batch for project %s via claude -p stopped", project_id)
 
 
 def submit_ready_pages_via_cli(
