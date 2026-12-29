@@ -310,7 +310,6 @@ def test_each_person_is_told_their_role_in_a_project(client, db_session, tmp_pat
     assert (made.json()["my_role"], edited.json()["my_role"]) == ("owner", "owner")
 
 
-@audit("#34")
 def test_the_api_login_check_tells_authelia_which_site(monkeypatch):
     """nginx names the address being opened (X-Original-URL), so Authelia
     applies the journal's own rule; the API's check must too. A check passed

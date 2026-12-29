@@ -82,9 +82,18 @@ def _verify_with_authelia(request: Request) -> Mapping[str, str] | None:
     cookie = request.cookies.get(settings.authelia_session_cookie)
     if not cookie:
         return None
+    # The site being opened, as nginx's own check for the app's page names
+    # it (X-Original-URL), so Authelia applies the journal's own access
+    # rule (two-factor, allowed users) rather than whichever rule matches
+    # Authelia's own address (audit #34). nginx passes the browser's host
+    # through to the API. No host, no way to say: refused.
+    host = request.headers.get("host")
+    if not host:
+        return None
 
-    # A check this cookie already passed within AUTH_RECHECK_SECONDS.
-    key = hashlib.sha256(cookie.encode()).hexdigest()
+    # A check this cookie already passed for this site within
+    # AUTH_RECHECK_SECONDS.
+    key = hashlib.sha256(f"{host}\n{cookie}".encode()).hexdigest()
     now = time.monotonic()
     with _verified_lock:
         hit = _verified.get(key)
@@ -94,7 +103,7 @@ def _verify_with_authelia(request: Request) -> Mapping[str, str] | None:
     try:
         resp = _authelia_client().get(
             settings.authelia_verify_url,
-            headers={"Cookie": f"{settings.authelia_session_cookie}={cookie}"},
+            headers={"Cookie": f"{settings.authelia_session_cookie}={cookie}", "X-Original-URL": f"https://{host}/api/"},
         )
     except httpx.HTTPError:
         return None

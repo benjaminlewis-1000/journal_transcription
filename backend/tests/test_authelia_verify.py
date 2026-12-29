@@ -16,8 +16,9 @@ URL = Settings().authelia_verify_url
 
 
 class _FakeRequest:
-    def __init__(self, cookies: dict):
+    def __init__(self, cookies: dict, host: str | None = "journal.example.org"):
         self.cookies = cookies
+        self.headers = {"host": host} if host else {}
 
 
 class _Clock:
@@ -64,6 +65,20 @@ def test_no_session_cookie_fails_closed(monkeypatch):
     calls = _authelia(monkeypatch, _ok())
     assert _verify_with_authelia(_FakeRequest({})) is None
     assert calls == []
+
+
+def test_a_request_naming_no_site_fails_closed_without_asking_authelia(monkeypatch):
+    calls = _authelia(monkeypatch, _ok())
+    assert _verify_with_authelia(_FakeRequest({"authelia_session": "abc"}, host=None)) is None
+    assert calls == []
+
+
+def test_the_check_names_the_site_being_opened(monkeypatch):
+    """As nginx's check for the app's page does, so Authelia applies the
+    journal's own access rule (audit #34)."""
+    calls = _authelia(monkeypatch, _ok())
+    _verify_with_authelia(_FakeRequest({"authelia_session": "abc"}))
+    assert calls[0].headers["x-original-url"] == "https://journal.example.org/api/"
 
 
 def test_authelia_unreachable_fails_closed(monkeypatch):
