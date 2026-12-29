@@ -502,7 +502,6 @@ def test_a_reading_screen_edit_reaches_every_notebook_showing_the_page(client, d
     assert texts == ["New text."], texts
 
 
-@audit("#41")
 def test_a_full_epub_holds_each_page_picture_once(db_session, tmp_path):
     from app.services import export as export_service
     from app.services.stitch import stitch_notebook

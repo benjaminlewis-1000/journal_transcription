@@ -104,6 +104,10 @@ def export_epub(db: Session, notebook: Notebook, out_path: Path, edition: str = 
 
     chapters = []
     added_pictures: set[str] = set()
+    # A page in two entries (one ends on it, the next starts there) is
+    # inset in both: its picture goes into the book once, or the book has
+    # two files with one name, which strict readers refuse (audit #41).
+    added_pages: set[str] = set()
     for i, (_anchor_seq, kind, payload) in enumerate(chapter_specs):
         if kind == "entry":
             entry, entry_pages = payload
@@ -117,13 +121,13 @@ def export_epub(db: Session, notebook: Notebook, out_path: Path, edition: str = 
                 else:
                     body += _epub_picture_html(db, book, part, added_pictures)
             if edition == "full":
-                body += _entry_pages_html(book, pages_by_id, seq_by_id, entry_pages)
+                body += _entry_pages_html(book, pages_by_id, seq_by_id, entry_pages, added_pages)
             chapter = epub.EpubHtml(title=date_str, file_name=f"entry_{i:04d}.xhtml", lang="en")
             chapter.content = f"<h1>{date_str}</h1><p>{body}</p>"
         else:
             page = payload
             seq = seq_by_id[page.id]
-            book.add_item(_epub_image_item(page, seq))
+            _add_page_image(book, page, seq, added_pages)
             chapter = epub.EpubHtml(title=f"Page {seq}", file_name=f"image_{i:04d}.xhtml", lang="en")
             chapter.content = f'<h1>Page {seq}</h1><img src="{_image_file_name(seq)}" alt="page {seq}"/>'
         book.add_item(chapter)
@@ -178,7 +182,13 @@ def _epub_image_item(page: Page, seq: int) -> epub.EpubImage:
     return item
 
 
-def _entry_pages_html(book: epub.EpubBook, pages_by_id: dict[str, Page], seq_by_id: dict[str, int], entry_pages: list[EntryPage]) -> str:
+def _add_page_image(book: epub.EpubBook, page: Page, seq: int, added: set[str]) -> None:
+    if page.id not in added:
+        book.add_item(_epub_image_item(page, seq))
+        added.add(page.id)
+
+
+def _entry_pages_html(book: epub.EpubBook, pages_by_id: dict[str, Page], seq_by_id: dict[str, int], entry_pages: list[EntryPage], added_pages: set[str]) -> str:
     markers = []
     for ep in entry_pages:
         page = pages_by_id.get(ep.page_id)
@@ -189,7 +199,7 @@ def _entry_pages_html(book: epub.EpubBook, pages_by_id: dict[str, Page], seq_by_
         if page.include_image:
             # An "inset" image on an otherwise normally-transcribed page
             # -- independent of `deferred`, see Page.include_image.
-            book.add_item(_epub_image_item(page, seq))
+            _add_page_image(book, page, seq, added_pages)
             markers.append(f'<img src="{_image_file_name(seq)}" alt="page {seq}"/>')
     return "".join(markers)
 
