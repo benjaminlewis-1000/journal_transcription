@@ -10,6 +10,18 @@ import { theme } from "../theme";
 
 vi.mock("../api/client");
 vi.mock("../hooks/useActivityHeartbeat", () => ({ useActivityHeartbeat: () => undefined }));
+// Counts each time the queue's list is drawn (it asks for its rows once a time).
+const queueListDrawn = vi.hoisted(() => vi.fn());
+vi.mock("@tanstack/react-virtual", async (importOriginal) => {
+  const real = await importOriginal<typeof import("@tanstack/react-virtual")>();
+  return {
+    ...real,
+    useVirtualizer: ((options: Parameters<typeof real.useVirtualizer>[0]) => {
+      queueListDrawn();
+      return real.useVirtualizer(options);
+    }) as typeof real.useVirtualizer,
+  };
+});
 
 const PAGE: ReviewPage = {
   page_id: "pg1",
@@ -216,6 +228,27 @@ describe("TranscriptionReview", () => {
     await openQueuePage(/pg1/);
     expect(await screen.findByText("Because he acted")).toBeInTheDocument();
     expect(screen.getByText(/⚠.*acted totally oblivious/)).toBeInTheDocument();
+  });
+
+  it("doesn't draw the queue again when a flag's choices open or a line is edited", async () => {
+    // Drawing the whole queue on every click made a flag take 1.3 s to
+    // open with 1,492 pages in it.
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5" },
+    ]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await screen.findByText("wrld");
+    await waitFor(() => expect(screen.getByText("pg1").closest("a, button")).toHaveAttribute("data-active"));
+    const before = queueListDrawn.mock.calls.length;
+    await user.click(screen.getByText("wrld"));
+    expect(await screen.findByRole("button", { name: "Accept as-is" })).toBeInTheDocument();
+    await user.click(screen.getByText("second line"));
+    expect(await screen.findByDisplayValue("second line")).toBeInTheDocument();
+    expect(queueListDrawn.mock.calls.length).toBe(before);
   });
 
   it("clicking a flagged word offers alternatives and resolves it", async () => {

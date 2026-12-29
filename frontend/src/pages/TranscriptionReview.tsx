@@ -1,4 +1,4 @@
-import { Alert, Badge, Box, Button, Group, NavLink, Popover, ScrollArea, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
+import { Alert, Badge, Box, Button, Group, Popover, ScrollArea, Stack, Text, TextInput, Title, Tooltip } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
 import { memo, useCallback, useEffect, useRef, useState } from "react";
 import { useMediaQuery } from "@mantine/hooks";
@@ -19,6 +19,7 @@ import { DateChoices, dateChipLook } from "../components/review/DateChoices";
 import { flagBoxStyle, FlagChoices, flagGroupColor, flagShowsStruck, LanguageSelect } from "../components/review/FlagChoices";
 import PhoneReview, { PHONE_QUERY } from "../components/review/PhoneReview";
 import PictureBoxEditor from "../components/PictureBoxEditor";
+import { modelColor, QueueItem, QueueList } from "../components/review/QueueList";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
 import { clickedCharIndex } from "../utils/caret";
 import { conflictCode, isLeaseConflict, PageTextSaver, SaveStatus } from "../utils/pageTextSaver";
@@ -81,22 +82,6 @@ const LOST_TITLES: Record<LostKind, string> = {
   reviewed: "This page was marked reviewed elsewhere",
 };
 
-
-// Matched by substring, not exact model id -- family names stay stable
-// across dated model revisions (claude-haiku-5-5, claude-haiku-4-6, ...)
-// even though the exact id this app defaults to will keep changing.
-// Haiku gets the most visually distinct color on purpose: it's the
-// fastest/cheapest tier and needs the most scrutiny on review.
-const MODEL_FAMILY_COLOR: [RegExp, string][] = [
-  [/haiku/i, "red"],
-  [/sonnet/i, "blue"],
-  [/opus/i, "grape"],
-];
-
-function modelColor(model: string | null | undefined): string {
-  if (!model) return "gray";
-  return MODEL_FAMILY_COLOR.find(([pattern]) => pattern.test(model))?.[1] ?? "gray";
-}
 
 /** Lays out every flag on a line, not just one: finds each flag's
  * (non-overlapping) position in `lineText` via indexOf, left to right,
@@ -853,19 +838,16 @@ function NeighborLine({
   );
 }
 
+// The queue's box: filling the rest of a column (the side panel, the
+// phone's drawer), or on the phone's screen by itself, most of its height.
+// Kept here, not written inline, so they stay the same object every render.
+const QUEUE_FILL: React.CSSProperties = { flex: 1, minHeight: 0 };
+const QUEUE_ALONE: React.CSSProperties = { height: "calc(100dvh - 150px)" };
+
 export default function TranscriptionReview() {
   const { projectId } = useParams();
   const navigate = useNavigate();
-  const [queue, setQueue] = useState<
-    {
-      page_id: string;
-      open_flags: number;
-      model: string | null;
-      leased_by?: string | null;
-      leased_by_name?: string | null;
-      leased_here?: boolean;
-    }[]
-  >([]);
+  const [queue, setQueue] = useState<QueueItem[]>([]);
   const [myUserId, setMyUserId] = useState<string | null>(null);
   useEffect(() => {
     api.me().then((me) => setMyUserId(me.id));
@@ -1525,6 +1507,9 @@ export default function TranscriptionReview() {
   };
   const openPageRef = useRef(openPage);
   openPageRef.current = openPage;
+  // Picking a page from the queue. The same function every render, so the
+  // queue's rows aren't all drawn again whenever this screen is.
+  const openFromQueue = useCallback((pageId: string) => openPageRef.current(pageId, undefined, { explicit: true }), []);
 
   // From here down: handlers passed as props to the memoized `Line`
   // component (see its own definition below) are wrapped in
@@ -2098,43 +2083,11 @@ export default function TranscriptionReview() {
   // greyed out: clicking it moves it here (see moveHere).
   const reservedByOthers = queue.filter((item) => !!item.leased_by && item.leased_by !== myUserId);
 
-  const queueList = (
-    <Stack gap={2}>
-      {queue.map((item) => {
-        const reserved = !!item.leased_by && item.leased_by !== myUserId;
-        const inOtherWindow =
-          !!item.leased_by && item.leased_by === myUserId && !item.leased_here && current?.page_id !== item.page_id;
-        return (
-          <NavLink
-            key={item.page_id}
-            label={
-              // userSelect: "text" overrides NavLink's default (non-
-              // selectable, so a drag-to-copy just reads as a click) --
-              // the id is referenced elsewhere (bug reports, this chat),
-              // so it needs to be copyable, not just clickable.
-              <Text span style={{ userSelect: "text" }} onMouseDown={(e) => e.stopPropagation()}>
-                {item.page_id.slice(0, 8)}
-              </Text>
-            }
-            description={
-              reserved ? `Reserved by ${item.leased_by_name}` : inOtherWindow ? "Open in your other window" : item.model ?? undefined
-            }
-            style={{
-              borderLeft: `3px solid var(--mantine-color-${modelColor(item.model)}-6)`,
-              opacity: reserved ? 0.5 : 1,
-            }}
-            disabled={reserved}
-            rightSection={
-              <Badge size="sm" color="yellow" variant="light">
-                {item.open_flags}
-              </Badge>
-            }
-            active={current?.page_id === item.page_id}
-            onClick={() => openPage(item.page_id, undefined, { explicit: true })}
-          />
-        );
-      })}
-    </Stack>
+  // Only the rows in view are drawn (see QueueList), in a box of its own:
+  // the side panel's or the phone drawer's height, or the phone's screen
+  // while its first page loads.
+  const queueList = (style: React.CSSProperties) => (
+    <QueueList items={queue} currentPageId={current?.page_id ?? null} myUserId={myUserId} onOpen={openFromQueue} style={style} />
   );
 
   // Shared by both layouts.
@@ -2215,7 +2168,7 @@ export default function TranscriptionReview() {
               {reservedByOthers.length} page{reservedByOthers.length === 1 ? "" : "s"} reserved by other reviewers
             </Text>
           )}
-          {queueList}
+          {queueList(QUEUE_ALONE)}
           {(saveState.status === "retrying" || saveState.status === "failed") && saveStatus}
         </Stack>
       );
@@ -2234,7 +2187,7 @@ export default function TranscriptionReview() {
         dateCandidates={dateCandidates}
         dismissedCandidateLines={dismissedCandidateLines}
         around={around}
-        queue={{ count: queue.length, reservedByOthers: reservedByOthers.length, list: queueList }}
+        queue={{ count: queue.length, reservedByOthers: reservedByOthers.length, list: queueList(QUEUE_FILL) }}
         modelBadge={
           current.model && (
             <Badge size="sm" variant="light" color={modelColor(current.model)}>
@@ -2302,7 +2255,7 @@ export default function TranscriptionReview() {
             {reservedByOthers.length} page{reservedByOthers.length === 1 ? "" : "s"} reserved by other reviewers
           </Text>
         )}
-        <ScrollArea style={{ flex: 1 }}>{queueList}</ScrollArea>
+        {queueList(QUEUE_FILL)}
       </Box>
 
       {current && (

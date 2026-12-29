@@ -679,14 +679,28 @@ export default function PhoneReview(props: PhoneReviewProps) {
         ) : null}
       </Box>
 
-      <Drawer opened={queueOpen} onClose={() => setQueueOpen(false)} position="left" size="85%" title={`Queue (${props.queue.count})`}>
+      <Drawer
+        opened={queueOpen}
+        onClose={() => setQueueOpen(false)}
+        position="left"
+        size="85%"
+        title={`Queue (${props.queue.count})`}
+        // A column the screen's height, the list scrolling in the rest of
+        // it below the title (it draws only the rows in view).
+        styles={{
+          content: { display: "flex", flexDirection: "column" },
+          body: { flex: 1, minHeight: 0, display: "flex", flexDirection: "column" },
+        }}
+      >
         {props.queue.reservedByOthers > 0 && (
           <Text size="xs" c="dimmed" mb="xs">
             {props.queue.reservedByOthers} page{props.queue.reservedByOthers === 1 ? "" : "s"} reserved by other reviewers
           </Text>
         )}
         {/* Picking a page opens it (the list's own click) and closes this. */}
-        <div onClick={() => setQueueOpen(false)}>{props.queue.list}</div>
+        <div onClick={() => setQueueOpen(false)} style={{ flex: 1, minHeight: 0, display: "flex", flexDirection: "column" }}>
+          {props.queue.list}
+        </div>
       </Drawer>
 
       <Drawer

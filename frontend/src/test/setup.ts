@@ -33,3 +33,15 @@ Element.prototype.scrollIntoView = Element.prototype.scrollIntoView || (() => {}
 // this needs a real (if no-op) override, not just a missing-function
 // fallback.
 window.scrollTo = (() => {}) as typeof window.scrollTo;
+
+// jsdom lays nothing out, so every element is 0 px tall. The review queue
+// draws only the rows in view (QueueList), which in a 0 px box is none:
+// its box gets the window's height here, as on a real screen. (A test can
+// still give its rows a height of their own to see the windowing.)
+const elementClientHeight = Object.getOwnPropertyDescriptor(Element.prototype, "clientHeight")!;
+Object.defineProperty(HTMLElement.prototype, "clientHeight", {
+  configurable: true,
+  get(this: HTMLElement) {
+    return this.dataset.testid === "queue-list" ? window.innerHeight : elementClientHeight.get!.call(this);
+  },
+});

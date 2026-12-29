@@ -199,6 +199,14 @@ marked history step per open panel and takes it off again when the panel
 closes any other way; don't push history entries for panels by hand.
 Only on a phone or touch screen: on a computer back still leaves the page.
 
+**The review queue is shown through `QueueList`**
+(`components/review/QueueList.tsx`), which draws only the rows in view.
+Measured with a 1,492-page queue, drawing every row took the phone 8 s
+to load and the computer 1.3 s per click (it was redrawn with the whole
+screen). Keep its props the same from render to render (`openFromQueue`,
+the `QUEUE_*` styles) so a click elsewhere doesn't draw it again, and
+don't map the whole queue into elements anywhere else.
+
 **Split Review's line moves go through `moveLine`** (`SplitReview.tsx`,
 audit #18): the move shows at once and updates the scan by `scan_id`,
 never by its place in the list (approving shifts every scan up a place
