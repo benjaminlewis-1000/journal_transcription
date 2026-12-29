@@ -41,6 +41,7 @@ from typing import Callable
 
 from sqlalchemy.orm import Session
 
+from app.timeutil import utcnow
 from app.models import Scan
 from app.services.ingest import originals_folder, sha256_file
 
@@ -99,7 +100,7 @@ def check_originals(
     """`hash_budget_seconds=None` hashes everything due; `full` makes every
     original due now. `drive_client(owner_id)` builds the client a repair
     downloads with (DriveClient by default)."""
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     result = CheckResult()
     rows = db.query(Scan.id, Scan.source_ref, Scan.original_problem, Scan.original_checked_at).all()
     result.total = len(rows)

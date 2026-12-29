@@ -1,6 +1,7 @@
 import json
 from datetime import datetime, timedelta
 
+from app.timeutil import utcnow
 from app.config import Settings
 from app.models import Notebook, Project
 from app.worker import worker
@@ -68,7 +69,7 @@ def test_heartbeat_skipped_when_not_due_yet(db_session, tmp_path, monkeypatch):
     cred_file = tmp_path / "cred.json"
     cred_file.write_text("{}")
     _make_project(db_session, tmp_path)
-    recent = (datetime.utcnow() - timedelta(hours=1)).isoformat()
+    recent = (utcnow() - timedelta(hours=1)).isoformat()
     _mock_settings(
         monkeypatch, cli_heartbeat_interval_hours=24, claude_credentials_file=str(cred_file), cli_last_heartbeat_at=recent
     )
@@ -84,7 +85,7 @@ def test_heartbeat_fires_and_clears_a_prior_error_on_ok(db_session, tmp_path, mo
     cred_file = tmp_path / "cred.json"
     cred_file.write_text("{}")
     _make_project(db_session, tmp_path)
-    old = (datetime.utcnow() - timedelta(hours=25)).isoformat()
+    old = (utcnow() - timedelta(hours=25)).isoformat()
     _mock_settings(
         monkeypatch,
         cli_heartbeat_interval_hours=24,

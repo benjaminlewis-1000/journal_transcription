@@ -6,6 +6,7 @@ from pathlib import Path
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from sqlalchemy.orm import Session
 
+from app.timeutil import utcnow
 from app.auth import CurrentUser, require_admin
 from app.config import Settings, get_settings, write_overrides
 from app.db import get_db
@@ -87,7 +88,7 @@ def update_settings(body: SettingsUpdate, current: CurrentUser = Depends(require
         was_enabled = get_settings(current.user.id).transcription_enabled
         now_enabled = updates["transcription_enabled"]
         if now_enabled and not was_enabled:
-            updates["batch_auto_submit_armed_at"] = datetime.utcnow().isoformat()
+            updates["batch_auto_submit_armed_at"] = utcnow().isoformat()
         elif was_enabled and not now_enabled:
             from app.services.batch_submit import cancel_in_flight_batches
 

@@ -31,6 +31,7 @@ from typing import Callable
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from app.timeutil import utcnow
 from app.config import SECRETS_DIR, get_settings
 from app.models import Notebook, NotebookPage, Page, Project, Scan
 from app.services.naming import group_key, natural_sort_key
@@ -248,7 +249,7 @@ class _Writer:
             return  # recorded meanwhile
         for column, value in item.updates.items():
             setattr(scan, column, value)
-        scan.content_changed_at = datetime.utcnow()
+        scan.content_changed_at = utcnow()
         self.changed_files.append(item.filename)
 
     def _write_seen(self, item: _SeenScan) -> None:

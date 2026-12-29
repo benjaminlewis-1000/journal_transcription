@@ -6,6 +6,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import case, func, or_, update
 from sqlalchemy.orm import Session
 
+from app.timeutil import utcnow
 from app.auth import CurrentUser, get_current_user, project_roles, require_admin, require_credential_owner, require_project_role, visible_project_ids
 from app.db import get_db
 from app.models import IngestRun, Notebook, Page, Project, ProjectMember, User
@@ -179,7 +180,7 @@ def trigger_ingest(
     if running is not None:
         db.commit()
         return {"ingest_run_id": running.id, "already_running": True}
-    run = IngestRun(project_id=project_id, last_progress_at=datetime.utcnow())
+    run = IngestRun(project_id=project_id, last_progress_at=utcnow())
     db.add(run)
     db.commit()
     background_tasks.add_task(run_ingest_tracked, project_id, run.id)

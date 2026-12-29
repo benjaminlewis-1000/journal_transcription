@@ -148,13 +148,13 @@ def check_api_status(user_id: str | None = None) -> dict:
             return {"enabled": False, "detail": str(exc)}
 
     def _drive_call(creds):
-        build("drive", "v3", credentials=creds).files().list(pageSize=1, fields="files(id)").execute()
+        build("drive", "v3", credentials=creds, cache_discovery=False).files().list(pageSize=1, fields="files(id)").execute()
 
     def _vision_call(creds):
         from google.cloud import vision
 
         client = vision.ImageAnnotatorClient(credentials=creds)
-        client.document_text_detection(image=vision.Image(content=_tiny_blank_jpeg()))
+        client.document_text_detection(image=vision.Image(content=_tiny_blank_jpeg()), retry=None, timeout=30)
 
     return {"drive": _check(_drive_call), "vision": _check(_vision_call)}
 
@@ -168,7 +168,7 @@ def _quoted(value: str) -> str:
 
 class DriveClient:
     def __init__(self, user_id: str | None = None):
-        self._service = build("drive", "v3", credentials=get_shared_credentials(user_id))
+        self._service = build("drive", "v3", credentials=get_shared_credentials(user_id), cache_discovery=False)
 
     def list_files(self, folder_id: str) -> list[DriveFile]:
         files: list[DriveFile] = []

@@ -4,6 +4,7 @@ from datetime import datetime
 
 from PIL import Image
 
+from app.timeutil import utcnow
 from app.config import Settings
 from app.models import Notebook, Page, PagePicture, PageText, Run, Scan, User
 from tests.conftest import TEST_CROP, auth_headers, local_scans_folder
@@ -105,7 +106,7 @@ def test_a_page_open_on_someone_elses_review_screen_cant_get_a_box(client, db_se
     someone = User(auth_subject="someone", display_name="Someone")
     db_session.add(someone)
     db_session.flush()
-    page.leased_by, page.leased_at, page.lease_window = someone.id, datetime.utcnow(), "their-window"
+    page.leased_by, page.leased_at, page.lease_window = someone.id, utcnow(), "their-window"
     db_session.commit()
 
     resp = client.post(_url(project_id, page), json={"x0": 50, "y0": 100, "x1": 250, "y1": 160}, headers=HEADERS)

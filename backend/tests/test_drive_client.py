@@ -21,7 +21,7 @@ def test_check_api_status_reports_both_enabled_when_both_calls_succeed(monkeypat
         def __init__(self, credentials):
             pass
 
-        def document_text_detection(self, image):
+        def document_text_detection(self, image, retry, timeout):
             return None
 
     monkeypatch.setattr("google.cloud.vision.ImageAnnotatorClient", _FakeVisionClient)

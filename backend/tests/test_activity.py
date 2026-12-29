@@ -119,12 +119,7 @@ def test_switching_projects_closes_the_old_session_instead_of_overlapping_it(cli
         ]
     )
 
-    class FakeDateTime:
-        @staticmethod
-        def utcnow():
-            return next(times)
-
-    monkeypatch.setattr(activity_module, "datetime", FakeDateTime)
+    monkeypatch.setattr(activity_module, "utcnow", lambda: next(times))
     headers = auth_headers("root", "journal-admins")
 
     client.post("/activity/heartbeat", json={"project_id": "p1"}, headers=headers)

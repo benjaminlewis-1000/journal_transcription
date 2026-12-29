@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 
+from app.timeutil import utcnow
 from app.config import Settings
 from app.models import Batch, Notebook, Page, Project, Scan
 from app.services.transcribe import UsageLimitError
@@ -129,7 +130,7 @@ def test_auto_submit_holds_a_small_fresh_batch(db_session, tmp_path, monkeypatch
 def test_auto_submit_fires_for_a_small_batch_once_it_has_aged_past_24h(db_session, tmp_path, monkeypatch):
     monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
     _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=20)
-    old = datetime.utcnow() - timedelta(hours=25)
+    old = utcnow() - timedelta(hours=25)
     _make_project_with_ready_pages(db_session, tmp_path, count=3, created_at=old)
 
     worker.run_batch_auto_submit(db_session)
@@ -145,7 +146,7 @@ def test_auto_submit_never_touches_pages_whose_scan_is_not_human_reviewed(db_ses
     """
     monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
     _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=1)
-    old = datetime.utcnow() - timedelta(hours=25)
+    old = utcnow() - timedelta(hours=25)
     _make_project_with_ready_pages(db_session, tmp_path, count=25, created_at=old, human_reviewed=False)
 
     worker.run_batch_auto_submit(db_session)
@@ -208,7 +209,7 @@ def test_auto_submit_withholds_batch_api_during_the_one_minute_arm_delay(db_sess
     it before the worker's own tick acts on it.
     """
     monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
-    recently_armed = datetime.utcnow().isoformat()
+    recently_armed = utcnow().isoformat()
     _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=20, batch_auto_submit_armed_at=recently_armed)
     _make_project_with_ready_pages(db_session, tmp_path, count=25)
 
@@ -220,7 +221,7 @@ def test_auto_submit_withholds_batch_api_during_the_one_minute_arm_delay(db_sess
 
 def test_auto_submit_proceeds_once_the_arm_delay_has_elapsed(db_session, tmp_path, monkeypatch):
     monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
-    armed_a_while_ago = (datetime.utcnow() - timedelta(minutes=5)).isoformat()
+    armed_a_while_ago = (utcnow() - timedelta(minutes=5)).isoformat()
     _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=20, batch_auto_submit_armed_at=armed_a_while_ago)
     _make_project_with_ready_pages(db_session, tmp_path, count=25)
 
@@ -236,7 +237,7 @@ def test_auto_submit_withholds_batch_api_while_split_review_is_active(db_session
     monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
     _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=20)
     project = _make_project_with_ready_pages(db_session, tmp_path, count=25)
-    project.last_split_activity_at = datetime.utcnow()
+    project.last_split_activity_at = utcnow()
     db_session.commit()
 
     worker.run_batch_auto_submit(db_session)
@@ -249,7 +250,7 @@ def test_auto_submit_proceeds_once_split_activity_has_cooled_down(db_session, tm
     monkeypatch.setattr("app.services.batch_submit.BatchEngine", _FakeBatchEngine)
     _mock_settings(monkeypatch, transcription_enabled=True, batch_min_pages=20)
     project = _make_project_with_ready_pages(db_session, tmp_path, count=25)
-    project.last_split_activity_at = datetime.utcnow() - timedelta(minutes=10)
+    project.last_split_activity_at = utcnow() - timedelta(minutes=10)
     db_session.commit()
 
     worker.run_batch_auto_submit(db_session)
@@ -350,7 +351,7 @@ def test_auto_submit_records_a_cooldown_on_a_real_usage_limit_hit(db_session, tm
 
 
 def test_auto_submit_does_not_retry_within_the_5h_cooldown(db_session, tmp_path, monkeypatch):
-    just_hit = datetime.utcnow().isoformat()
+    just_hit = utcnow().isoformat()
     monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngineUsageLimit)
     _mock_settings(
         monkeypatch, transcription_enabled=True, batch_min_pages=1, journal_default_engine="cli", cli_usage_limit_hit_at=just_hit
@@ -375,7 +376,7 @@ def test_auto_submit_does_not_retry_within_the_5h_cooldown(db_session, tmp_path,
 
 
 def test_auto_submit_probes_a_single_page_once_the_cooldown_elapses_and_clears_on_success(db_session, tmp_path, monkeypatch):
-    long_ago = (datetime.utcnow() - timedelta(hours=6)).isoformat()
+    long_ago = (utcnow() - timedelta(hours=6)).isoformat()
     monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngine)
     _mock_settings(
         monkeypatch, transcription_enabled=True, batch_min_pages=1, journal_default_engine="cli", cli_usage_limit_hit_at=long_ago
@@ -396,7 +397,7 @@ def test_auto_submit_probes_a_single_page_once_the_cooldown_elapses_and_clears_o
 
 
 def test_auto_submit_resets_the_cooldown_if_the_probe_still_hits_the_usage_limit(db_session, tmp_path, monkeypatch):
-    long_ago = (datetime.utcnow() - timedelta(hours=6)).isoformat()
+    long_ago = (utcnow() - timedelta(hours=6)).isoformat()
     monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngineUsageLimit)
     _mock_settings(
         monkeypatch, transcription_enabled=True, batch_min_pages=1, journal_default_engine="cli", cli_usage_limit_hit_at=long_ago
@@ -414,7 +415,7 @@ def test_auto_submit_resets_the_cooldown_if_the_probe_still_hits_the_usage_limit
 
 
 def test_auto_submit_never_probes_when_the_5h_cap_is_explicitly_zero(db_session, tmp_path, monkeypatch):
-    long_ago = (datetime.utcnow() - timedelta(hours=6)).isoformat()
+    long_ago = (utcnow() - timedelta(hours=6)).isoformat()
     monkeypatch.setattr("app.services.batch_submit.CliEngine", _FakeCliEngine)
     _mock_settings(
         monkeypatch,

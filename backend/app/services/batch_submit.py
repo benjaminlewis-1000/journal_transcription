@@ -32,6 +32,7 @@ from sqlalchemy import case, or_, update
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session
 
+from app.timeutil import utcnow
 from app.config import get_settings
 from app.models import Batch, CliCallLog, Notebook, Page, Project, Run, Scan
 from app.services.cli_usage import check_cli_usage_caps, record_cli_call
@@ -150,7 +151,7 @@ class _SubmitLease:
         self.token = uuid.uuid4().hex  # this submission's ticket
 
     def acquire(self, step: timedelta) -> None:
-        now = datetime.utcnow()
+        now = utcnow()
         result = self.db.execute(
             update(Project)
             .where(Project.id == self.project_id, or_(Project.submit_lease_until.is_(None), Project.submit_lease_until < now))
@@ -175,7 +176,7 @@ class _SubmitLease:
         result = self.db.execute(
             update(Project)
             .where(Project.id == self.project_id, Project.submit_lease_token == self.token)
-            .values(submit_lease_until=datetime.utcnow() + step)
+            .values(submit_lease_until=utcnow() + step)
             .execution_options(synchronize_session=False)
         )
         if result.rowcount != 1:
@@ -307,7 +308,7 @@ def _gather_submittable_pages(
     if not pages:
         return [], {"pages": 0}, missing_scan_ids
 
-    oldest_age = datetime.utcnow() - min(p.created_at for p in pages)
+    oldest_age = utcnow() - min(p.created_at for p in pages)
     aged_past_hold = oldest_age >= timedelta(hours=MAX_HOLD_HOURS)
     below_threshold = enforce_min_pages and len(pages) < settings.batch_min_pages
 
@@ -367,7 +368,7 @@ def submit_ready_pages(
 
 
 def _submit_batches(db: Session, project: Project, settings, pages: list[Page], model: str, force: bool, lease: _SubmitLease) -> dict:
-    oldest_age = datetime.utcnow() - min(p.created_at for p in pages)
+    oldest_age = utcnow() - min(p.created_at for p in pages)
     aged_past_hold = oldest_age >= timedelta(hours=MAX_HOLD_HOURS)
     below_threshold = len(pages) < settings.batch_min_pages
 
@@ -424,7 +425,7 @@ def preview_cli_submission(db: Session, project: Project, notebook_id: str | Non
     if held is not None:
         return {"done": 0, "skipped": 0, "missing_scan_ids": missing_scan_ids, **held}
     until = db.query(Project.submit_lease_until).filter(Project.id == project.id).scalar()
-    if until is not None and until > datetime.utcnow():
+    if until is not None and until > utcnow():
         raise SubmitBusy(_busy_text(until))
     return {"sending": len(pages), "engine": "cli", "missing_scan_ids": missing_scan_ids}
 
@@ -666,7 +667,7 @@ def _save_cli_transcription(db: Session, page: Page, owner_id: str | None, model
 
     for attempt in range(1, SAVE_ATTEMPTS + 1):
         try:
-            db.add(CliCallLog(owner_id=owner_id, called_at=datetime.utcnow()))
+            db.add(CliCallLog(owner_id=owner_id, called_at=utcnow()))
             run = Run(page_id=page.id, engine="cli", model=model or "default", raw_json=result)
             db.add(run)
             db.flush()
@@ -689,7 +690,7 @@ def _cli_call_failed(db: Session, page: Page, owner_id: str | None, failures_in_
     _set_cli_failures_in_a_row(owner_id, failures_in_a_row)
     log.warning("claude -p failed on page %s (%d in a row): %s", page.id, failures_in_a_row, reason)
     try:
-        db.add(CliCallLog(owner_id=owner_id, called_at=datetime.utcnow()))
+        db.add(CliCallLog(owner_id=owner_id, called_at=utcnow()))
         record_transcription_failure(page, reason)
         db.commit()
     except Exception:

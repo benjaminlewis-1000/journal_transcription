@@ -7,6 +7,7 @@ from fastapi.responses import FileResponse, Response
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from app.timeutil import utcnow
 from app.auth import CurrentUser, require_project_role
 from app.db import get_db
 from app.models import Notebook, NotebookPage, OcrRun, Page, PageText, Project, Scan
@@ -252,7 +253,7 @@ def approve_split(
         pages[1].include_image = True
     scan.split_status = "reviewed"
     scan.human_reviewed = True
-    scan.notebook.project.last_split_activity_at = datetime.utcnow()
+    scan.notebook.project.last_split_activity_at = utcnow()
     db.commit()
     return {"pages": [p.id for p in pages]}
 
@@ -268,7 +269,7 @@ def approve_single(project_id: str, scan_id: str, current: CurrentUser = Depends
     if scan.is_spread:
         raise HTTPException(status_code=400, detail="scan is a spread -- use approve-split instead")
     scan.human_reviewed = True
-    scan.notebook.project.last_split_activity_at = datetime.utcnow()
+    scan.notebook.project.last_split_activity_at = utcnow()
     db.commit()
     return {"ok": True}
 
@@ -291,7 +292,7 @@ def approve_row(project_id: str, scan_ids: list[str], current: CurrentUser = Dep
         created += 1
     if created:
         project = db.get(Project, project_id)
-        project.last_split_activity_at = datetime.utcnow()
+        project.last_split_activity_at = utcnow()
     db.commit()
     return {"approved": created}
 
@@ -319,7 +320,7 @@ def unapprove_split(project_id: str, scan_id: str, current: CurrentUser = Depend
     else:
         _ensure_pages_untouched(db, scan)
     scan.human_reviewed = False
-    scan.notebook.project.last_split_activity_at = datetime.utcnow()
+    scan.notebook.project.last_split_activity_at = utcnow()
     db.commit()
     return {"ok": True}
 
@@ -334,7 +335,7 @@ def fix_split(project_id: str, body: SplitFix, current: CurrentUser = Depends(re
         raise HTTPException(status_code=409, detail="This scan has already been approved.")
     scan.split_x = body.split_x
     scan.split_x_bottom = body.split_x_bottom
-    scan.notebook.project.last_split_activity_at = datetime.utcnow()
+    scan.notebook.project.last_split_activity_at = utcnow()
     db.commit()
     return {"ok": True}
 
@@ -385,7 +386,7 @@ def fix_rotation(project_id: str, body: RotationFix, current: CurrentUser = Depe
                 _delete_pages_if_untouched(db, scan)
             _create_single_page(db, scan)
 
-    scan.notebook.project.last_split_activity_at = datetime.utcnow()
+    scan.notebook.project.last_split_activity_at = utcnow()
     db.commit()
     return {"ok": True, "split_x": scan.split_x, "score": scan.split_score, "is_spread": scan.is_spread}
 

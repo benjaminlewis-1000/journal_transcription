@@ -25,6 +25,7 @@ from sqlalchemy import create_engine, event, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.timeutil import utcnow
 from app.db import Base
 from app.models import Notebook, Page, PagePicture, Project, ProjectMember, Scan, User
 
@@ -319,7 +320,7 @@ def test_missing_picture_timestamps_are_filled_in(built, tmp_path):
     assert got["pic3"] == (datetime(2026, 11, 1, 9), datetime(2026, 11, 1, 9))
     created, updated = got["pic4"]
     assert created == updated
-    assert abs(created - datetime.utcnow()) < timedelta(minutes=5)
+    assert abs(created - utcnow()) < timedelta(minutes=5)
 
 
 def test_the_upgrade_refuses_to_run_with_foreign_keys_on(built, tmp_path):

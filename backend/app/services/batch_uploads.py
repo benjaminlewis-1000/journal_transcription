@@ -42,6 +42,7 @@ from datetime import datetime, timedelta
 from sqlalchemy import and_, or_, update
 from sqlalchemy.orm import Session
 
+from app.timeutil import utcnow
 from app.config import get_settings
 from app.models import Batch, Page, Project, Run
 from app.services.transcribe import BatchEngine, PageInput
@@ -87,7 +88,7 @@ def record_upload(db: Session, project: Project, pages: list[PageInput], model: 
         project_id=project.id,
         model=model,
         status=SENDING,
-        submitted_at=datetime.utcnow(),
+        submitted_at=utcnow(),
         settings={"key": key_fingerprint(project.credential_owner_id)},
     )
     db.add(batch)
@@ -152,7 +153,7 @@ def resent_by_itself(batch: Batch) -> dict | None:
 def check_unconfirmed_uploads(db: Session, now: datetime | None = None) -> None:
     """The worker's check on every upload still waiting for an answer, and
     on the unconfirmed ones once an hour (see the module docstring)."""
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     waiting = (
         db.query(Batch)
         .filter(or_(and_(Batch.status == SENDING, Batch.submitted_at <= now - CHECK_AFTER), Batch.status == UNCONFIRMED))

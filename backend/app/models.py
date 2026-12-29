@@ -17,6 +17,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, mapped_column, object_session, relationship
 
+from app.timeutil import utcnow
 from app.db import Base
 
 
@@ -42,7 +43,7 @@ class Project(Base):
     grouping_rule: Mapped[str] = mapped_column(String, default="subfolder")  # prefix | subfolder
     languages: Mapped[list] = mapped_column(JSON, default=list)  # e.g. ["en", "pt"]
     archived: Mapped[bool] = mapped_column(Boolean, default=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     # The admin whose Drive/Vision/Anthropic credentials this project uses
     # (see app/config.py's per-admin settings) -- deliberately a separate
@@ -105,7 +106,7 @@ class User(Base):
     display_name: Mapped[str] = mapped_column(String, nullable=False)
     email: Mapped[str | None] = mapped_column(String, nullable=True)
     is_admin: Mapped[bool] = mapped_column(Boolean, default=False)  # cached from Authelia group
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     # IANA timezone name (e.g. "America/New_York") -- a personal display
     # preference every user sets for themselves (not admin-gated the
     # way credential/project settings are), used wherever a UTC
@@ -162,7 +163,7 @@ class Scan(Base):
     # local scan until the first ingest after this was added.
     source_size: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     source_mtime_ns: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    discovered_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    discovered_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     is_spread: Mapped[bool] = mapped_column(Boolean, default=False)
     # None: trust the auto-detected width>height heuristic. True/False:
     # a human explicitly said so (see fix_layout in routers/scans.py) --
@@ -272,7 +273,7 @@ class Page(Base):
     # _split_and_create_pages set it at creation time), so this needs no
     # separate "ready_at" field to let the batch-submit holding logic
     # measure how long a page has been waiting.
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     # A human has decided this page isn't journal content worth
     # transcribing (a cover, a doodle, etc) -- it's excluded from
     # transcription and Vision OCR, and stitching skips over it rather
@@ -418,7 +419,7 @@ class Run(Base):
     tokens_cache_write: Mapped[int | None] = mapped_column(Integer, nullable=True)
     tokens_cache_read: Mapped[int | None] = mapped_column(Integer, nullable=True)
     cost: Mapped[float | None] = mapped_column(Float, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     # Cache for app/services/pages_review.py's line-position fusion
     # (edit-distance text match + word-count estimate) -- that's real
     # per-page compute (~1s, confirmed measured), not cheap enough to
@@ -492,8 +493,8 @@ class PagePicture(Base):
     x1: Mapped[int] = mapped_column(Integer, nullable=False)
     y1: Mapped[int] = mapped_column(Integer, nullable=False)
     created_by: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, onupdate=utcnow)
 
     page: Mapped["Page"] = relationship(back_populates="pictures")
 
@@ -520,7 +521,7 @@ class DateMarker(Base):
     # The text the marker was read from/confirmed against, kept for
     # display/audit even though `date` is the only field stitch.py reads.
     raw_text: Mapped[str | None] = mapped_column(String, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     page: Mapped["Page"] = relationship(back_populates="date_markers")
 
@@ -537,7 +538,7 @@ class OcrRun(Base):
     page_id: Mapped[str] = mapped_column(ForeignKey("pages.id"), nullable=False, index=True)
     engine: Mapped[str] = mapped_column(String, default="google_vision")
     raw_json: Mapped[dict] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     # Every word Vision found on the page, in Vision's own order, as one
     # list: {"word", "box": [x0, y0, x1, y1, ...] (the word's corner
     # points, flattened), "conf": Vision's confidence, "para": Vision's
@@ -566,7 +567,7 @@ class PageText(Base):
     lines_json: Mapped[list | None] = mapped_column(JSON, nullable=True)
     edited_by_human: Mapped[bool] = mapped_column(Boolean, default=False)
     edited_by_user_id: Mapped[str | None] = mapped_column(ForeignKey("users.id"), nullable=True)
-    updated_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     # Changes on every write to this row (see _bump_page_text_version
     # below), so an editor can say which version its edit started from and
     # have it refused if the text has changed since -- whoever changed it
@@ -680,8 +681,8 @@ class ActivitySession(Base):
     # inside any specific project -- otherwise that time was invisible to
     # the usage report entirely.
     project_id: Mapped[str | None] = mapped_column(ForeignKey("projects.id"), nullable=True)
-    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
-    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class AuditLog(Base):
@@ -692,7 +693,7 @@ class AuditLog(Base):
     action: Mapped[str] = mapped_column(String, nullable=False)
     target: Mapped[str] = mapped_column(String, nullable=False)
     details: Mapped[dict] = mapped_column(JSON, default=dict)
-    created_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
 
 class CliCallLog(Base):
@@ -711,7 +712,7 @@ class CliCallLog(Base):
 
     id: Mapped[str] = mapped_column(String, primary_key=True, default=_uuid)
     owner_id: Mapped[str] = mapped_column(String, nullable=False, index=True)
-    called_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow, index=True)
+    called_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
 
 
 class IngestRun(Base):
@@ -739,7 +740,7 @@ class IngestRun(Base):
     # state on its own; a human decides what, if anything, to do about it.
     changed_files: Mapped[list] = mapped_column(JSON, default=list)
     error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    started_at: Mapped[datetime] = mapped_column(DateTime, default=datetime.utcnow)
+    started_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
     finished_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     # Moved on every step; a "running" run that hasn't moved for
     # ingest_run.STALLED_AFTER has stopped (the api restarted under it) and

@@ -7,6 +7,7 @@ trailing-5-hours window -- see cli_usage.py's module docstring.
 from datetime import datetime, timedelta
 from zoneinfo import ZoneInfo
 
+from app.timeutil import utcnow
 from app.config import Settings
 from app.models import CliCallLog
 from app.services.cli_usage import check_cli_usage_caps, get_cli_usage_summary, record_cli_call
@@ -41,7 +42,7 @@ def test_daily_cap_blocks_once_reached_and_is_scoped_per_owner(db_session):
 
 def test_daily_cap_resets_at_local_midnight(db_session):
     settings = _settings(cli_max_calls_per_day=1)
-    yesterday = datetime.utcnow() - timedelta(days=1)
+    yesterday = utcnow() - timedelta(days=1)
     db_session.add(CliCallLog(owner_id="owner-a", called_at=yesterday))
     db_session.commit()
     # Yesterday's call shouldn't count against today's fresh daily window.

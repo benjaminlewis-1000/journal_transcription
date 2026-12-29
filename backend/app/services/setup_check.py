@@ -13,6 +13,7 @@ from pathlib import Path
 
 from sqlalchemy.orm import Session
 
+from app.timeutil import utcnow
 from app.config import get_settings
 from app.models import Notebook, Page, Project, Scan
 from app.services.notebook_pages import project_membership_clause
@@ -216,7 +217,7 @@ def _check_worker(settings, now: datetime | None = None) -> list[SetupIssue]:
 def _check_submissions(projects: list[Project], now: datetime | None = None) -> list[SetupIssue]:
     """Submissions that failed or stopped partway (audit #26), which
     otherwise only reach the worker's log."""
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     issues: list[SetupIssue] = []
     for project in projects:
         if project.last_submit_error:
@@ -268,7 +269,7 @@ def _check_uploads(db: Session, projects: list[Project], now: datetime | None = 
         resent_by_itself,
     )
 
-    now = now or datetime.utcnow()
+    now = now or utcnow()
     issues: list[SetupIssue] = []
     by_id = {project.id: project for project in projects}
     uploads = (
@@ -513,7 +514,7 @@ def _check_vision_failures(db: Session, projects: list[Project], settings) -> li
         until = datetime.fromisoformat(settings.google_vision_paused_until)
         when = (
             f"It tries one page again after {until:%Y-%m-%d %H:%M} UTC"
-            if until > datetime.utcnow()
+            if until > utcnow()
             else "It tries one page again the next time a page needs OCR"
         )
         issues.append(

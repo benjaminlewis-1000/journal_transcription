@@ -16,6 +16,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy.orm import Session
 
+from app.timeutil import utcnow
 from app.db import SessionLocal
 from app.models import IngestRun, Project
 from app.services.ingest import IngestProgress, ingest_project
@@ -44,11 +45,11 @@ def running_ingest(db: Session, project_id: str) -> IngestRun | None:
     if run is None:
         return None
     last = run.last_progress_at or run.started_at
-    if datetime.utcnow() - last < STALLED_AFTER:
+    if utcnow() - last < STALLED_AFTER:
         return run
     run.status = "failed"
     run.error = f"Stopped partway: no progress since {last:%Y-%m-%d %H:%M} UTC (the server probably restarted). Start it again."
-    run.finished_at = datetime.utcnow()
+    run.finished_at = utcnow()
     db.commit()
     log.warning("ingest run %s for project %s stalled: %s", run.id, project_id, run.error)
     return None
@@ -66,7 +67,7 @@ def run_ingest_tracked(project_id: str, run_id: str) -> None:
             run.phase = progress.phase
             run.total_files = progress.total_files
             run.processed_files = progress.processed_files
-            run.last_progress_at = datetime.utcnow()
+            run.last_progress_at = utcnow()
             db.commit()
 
         try:
@@ -92,7 +93,7 @@ def run_ingest_tracked(project_id: str, run_id: str) -> None:
                 nonlocal scored_so_far
                 scored_so_far += 1
                 run.processed_files = scored_so_far
-                run.last_progress_at = datetime.utcnow()
+                run.last_progress_at = utcnow()
                 db.commit()
 
             for notebook_id in notebook_ids:
@@ -102,12 +103,12 @@ def run_ingest_tracked(project_id: str, run_id: str) -> None:
             run.phase = "done"
             run.added_count = len(outcome.new_scans)
             run.changed_files = outcome.changed_files
-            run.finished_at = datetime.utcnow()
+            run.finished_at = utcnow()
             db.commit()
         except Exception as exc:
             run.status = "failed"
             run.error = str(exc)
-            run.finished_at = datetime.utcnow()
+            run.finished_at = utcnow()
             db.commit()
     finally:
         db.close()

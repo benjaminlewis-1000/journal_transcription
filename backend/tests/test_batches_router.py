@@ -1,3 +1,4 @@
+from app.timeutil import utcnow
 from app.config import Settings
 from app.models import Notebook, Page, Scan
 from tests.conftest import TEST_CROP, auth_headers, write_test_original, local_scans_folder
@@ -189,7 +190,7 @@ def test_a_page_waiting_past_24h_submits_even_below_the_threshold(client, db_ses
     _enable_transcription(client, headers)
     project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=3)
 
-    old = datetime.utcnow() - timedelta(hours=25)
+    old = utcnow() - timedelta(hours=25)
     db_session.query(Page).update({"created_at": old})
     db_session.commit()
 
@@ -212,7 +213,7 @@ def test_submit_with_claude_p_is_refused_at_once_while_another_submission_runs(c
     client.put("/admin/settings", json={"journal_default_engine": "cli", "batch_min_pages": 1}, headers=headers)
     project_id, _ = _make_project_with_ready_pages(client, headers, tmp_path, db_session, count=2)
     project = db_session.get(Project, project_id)
-    project.submit_lease_token, project.submit_lease_until = "the worker's", datetime.utcnow() + timedelta(minutes=5)
+    project.submit_lease_token, project.submit_lease_until = "the worker's", utcnow() + timedelta(minutes=5)
     db_session.commit()
 
     resp = client.post(f"/projects/{project_id}/batches/submit", headers=headers)

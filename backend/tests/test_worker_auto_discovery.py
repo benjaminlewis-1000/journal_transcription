@@ -1,3 +1,4 @@
+from app.timeutil import utcnow
 from app.models import Project
 from app.worker import worker
 from tests.conftest import add_user
@@ -36,7 +37,7 @@ def test_a_later_successful_tick_clears_a_previously_recorded_error(db_session, 
     from app.services.ingest import IngestOutcome
 
     monkeypatch.setattr("app.services.ingest.ingest_project", lambda db, project, on_progress=None: IngestOutcome(new_scans=[], changed_files=[]))
-    project = _make_project(db_session, tmp_path, last_ingest_error="stale from before", last_ingest_error_at=__import__("datetime").datetime.utcnow())
+    project = _make_project(db_session, tmp_path, last_ingest_error="stale from before", last_ingest_error_at=utcnow())
 
     worker.run_auto_discovery(db_session)
 

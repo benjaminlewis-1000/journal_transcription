@@ -11,6 +11,7 @@ import anthropic
 import httpx2
 import pytest
 
+from app.timeutil import utcnow
 from app.config import Settings
 from app.models import Batch, Notebook, Page, PageText, Project, Run, Scan
 from app.services import batch_collect, batch_submit, batch_uploads, transcribe
@@ -708,7 +709,7 @@ def test_an_upload_with_no_key_noted_isnt_taken_for_never_arrived(db_session, tm
 
 def test_the_banner_is_quiet_while_an_upload_is_simply_under_way(db_session, tmp_path, monkeypatch, settings):
     project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
-    db_session.add(Batch(project_id=project.id, model="m", status="sending", submitted_at=datetime.utcnow()))
+    db_session.add(Batch(project_id=project.id, model="m", status="sending", submitted_at=utcnow()))
     db_session.commit()
 
     assert _check_uploads(db_session, [project]) == []

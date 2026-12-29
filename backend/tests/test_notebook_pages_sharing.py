@@ -9,6 +9,7 @@ from datetime import date, datetime, timedelta
 
 from sqlalchemy import text
 
+from app.timeutil import utcnow
 from app.models import Batch, DateMarker, Notebook, NotebookPage, OcrRun, Page, PageText, Project, ProjectMember, Run, Scan, User
 from app.services.project_delete import delete_project
 from app.services.stitch import stitch_notebook
@@ -220,7 +221,7 @@ def _sent_in_a_batch(db, project, page, answered, at=None):
     run = Run(
         page_id=page.id, batch_id=batch.id, engine="batch", model="claude-sonnet-5-5",
         raw_json={"lines": [{"n": 1, "text": "hi", "new_paragraph": True}]} if answered else {},
-        created_at=at or datetime.utcnow(),
+        created_at=at or utcnow(),
     )
     db.add(run)
     db.flush()
@@ -282,7 +283,7 @@ def test_a_kept_pages_earlier_answer_is_kept_too(db_session, tmp_path):
     answer, paid for in the deleted project's batch, stays as history."""
     owner, _, page = _make_owning_project_with_page(db_session, tmp_path)
     _make_pointing_project(db_session, tmp_path, page)
-    _, earlier_run_id = _sent_in_a_batch(db_session, owner, page, answered=True, at=datetime.utcnow() - timedelta(days=1))
+    _, earlier_run_id = _sent_in_a_batch(db_session, owner, page, answered=True, at=utcnow() - timedelta(days=1))
     later = Run(page_id=page.id, engine="cli", model="claude-sonnet-5-5", raw_json={"lines": []})
     db_session.add(later)
     db_session.flush()
@@ -304,7 +305,7 @@ def test_a_kept_page_that_is_done_waiting_keeps_its_status(db_session, tmp_path)
     earlier run: the empty run goes, the page stays as it is."""
     owner, _, page = _make_owning_project_with_page(db_session, tmp_path)
     _make_pointing_project(db_session, tmp_path, page)
-    _, answered_run_id = _sent_in_a_batch(db_session, owner, page, answered=True, at=datetime.utcnow() - timedelta(days=1))
+    _, answered_run_id = _sent_in_a_batch(db_session, owner, page, answered=True, at=utcnow() - timedelta(days=1))
     _, empty_run_id = _sent_in_a_batch(db_session, owner, page, answered=False)
     db_session.get(Page, page.id).status = "transcribed"
     db_session.commit()
@@ -358,7 +359,7 @@ def test_a_page_waiting_on_a_newer_run_is_left_waiting(db_session, tmp_path):
     sent again, in the other project's batch, after the deleted one's."""
     owner, _, page = _make_owning_project_with_page(db_session, tmp_path)
     pointer_project, _ = _make_pointing_project(db_session, tmp_path, page)
-    earlier = datetime.utcnow() - timedelta(hours=1)
+    earlier = utcnow() - timedelta(hours=1)
     _, old_run_id = _sent_in_a_batch(db_session, owner, page, answered=False, at=earlier)
     other_batch_id, new_run_id = _sent_in_a_batch(db_session, pointer_project, page, answered=False)
 

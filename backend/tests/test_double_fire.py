@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from sqlalchemy.orm import sessionmaker
 
+from app.timeutil import utcnow
 from app.config import Settings
 from app.models import Batch, DateMarker, IngestRun, Notebook, Page, PageText, Project, Run, Scan, Span
 from app.services import batch_collect, batch_submit
@@ -152,7 +153,7 @@ def test_a_submit_that_waited_looks_again_before_sending(db_session, tmp_path, m
 
 def test_a_submission_still_running_refuses_another(db_session, tmp_path, monkeypatch, settings):
     project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
-    project.submit_lease_token, project.submit_lease_until = "someone-else", datetime.utcnow() + timedelta(minutes=5)
+    project.submit_lease_token, project.submit_lease_until = "someone-else", utcnow() + timedelta(minutes=5)
     db_session.commit()
     SlowBatchEngine.sent = []
     monkeypatch.setattr(batch_submit, "BatchEngine", SlowBatchEngine)
@@ -165,7 +166,7 @@ def test_a_submission_still_running_refuses_another(db_session, tmp_path, monkey
 def test_a_crashed_submission_frees_itself_and_is_reported(db_session, tmp_path, monkeypatch, settings):
     # The server died mid-submit: its mark was never cleared, only ran out.
     project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
-    project.submit_lease_token, project.submit_lease_until = "died", datetime.utcnow() - timedelta(minutes=1)
+    project.submit_lease_token, project.submit_lease_until = "died", utcnow() - timedelta(minutes=1)
     db_session.commit()
     SlowBatchEngine.sent = []
     monkeypatch.setattr(batch_submit, "BatchEngine", SlowBatchEngine)
@@ -192,7 +193,7 @@ def test_a_submission_that_stalled_past_its_mark_stops_instead_of_carrying_on(db
             calls.append(page_input.page_id)
             # While this one was "stuck", its mark ran out and another took over.
             taker = other.get(Project, project.id)
-            taker.submit_lease_token, taker.submit_lease_until = "new-owner", datetime.utcnow() + timedelta(minutes=5)
+            taker.submit_lease_token, taker.submit_lease_until = "new-owner", utcnow() + timedelta(minutes=5)
             other.commit()
             return GOOD
 
@@ -228,7 +229,7 @@ def test_the_mark_is_cleared_even_when_a_submit_fails(db_session, tmp_path, monk
 def test_an_idle_tick_never_touches_the_mark(db_session, tmp_path, monkeypatch, settings):
     # Nothing ready: no write at all, so even another submission's live mark doesn't get in the way.
     project = _make_project_with_ready_pages(db_session, tmp_path, count=0)
-    project.submit_lease_token, project.submit_lease_until = "someone-else", datetime.utcnow() + timedelta(minutes=5)
+    project.submit_lease_token, project.submit_lease_until = "someone-else", utcnow() + timedelta(minutes=5)
     db_session.commit()
 
     assert batch_submit.submit_ready_pages(db_session, project, force=True)["batches"] == []
@@ -239,7 +240,7 @@ def test_an_idle_tick_never_touches_the_mark(db_session, tmp_path, monkeypatch, 
 def test_submit_from_the_app_while_one_is_running_says_so(client, db_session, tmp_path, monkeypatch, settings):
     project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
     project.credential_owner_id = None  # any admin may submit for it
-    project.submit_lease_token, project.submit_lease_until = "someone-else", datetime.utcnow() + timedelta(minutes=5)
+    project.submit_lease_token, project.submit_lease_until = "someone-else", utcnow() + timedelta(minutes=5)
     db_session.commit()
 
     resp = client.post(f"/projects/{project.id}/batches/submit?force=true", headers=auth_headers("root", "journal-admins"))
@@ -252,7 +253,7 @@ def test_the_worker_waits_its_turn_and_reports_real_failures(db_session, tmp_pat
     from app.worker import worker
 
     project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
-    project.submit_lease_token, project.submit_lease_until = "someone-else", datetime.utcnow() + timedelta(minutes=5)
+    project.submit_lease_token, project.submit_lease_until = "someone-else", utcnow() + timedelta(minutes=5)
     db_session.commit()
     with caplog.at_level("INFO", logger="journal.worker"):
         worker.run_batch_auto_submit(db_session)
@@ -345,11 +346,13 @@ def test_vision_is_called_with_its_timeout(db_session, monkeypatch):
     response = SimpleNamespace(error=SimpleNamespace(message=""), full_text_annotation=SimpleNamespace(pages=[]))
     monkeypatch.setattr(vision_ocr, "get_settings", lambda user_id=None: Settings(google_vision_enabled=True))
     monkeypatch.setattr(vision_ocr, "page_jpeg", lambda page: b"jpeg")
-    monkeypatch.setattr(vision_ocr, "_vision_client", lambda owner: SimpleNamespace(document_text_detection=lambda image, timeout: seen.update(timeout=timeout) or response))
+    monkeypatch.setattr(vision_ocr, "_vision_client", lambda owner: SimpleNamespace(document_text_detection=lambda image, retry, timeout: seen.update(retry=retry, timeout=timeout) or response))
 
     vision_ocr.run_vision_ocr(db_session, page, None)
 
-    assert seen == {"timeout": 120}
+    # A timeout, and retry=None said outright (no default here): the library
+    # never retries a paid call by itself (audit #51).
+    assert seen == {"retry": None, "timeout": 120}
 
 
 # --- collecting a batch once ---------------------------------------------------
@@ -373,7 +376,7 @@ def test_two_collects_at_once_apply_the_results_once(db_session, monkeypatch, al
     db_session.add(page)
     db_session.flush()
     if already_transcribed:
-        old = Run(page_id=page.id, engine="cli", model="m", raw_json={"lines": []}, created_at=datetime.utcnow() - timedelta(days=1))
+        old = Run(page_id=page.id, engine="cli", model="m", raw_json={"lines": []}, created_at=utcnow() - timedelta(days=1))
         db_session.add(old)
         db_session.flush()
         db_session.add(PageText(page_id=page.id, run_id=old.id, text="old"))
@@ -487,7 +490,7 @@ def test_an_ingest_that_stopped_partway_shows_as_failed_and_a_new_one_can_start(
     project_id = client.post(
         "/projects", json={"name": "M", "source_type": "local", "source_path_or_folder_id": str(local_scans_folder(tmp_path)), "languages": ["en"]}, headers=headers
     ).json()["id"]
-    stuck = IngestRun(project_id=project_id, started_at=datetime.utcnow() - timedelta(hours=1), last_progress_at=datetime.utcnow() - timedelta(minutes=11))
+    stuck = IngestRun(project_id=project_id, started_at=utcnow() - timedelta(hours=1), last_progress_at=utcnow() - timedelta(minutes=11))
     db_session.add(stuck)
     db_session.commit()
 
@@ -505,7 +508,7 @@ def test_a_running_ingest_records_its_progress(db_session, tmp_path, monkeypatch
     project = Project(name="p", source_type="local", source_path_or_folder_id=str(tmp_path))
     db_session.add(project)
     db_session.flush()
-    run = IngestRun(project_id=project.id, last_progress_at=datetime.utcnow() - timedelta(hours=1))
+    run = IngestRun(project_id=project.id, last_progress_at=utcnow() - timedelta(hours=1))
     db_session.add(run)
     db_session.commit()
     seen = []
@@ -520,7 +523,7 @@ def test_a_running_ingest_records_its_progress(db_session, tmp_path, monkeypatch
 
     ingest_run.run_ingest_tracked(project.id, run.id)
 
-    assert datetime.utcnow() - seen[0] < timedelta(minutes=1)
+    assert utcnow() - seen[0] < timedelta(minutes=1)
 
 
 # --- failing loudly -----------------------------------------------------------------
@@ -558,8 +561,8 @@ def test_the_banner_shows_failing_and_interrupted_submissions(db_session):
     from app.services.setup_check import _check_submissions
 
     failing = Project(name="A", source_type="local", source_path_or_folder_id="/a", last_submit_error="Anthropic: credit balance too low")
-    cut_off = Project(name="B", source_type="local", source_path_or_folder_id="/b", submit_interrupted_at=datetime.utcnow() - timedelta(hours=2))
-    long_ago = Project(name="C", source_type="local", source_path_or_folder_id="/c", submit_interrupted_at=datetime.utcnow() - timedelta(days=2))
+    cut_off = Project(name="B", source_type="local", source_path_or_folder_id="/b", submit_interrupted_at=utcnow() - timedelta(hours=2))
+    long_ago = Project(name="C", source_type="local", source_path_or_folder_id="/c", submit_interrupted_at=utcnow() - timedelta(days=2))
     db_session.add_all([failing, cut_off, long_ago])
     db_session.commit()
 

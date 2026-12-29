@@ -7,6 +7,7 @@ from types import SimpleNamespace
 import pytest
 from sqlalchemy.exc import OperationalError
 
+from app.timeutil import utcnow
 from app.config import Settings
 from app.models import Notebook, OcrRun, Page, Project, Scan
 from app.services import vision_ocr
@@ -77,7 +78,7 @@ def test_an_account_problem_costs_the_pages_nothing_and_pauses_after_3(db_sessio
     assert len(calls) == 3
     assert all(p.ocr_attempts == 0 for p in pages)  # refused before any work: no page is to blame
     assert store["google_vision_pause_reason"] == "credential revoked"
-    assert datetime.fromisoformat(store["google_vision_paused_until"]) > datetime.utcnow() + timedelta(hours=5)
+    assert datetime.fromisoformat(store["google_vision_paused_until"]) > utcnow() + timedelta(hours=5)
 
 
 def test_a_page_problem_counts_against_the_page(db_session, monkeypatch, store):
@@ -121,10 +122,10 @@ def test_waste_is_capped_when_every_call_fails(db_session, monkeypatch, store):
         worker.run_vision_ocr_pending(db_session)
     assert len(calls) == 3
 
-    store["google_vision_paused_until"] = (datetime.utcnow() - timedelta(minutes=1)).isoformat()  # 6 h later
+    store["google_vision_paused_until"] = (utcnow() - timedelta(minutes=1)).isoformat()  # 6 h later
     worker.run_vision_ocr_pending(db_session)
     assert len(calls) == 4
-    assert datetime.fromisoformat(store["google_vision_paused_until"]) > datetime.utcnow()
+    assert datetime.fromisoformat(store["google_vision_paused_until"]) > utcnow()
 
 
 def test_failures_count_toward_the_per_tick_cap(db_session, monkeypatch, store):
@@ -141,7 +142,7 @@ def test_a_page_that_worked_clears_a_pause_that_has_run_out(db_session, monkeypa
     _pages(db_session, 2)
     store.update(
         google_vision_failures_in_a_row=7,
-        google_vision_paused_until=(datetime.utcnow() - timedelta(minutes=1)).isoformat(),
+        google_vision_paused_until=(utcnow() - timedelta(minutes=1)).isoformat(),
         google_vision_pause_reason="credential revoked",
     )
     calls = _vision(monkeypatch, lambda page: None)
@@ -160,7 +161,7 @@ def test_a_paid_result_gets_a_second_try_when_the_database_is_busy(db_session, m
     monkeypatch.setattr(vision_ocr, "SAVE_RETRY_SECONDS", 0)
     response = SimpleNamespace(error=SimpleNamespace(message=""), full_text_annotation=SimpleNamespace(pages=[]))
     sent = []
-    monkeypatch.setattr(vision_ocr, "_vision_client", lambda owner_id: SimpleNamespace(document_text_detection=lambda image, timeout=None: sent.append(1) or response))
+    monkeypatch.setattr(vision_ocr, "_vision_client", lambda owner_id: SimpleNamespace(document_text_detection=lambda image, retry=None, timeout=None: sent.append(1) or response))
     real_commit = db_session.commit
     commits = []
 
@@ -188,7 +189,7 @@ def test_account_failures_are_told_apart_from_page_failures(db_session, monkeypa
         monkeypatch.setattr(vision_ocr, "get_shared_credentials", lambda owner_id: (_ for _ in ()).throw(FileNotFoundError("no file")))
     else:
 
-        def refuse(image, timeout=None):
+        def refuse(image, retry=None, timeout=None):
             raise google_errors.PermissionDenied("Cloud Vision API has not been used in project")
 
         monkeypatch.setattr(vision_ocr, "_vision_client", lambda owner_id: SimpleNamespace(document_text_detection=refuse))
@@ -257,7 +258,7 @@ def test_the_admin_banner_shows_a_vision_pause_and_given_up_pages(db_session, mo
     project, (page,) = _pages(db_session, 1)
     page.ocr_attempts = 3
     db_session.commit()
-    until = (datetime.utcnow() + timedelta(hours=5)).isoformat()
+    until = (utcnow() + timedelta(hours=5)).isoformat()
     monkeypatch.setattr(
         setup_check,
         "get_settings",

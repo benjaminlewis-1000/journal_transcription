@@ -15,6 +15,7 @@ from datetime import datetime, timedelta
 
 from sqlalchemy import or_
 
+from app.timeutil import utcnow
 from app.config import get_settings
 from app.db import SessionLocal
 from app.models import Batch, Notebook, NotebookPage, OcrRun, Page, Project, Scan
@@ -122,7 +123,7 @@ def poll_batches(db) -> None:
             if batch.poll_failures >= MAX_BATCH_POLL_FAILURES:
                 _fail_batch(db, batch, f"results were still missing {result['missing']} page(s) after {batch.poll_failures} downloads")
             db.commit()
-        elif batch.submitted_at and datetime.utcnow() - batch.submitted_at > timedelta(hours=BATCH_STALE_HOURS):
+        elif batch.submitted_at and utcnow() - batch.submitted_at > timedelta(hours=BATCH_STALE_HOURS):
             _fail_batch(db, batch, f"still '{result['status']}' after {BATCH_STALE_HOURS}h")
             db.commit()
 
@@ -155,7 +156,7 @@ def run_auto_discovery(db) -> None:
             db.rollback()  # first: reading project.id needs a usable session
             log.exception("auto-discovery failed for project %s", project.id)
             project.last_ingest_error = str(exc)
-            project.last_ingest_error_at = datetime.utcnow()
+            project.last_ingest_error_at = utcnow()
             db.commit()
 
 
@@ -233,7 +234,7 @@ def run_batch_auto_submit(db) -> None:
                 usage_limit_hit_at = settings.cli_usage_limit_hit_at
                 probing = False
                 if usage_limit_hit_at is not None:
-                    elapsed = (datetime.utcnow() - datetime.fromisoformat(usage_limit_hit_at)).total_seconds()
+                    elapsed = (utcnow() - datetime.fromisoformat(usage_limit_hit_at)).total_seconds()
                     if elapsed < USAGE_LIMIT_PROBE_COOLDOWN_SECONDS:
                         continue
                     if settings.cli_max_calls_per_5h is not None and settings.cli_max_calls_per_5h < 1:
@@ -262,7 +263,7 @@ def run_batch_auto_submit(db) -> None:
                         project.name,
                         USAGE_LIMIT_PROBE_COOLDOWN_SECONDS // 3600,
                     )
-                    write_overrides({"cli_usage_limit_hit_at": datetime.utcnow().isoformat()}, project.credential_owner_id)
+                    write_overrides({"cli_usage_limit_hit_at": utcnow().isoformat()}, project.credential_owner_id)
                 elif probing and result["done"] >= 1:
                     # The probe actually went through -- the real
                     # Pro/Max limit has reset, not just our own
@@ -317,14 +318,14 @@ def run_batch_auto_submit(db) -> None:
                 # forever.
                 armed_at = settings.batch_auto_submit_armed_at
                 if armed_at is not None:
-                    seconds_armed = (datetime.utcnow() - datetime.fromisoformat(armed_at)).total_seconds()
+                    seconds_armed = (utcnow() - datetime.fromisoformat(armed_at)).total_seconds()
                     if seconds_armed < BATCH_AUTO_SUBMIT_ARM_DELAY_SECONDS:
                         continue
                 # Also hold off while a human is actively working through
                 # Split Review for this project -- see
                 # BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_COOLDOWN_SECONDS.
                 if project.last_split_activity_at is not None:
-                    seconds_idle = (datetime.utcnow() - project.last_split_activity_at).total_seconds()
+                    seconds_idle = (utcnow() - project.last_split_activity_at).total_seconds()
                     if seconds_idle < BATCH_AUTO_SUBMIT_SPLIT_ACTIVITY_COOLDOWN_SECONDS:
                         continue
                 result = submit_ready_pages(db, project)
@@ -350,7 +351,7 @@ def run_batch_auto_submit(db) -> None:
             # On the admin banner too, not only in this log (audit #26).
             try:
                 project.last_submit_error = (str(exc) or repr(exc))[:1000]
-                project.last_submit_error_at = datetime.utcnow()
+                project.last_submit_error_at = utcnow()
                 db.commit()
             except Exception:
                 _rollback(db)
@@ -400,7 +401,7 @@ def run_cli_credential_heartbeat(db) -> None:
             continue
         last = settings.cli_last_heartbeat_at
         if last is not None:
-            hours_since = (datetime.utcnow() - datetime.fromisoformat(last)).total_seconds() / 3600
+            hours_since = (utcnow() - datetime.fromisoformat(last)).total_seconds() / 3600
             if hours_since < interval:
                 continue
 
@@ -413,7 +414,7 @@ def run_cli_credential_heartbeat(db) -> None:
             write_overrides({"cli_credential_error": f"Couldn't reach claude_cli: {exc}"}, owner_id)
             continue
 
-        write_overrides({"cli_last_heartbeat_at": datetime.utcnow().isoformat()}, owner_id)
+        write_overrides({"cli_last_heartbeat_at": utcnow().isoformat()}, owner_id)
         # A heartbeat landing in a Pro/Max usage window must not be filed
         # as a broken credential -- that pauses cli auto-submit until
         # someone clicks "Check it works" (audit #8). record_cli_check
@@ -450,7 +451,7 @@ def run_vision_ocr_pending(db) -> None:
     # pages of admins with Vision on and not paused are read at all. Every
     # page without OCR used to be loaded every tick, and only then checked
     # for whose it was (audit #45).
-    now = datetime.utcnow()
+    now = utcnow()
     owners: dict[str | None, _VisionOwner] = {
         owner_id: _VisionOwner(owner_id, get_settings(owner_id), now) for (owner_id,) in db.query(Project.credential_owner_id).distinct()
     }

@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 
+from app.timeutil import utcnow
 from app.models import Batch, Notebook, Page, Project, Run, Scan
 from app.worker import worker
 from tests.conftest import TEST_CROP, add_user, write_test_original
@@ -75,7 +76,7 @@ def test_poll_batches_gives_up_on_a_stale_batch_even_without_exceptions(db_sessi
     monkeypatch.setattr(
         "app.services.batch_collect.collect_batch_results", lambda db, batch: {"status": "in_progress", "collected": 0}
     )
-    stale_time = datetime.utcnow() - timedelta(hours=worker.BATCH_STALE_HOURS + 1)
+    stale_time = utcnow() - timedelta(hours=worker.BATCH_STALE_HOURS + 1)
     page, batch = _make_batch_with_page(db_session, tmp_path, submitted_at=stale_time)
 
     worker.poll_batches(db_session)
@@ -91,7 +92,7 @@ def test_poll_batches_leaves_a_fresh_in_progress_batch_alone(db_session, tmp_pat
     monkeypatch.setattr(
         "app.services.batch_collect.collect_batch_results", lambda db, batch: {"status": "in_progress", "collected": 0}
     )
-    page, batch = _make_batch_with_page(db_session, tmp_path, submitted_at=datetime.utcnow())
+    page, batch = _make_batch_with_page(db_session, tmp_path, submitted_at=utcnow())
 
     worker.poll_batches(db_session)
 

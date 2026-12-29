@@ -49,8 +49,7 @@ class ProjectOut(BaseModel):
     # screens can leave out what it doesn't allow (audit #33).
     my_role: str | None = None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class MemberIn(BaseModel):
@@ -73,8 +72,7 @@ class NotebookOut(BaseModel):
     # and zero actual entries -- enabled, but genuinely empty.
     has_reviewed_pages: bool = False
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class NotebookLayoutUpdate(BaseModel):
@@ -151,8 +149,7 @@ class DateMarkerOut(BaseModel):
     date: date
     raw_text: str | None
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class PageLinesUpdate(BaseModel):
@@ -227,8 +224,7 @@ class EntryOut(BaseModel):
     pictures: list[dict] = []
     segments: list[EntrySegmentOut]
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 
 class PageLineRangeUpdate(BaseModel):

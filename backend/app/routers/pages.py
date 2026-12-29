@@ -5,6 +5,7 @@ from fastapi.responses import Response
 from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session
 
+from app.timeutil import utcnow
 from app.auth import CurrentUser, require_project_role
 from app.db import get_db
 from app.models import DateMarker, Notebook, OcrRun, Page, PagePicture, PageText, Run, Span, User
@@ -105,7 +106,7 @@ def _assert_lease_free(db: Session, page: Page, current: CurrentUser, window: st
     """
     if page.leased_by is None:
         return
-    if page.leased_at is None or datetime.utcnow() - page.leased_at >= LEASE_TTL:
+    if page.leased_at is None or utcnow() - page.leased_at >= LEASE_TTL:
         return
     if page.leased_by == current.user.id:
         if _same_window(page, window):
@@ -171,7 +172,7 @@ def acquire_lease(
         else:
             message = "This page isn't waiting for review any more."
         raise _conflict("not_awaiting_review", message)
-    now = datetime.utcnow()
+    now = utcnow()
     stale_cutoff = now - LEASE_TTL
     mine = Page.leased_by == current.user.id
     if take_over:
@@ -477,7 +478,7 @@ def review_queue(
     # exactly as available as no lease at all, and showing it would grey
     # out a page nobody is actually holding (acquire_lease above lets
     # anyone take it at that point regardless).
-    stale_cutoff = datetime.utcnow() - LEASE_TTL
+    stale_cutoff = utcnow() - LEASE_TTL
     leases_by_page = {
         row.page_id: (row.leased_by, row.display_name, row.lease_window)
         for row in (

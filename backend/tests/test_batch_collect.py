@@ -6,6 +6,7 @@ collect_batch_results.
 """
 from types import SimpleNamespace
 
+from app.timeutil import utcnow
 from app.models import Batch, Notebook, Page, PageText, Project, Run, Scan
 from app.services.batch_collect import collect_batch_results
 from app.services.transcribe import BatchEngine
@@ -227,7 +228,7 @@ def test_an_old_batchs_result_is_skipped_for_a_page_resubmitted_since(db_session
     new_batch = Batch(project_id=old_batch.project_id, api_batch_id="api-batch-2", model="claude-sonnet-5-5", status="submitted")
     db_session.add(new_batch)
     db_session.flush()
-    db_session.add(Run(page_id=page.id, batch_id=new_batch.id, engine="batch", model="claude-sonnet-5-5", created_at=datetime.utcnow() + timedelta(seconds=1)))
+    db_session.add(Run(page_id=page.id, batch_id=new_batch.id, engine="batch", model="claude-sonnet-5-5", created_at=utcnow() + timedelta(seconds=1)))
     db_session.commit()
     errored = {"custom_id": page.id, "status": "errored", "transcription": None, "error": "overloaded",
                "tokens_in": None, "tokens_out": None, "tokens_cache_write": None, "tokens_cache_read": None}

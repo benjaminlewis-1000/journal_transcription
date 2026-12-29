@@ -103,7 +103,9 @@ def run_vision_ocr(db, page: Page, owner_id: str | None) -> OcrRun | None:
     image = vision.Image(content=page_jpeg(page))
     try:
         # 2 minutes, not the library's 10: a stuck call fails (and is counted) sooner.
-        response = client.document_text_detection(image=image, timeout=VISION_TIMEOUT_SECONDS)
+        # retry=None: never let the library retry a paid call by itself, as
+        # BatchEngine's max_retries=0 (it's the default today; audit #51).
+        response = client.document_text_detection(image=image, retry=None, timeout=VISION_TIMEOUT_SECONDS)
     except _ACCOUNT_ERRORS as exc:
         raise VisionAccountError(f"Google turned the request away: {exc}") from exc
     if response.error.message:

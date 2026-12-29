@@ -1,5 +1,6 @@
 from datetime import datetime, timedelta
 
+from app.timeutil import utcnow
 from app.models import Notebook, Page, PageText, Project, ProjectMember, Run, Scan, Span, User
 from tests.conftest import TEST_CROP, auth_headers, write_test_original
 
@@ -638,7 +639,7 @@ def test_an_expired_lease_can_be_taken_by_someone_else(client, db_session, tmp_p
     _add_member(db_session, "editor-b", project.id, "editor")
 
     page.leased_by = holder.id
-    page.leased_at = datetime.utcnow() - timedelta(minutes=10)
+    page.leased_at = utcnow() - timedelta(minutes=10)
     db_session.commit()
 
     resp_b = client.post(f"/projects/{project.id}/pages/{page.id}/lease", headers=auth_headers("editor-b"))
@@ -684,7 +685,7 @@ def test_review_queue_surfaces_an_active_lease_but_not_an_expired_one(client, db
     holder = _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
 
     page.leased_by = holder.id
-    page.leased_at = datetime.utcnow()
+    page.leased_at = utcnow()
     db_session.commit()
 
     resp = client.get(f"/projects/{project.id}/pages/review-queue", headers=auth_headers(AUTH_SUBJECT))
@@ -692,7 +693,7 @@ def test_review_queue_surfaces_an_active_lease_but_not_an_expired_one(client, db
     assert item["leased_by"] == holder.id
     assert item["leased_by_name"] == AUTH_SUBJECT
 
-    page.leased_at = datetime.utcnow() - timedelta(minutes=10)
+    page.leased_at = utcnow() - timedelta(minutes=10)
     db_session.commit()
 
     resp2 = client.get(f"/projects/{project.id}/pages/review-queue", headers=auth_headers(AUTH_SUBJECT))

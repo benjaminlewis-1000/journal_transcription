@@ -17,13 +17,14 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import func
 from sqlalchemy.orm import Session
 
+from app.timeutil import utcnow
 from app.models import CliCallLog
 
 _WEEKDAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
 
 
 def record_cli_call(db: Session, owner_id: str) -> None:
-    db.add(CliCallLog(owner_id=owner_id, called_at=datetime.utcnow()))
+    db.add(CliCallLog(owner_id=owner_id, called_at=utcnow()))
     db.commit()
 
 

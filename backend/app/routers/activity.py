@@ -3,6 +3,7 @@ from datetime import datetime, timedelta
 from fastapi import APIRouter, Depends, HTTPException
 from sqlalchemy.orm import Session
 
+from app.timeutil import utcnow
 from app.auth import CurrentUser, check_project_role, get_current_user
 from app.db import get_db
 from app.models import ActivitySession, Project
@@ -31,7 +32,7 @@ def get_usage_rows(db: Session, user_id: str | None = None, project_id: str | No
             "user_id": row.user_id,
             "project_id": row.project_id,
             # "Z" suffix is load-bearing: every timestamp in this app is
-            # stored via datetime.utcnow() (naive, no tzinfo), and a
+            # stored via utcnow() (naive, no tzinfo), and a
             # naive isoformat() string with no timezone marker is parsed
             # by JS Date() as *local* time, not UTC -- silently shifting
             # every timestamp by the viewer's own UTC offset before any
@@ -68,7 +69,7 @@ def heartbeat(body: HeartbeatIn, current: CurrentUser = Depends(get_current_user
         if db.get(Project, body.project_id) is None:
             raise HTTPException(status_code=404, detail="No such project")
         check_project_role(db, current, body.project_id)
-    now = datetime.utcnow()
+    now = utcnow()
     session = db.query(ActivitySession).filter_by(user_id=current.user.id).order_by(ActivitySession.last_seen_at.desc()).first()
     if session and session.project_id == body.project_id and (now - session.last_seen_at) < IDLE_GAP:
         session.last_seen_at = now

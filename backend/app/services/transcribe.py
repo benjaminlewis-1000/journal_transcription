@@ -26,6 +26,7 @@ from pathlib import Path
 import anthropic
 import httpx
 
+from app.timeutil import utcnow
 from app.config import get_settings
 from app.services.page_image import page_jpeg, unchanged_original
 
@@ -94,7 +95,7 @@ def _log_parse_failure(page_id: str, raw_text: str) -> None:
 
     out_dir = Path(get_settings().journal_data_dir) / "cli_parse_failures"
     out_dir.mkdir(parents=True, exist_ok=True)
-    stamp = datetime.datetime.utcnow().strftime("%Y%m%dT%H%M%S")
+    stamp = utcnow().strftime("%Y%m%dT%H%M%S")
     (out_dir / f"{stamp}_{page_id}.txt").write_text(raw_text)
 
 
@@ -489,7 +490,7 @@ def record_cli_check(owner_id: str, result: dict) -> dict:
         write_overrides({"cli_credential_error": None, "cli_usage_limit_hit_at": None}, owner_id)
         return {"ok": True, "detail": None, "usage_limit": False}
     if is_usage_limit(failure):
-        write_overrides({"cli_credential_error": None, "cli_usage_limit_hit_at": datetime.utcnow().isoformat()}, owner_id)
+        write_overrides({"cli_credential_error": None, "cli_usage_limit_hit_at": utcnow().isoformat()}, owner_id)
         return {"ok": False, "detail": failure, "usage_limit": True}
     write_overrides({"cli_credential_error": failure}, owner_id)
     return {"ok": False, "detail": failure, "usage_limit": False}
