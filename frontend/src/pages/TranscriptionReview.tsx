@@ -17,10 +17,11 @@ import { flagBoxStyle } from "../components/review/FlagChoices";
 import NeighborLine from "../components/review/NeighborLine";
 import PhoneReview, { PHONE_QUERY } from "../components/review/PhoneReview";
 import PictureBoxEditor from "../components/PictureBoxEditor";
-import { modelColor, QueueItem, QueueList } from "../components/review/QueueList";
+import { modelColor, QueueList } from "../components/review/QueueList";
 import { FlagPopover, Line } from "../components/review/ReviewLine";
 import SaveStatusIndicator from "../components/review/SaveStatusIndicator";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
+import { useKeepQueueFresh, useReviewQueue } from "../hooks/review/useReviewQueue";
 import { useMeasuredHeight } from "../hooks/useMeasuredHeight";
 import { usePageImageSize } from "../hooks/review/usePageImageSize";
 import { usePageNeighbors } from "../hooks/review/usePageNeighbors";
@@ -50,9 +51,6 @@ const IDLE_MINUTES = IDLE_RELEASE_MS / 60_000;
 // How often a visible window re-checks (and refreshes) its page's lease.
 const LEASE_CHECK_MS = 15_000;
 const IDLE_CHECK_MS = 15_000;
-// How often the queue is fetched again while it's on screen (see
-// keepQueueFresh).
-export const QUEUE_REFRESH_MS = 30_000;
 // The floating save bar's distance from the window's bottom right corner.
 export const SAVE_BAR_INSET = 18;
 // How long the idle exit waits for pending saves before giving up and
@@ -109,11 +107,7 @@ const QUEUE_ALONE: React.CSSProperties = { height: "calc(100dvh - 150px)" };
 export default function TranscriptionReview() {
   const { projectId } = useParams();
   const navigate = useNavigate();
-  const [queue, setQueue] = useState<QueueItem[]>([]);
-  const [myUserId, setMyUserId] = useState<string | null>(null);
-  useEffect(() => {
-    api.me().then((me) => setMyUserId(me.id));
-  }, []);
+  const { queue, setQueue, queueRef, myUserId, loadQueueRef, onQueueLoadedRef, openFirstRef } = useReviewQueue(projectId);
   const [current, setCurrent] = useState<ReviewPage | null>(null);
   const [lines, setLines] = useState<ReviewLine[]>([]);
   const [flags, setFlags] = useState<ReviewFlag[]>([]);
@@ -243,14 +237,12 @@ export default function TranscriptionReview() {
   const projectIdRef = useRef(projectId);
   const dateMarkersRef = useRef(dateMarkers);
   const flagsRef = useRef(flags);
-  const queueRef = useRef(queue);
   editingLineNRef.current = editingLineN;
   linesRef.current = lines;
   currentRef.current = current;
   projectIdRef.current = projectId;
   dateMarkersRef.current = dateMarkers;
   flagsRef.current = flags;
-  queueRef.current = queue;
 
   // Mouse/key/scroll/touch activity, as a timestamp -- the idle exit
   // below reads it (that's what lets go of a page nobody's working on;
@@ -324,7 +316,6 @@ export default function TranscriptionReview() {
   // the queue (pages may have been reviewed or taken meanwhile). `focus`
   // and `visibilitychange` both fire on a tab switch -- one check is
   // enough.
-  const loadQueueRef = useRef<() => void>(() => undefined);
   useEffect(() => {
     let lastReturnAt = 0;
     const onReturn = () => {
@@ -377,54 +368,6 @@ export default function TranscriptionReview() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [current?.page_id, queue]);
 
-
-  // Guards the auto-open below against firing twice for the same mount --
-  // confirmed live (2026-12-15): under StrictMode (the dev domain always
-  // runs this), this effect runs, cleans up, and runs again on mount,
-  // firing two separate openPage calls for the first page. Both resolve
-  // and apply, and since apply() unconditionally nulls out
-  // imgNaturalSize/imgRenderedSize, the second apply wiped out the
-  // measurements the first one's image had already loaded and sized
-  // correctly -- with the image's src unchanged between the two, onLoad
-  // never fires again to recompute them, so the page was stuck looking
-  // unspaced until a real navigation away and back forced a fresh image
-  // load. A plain ref (not state) survives the StrictMode remount in a
-  // way a state flag wouldn't need to, and costs nothing on every other
-  // (single-fire) mount.
-  const autoOpenedRef = useRef(false);
-  const onQueueLoadedRef = useRef<(items: typeof queue) => void>(() => undefined);
-
-  useEffect(() => {
-    if (!projectId) return;
-    const loadQueue = () =>
-      api.reviewQueue(projectId).then((items) => {
-        setQueue(items);
-        onQueueLoadedRef.current(items);
-        // Opening the review queue should drop you straight into the
-        // first available page instead of an empty screen -- nobody
-        // actually wants to click the first queue item by hand every
-        // time. Skips anything already leased by someone else so this
-        // doesn't immediately bounce off a 409 and a notification on
-        // the very first load. That includes pages open in this
-        // reviewer's other windows: opening a second window never takes
-        // a page from the first (clicking one does, see moveHere).
-        if (!autoOpenedRef.current) {
-          const first = items.find((item) => !item.leased_by);
-          if (first) {
-            autoOpenedRef.current = true;
-            openPage(first.page_id);
-          }
-        }
-      });
-    loadQueue();
-    // Fetched again while it's on screen (see keepQueueFresh) and whenever
-    // this window comes back to the front.
-    loadQueueRef.current = loadQueue;
-    return () => {
-      loadQueueRef.current = () => undefined;
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectId]);
 
   // The words just before and after this page (see usePageNeighbors).
   const around = usePageNeighbors(projectId, current?.page_id, saver);
@@ -701,6 +644,8 @@ export default function TranscriptionReview() {
   };
   const openPageRef = useRef(openPage);
   openPageRef.current = openPage;
+  // The queue's first fetch opens its first free page (see useReviewQueue).
+  openFirstRef.current = (pageId) => openPage(pageId);
   // Picking a page from the queue. The same function every render, so the
   // queue's rows aren't all drawn again whenever this screen is.
   const openFromQueue = useCallback((pageId: string) => openPageRef.current(pageId, undefined, { explicit: true }), []);
@@ -826,13 +771,7 @@ export default function TranscriptionReview() {
   // window sees the page free again (onQueueLoadedRef).
   const [phoneQueueOpen, setPhoneQueueOpen] = useState(false);
   const keepQueueFresh = !isPhone || !current || phoneQueueOpen || pageLost;
-  useEffect(() => {
-    if (!projectId || !keepQueueFresh) return;
-    const interval = setInterval(() => {
-      if (document.visibilityState === "visible") loadQueueRef.current();
-    }, QUEUE_REFRESH_MS);
-    return () => clearInterval(interval);
-  }, [projectId, keepQueueFresh]);
+  useKeepQueueFresh(projectId, keepQueueFresh, loadQueueRef);
   // Opening the phone's queue fetches it then, so it isn't the list from
   // when the page opened.
   const onPhoneQueueOpenChange = useCallback((open: boolean) => {
