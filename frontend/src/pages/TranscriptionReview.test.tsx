@@ -1,7 +1,7 @@
 import { MantineProvider } from "@mantine/core";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { StrictMode } from "react";
+import { Profiler, StrictMode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import TranscriptionReview, { IDLE_RELEASE_MS, neighborPlacement, QUEUE_REFRESH_MS, SAVE_BAR_INSET } from "./TranscriptionReview";
@@ -20,6 +20,20 @@ vi.mock("@tanstack/react-virtual", async (importOriginal) => {
       queueListDrawn();
       return real.useVirtualizer(options);
     }) as typeof real.useVirtualizer,
+  };
+});
+
+// Counts each time a line's row is drawn on the computer screen: every row
+// draws its date chip, which calls dateChipLook once each time.
+const lineRowDrawn = vi.hoisted(() => vi.fn());
+vi.mock("../components/review/DateChoices", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../components/review/DateChoices")>();
+  return {
+    ...real,
+    dateChipLook: ((...args: Parameters<typeof real.dateChipLook>) => {
+      lineRowDrawn();
+      return real.dateChipLook(...args);
+    }) as typeof real.dateChipLook,
   };
 });
 
@@ -257,6 +271,77 @@ describe("TranscriptionReview", () => {
     await user.click(screen.getByText("second line"));
     expect(await screen.findByDisplayValue("second line")).toBeInTheDocument();
     expect(queueListDrawn.mock.calls.length).toBe(before);
+  });
+
+  // The 2026-12-15 speed fix: a click used to redraw every line on the page,
+  // and each line's Mantine pieces made that slow. Each row is memoized and
+  // its handlers are the same functions every time, so only the rows a
+  // click changes are drawn again.
+  const TWELVE_LINES: ReviewPage = {
+    ...PAGE,
+    lines: Array.from({ length: 12 }, (_, i) => ({ n: i + 1, text: i === 2 ? "Hello wrld" : `plain line ${i + 1}`, new_paragraph: i === 0, y: null })),
+    flags: [{ ...PAGE.flags[0], line: 3 }],
+  };
+
+  it("draws again only the line a click is about, not all twelve", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(TWELVE_LINES);
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await screen.findByText("wrld");
+    await waitFor(() => expect(api.pageNeighbors).toHaveBeenCalled());
+    await waitFor(() => expect(api.listPictures).toHaveBeenCalled());
+
+    lineRowDrawn.mockClear();
+    await user.click(screen.getByText("wrld"));
+    expect(await screen.findByRole("button", { name: "Accept as-is" })).toBeInTheDocument();
+    expect(lineRowDrawn.mock.calls.length).toBeLessThanOrEqual(2);
+
+    lineRowDrawn.mockClear();
+    await user.click(screen.getByText("plain line 8"));
+    expect(await screen.findByDisplayValue("plain line 8")).toBeInTheDocument();
+    expect(lineRowDrawn.mock.calls.length).toBeLessThanOrEqual(3); // the one now being edited, and the flag's, closing
+  });
+
+  it("typing in a line draws nothing at all, not even that line", async () => {
+    // The edit box keeps its text to itself until the edit ends (2026-12-14):
+    // routing each keystroke through the screen's state redrew the queue,
+    // the toolbar and the rest on every character.
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(TWELVE_LINES);
+    const commits = vi.fn();
+    const user = userEvent.setup();
+    render(
+      <MantineProvider theme={theme}>
+        <MemoryRouter initialEntries={["/projects/p1/review"]}>
+          <Routes>
+            <Route
+              path="/projects/:projectId/review"
+              element={
+                <Profiler id="review" onRender={commits}>
+                  <TranscriptionReview />
+                </Profiler>
+              }
+            />
+          </Routes>
+        </MemoryRouter>
+      </MantineProvider>
+    );
+    await openQueuePage(/pg1/);
+    await user.click(await screen.findByText("plain line 8"));
+    const box = await screen.findByDisplayValue("plain line 8");
+    await waitFor(() => expect(api.pageNeighbors).toHaveBeenCalled());
+    await waitFor(() => expect(api.listPictures).toHaveBeenCalled());
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    });
+
+    commits.mockClear();
+    await user.type(box, " and more");
+
+    expect(box).toHaveValue("plain line 8 and more");
+    expect(commits).not.toHaveBeenCalled();
   });
 
   it("clicking a flagged word offers alternatives and resolves it", async () => {
