@@ -44,6 +44,8 @@ const IDLE_MINUTES = IDLE_RELEASE_MS / 60_000;
 // How often a visible window re-checks (and refreshes) its page's lease.
 const LEASE_CHECK_MS = 15_000;
 const IDLE_CHECK_MS = 15_000;
+// The floating save bar's distance from the window's bottom right corner.
+export const SAVE_BAR_INSET = 18;
 // How long the idle exit waits for pending saves before giving up and
 // leaving the reviewer on the page with the "not saved" warning instead
 // (also used when handing a page to another window, and before reloading
@@ -1617,6 +1619,23 @@ export default function TranscriptionReview() {
   const canMarkReviewed = openFlags.length === 0 && unaddressedDateCandidates.length === 0;
   const pageLost = !!current && lostPage?.pageId === current.page_id;
 
+  // The computer's save bar floats over the bottom right corner of the
+  // page; the page leaves room under its end for it, so its last lines
+  // (and the next page's first words) can be scrolled clear of the bar
+  // instead of ending up underneath it. Measured, since a failed save's
+  // message makes the bar taller.
+  const [saveBarHeight, setSaveBarHeight] = useState(0);
+  const saveBarObserverRef = useRef<ResizeObserver | null>(null);
+  const saveBarRef = useCallback((el: HTMLDivElement | null) => {
+    saveBarObserverRef.current?.disconnect();
+    saveBarObserverRef.current = null;
+    if (!el) return;
+    const measure = () => setSaveBarHeight(el.offsetHeight);
+    measure();
+    saveBarObserverRef.current = new ResizeObserver(measure);
+    saveBarObserverRef.current.observe(el);
+  }, []);
+
   const save = () => {
     if (!projectId || !current || !canMarkReviewed) return;
     if (lostPage?.pageId === current.page_id) return;
@@ -2259,7 +2278,12 @@ export default function TranscriptionReview() {
       </Box>
 
       {current && (
-        <Stack flex={1} gap="xs">
+        <Stack
+          flex={1}
+          gap="xs"
+          data-testid="page-column"
+          style={{ paddingBottom: saveBarHeight ? saveBarHeight + SAVE_BAR_INSET : undefined }}
+        >
           {lostBanner}
           <Stack
             gap="xs"
@@ -2452,7 +2476,19 @@ export default function TranscriptionReview() {
       )}
 
       {(current || saveState.status === "retrying" || saveState.status === "failed") && (
-        <Group gap="sm" pos="fixed" bottom={24} right={24} wrap="nowrap">
+        <Group
+          ref={saveBarRef}
+          gap="sm"
+          pos="fixed"
+          bottom={SAVE_BAR_INSET}
+          right={SAVE_BAR_INSET}
+          p={6}
+          wrap="nowrap"
+          data-testid="save-bar"
+          // The page's own background: lines scrolling under the bar are
+          // hidden behind it rather than mixed into "All changes saved".
+          style={{ background: "var(--mantine-color-body)", borderRadius: "var(--mantine-radius-md)" }}
+        >
           {saveStatus}
           {pictures}
           {current && (

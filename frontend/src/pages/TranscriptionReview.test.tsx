@@ -1,10 +1,10 @@
 import { MantineProvider } from "@mantine/core";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { StrictMode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import TranscriptionReview, { IDLE_RELEASE_MS, neighborPlacement } from "./TranscriptionReview";
+import TranscriptionReview, { IDLE_RELEASE_MS, neighborPlacement, SAVE_BAR_INSET } from "./TranscriptionReview";
 import { api, ReviewFlag, ReviewPage } from "../api/client";
 import { theme } from "../theme";
 
@@ -1725,6 +1725,46 @@ describe("TranscriptionReview", () => {
 
     expect(await screen.findByText("edited in the other window")).toBeInTheDocument();
     expect(screen.queryByTestId("lost-page-banner")).not.toBeInTheDocument();
+  });
+
+  it("leaves room under the page for the save bar, so the page's end scrolls clear of it, however tall the bar gets", async () => {
+    // jsdom lays nothing out: the bar is as tall as this says, and resizes
+    // when told to.
+    let barHeight = 48;
+    const offsetHeight = vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+      return this.dataset.testid === "save-bar" ? barHeight : 0;
+    });
+    const watching: { el: Element; resized: ResizeObserverCallback }[] = [];
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        constructor(private resized: ResizeObserverCallback) {}
+        observe(el: Element) {
+          watching.push({ el, resized: this.resized });
+        }
+        unobserve() {}
+        disconnect() {}
+      }
+    );
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+      renderReview();
+      await screen.findByText("second line");
+      const column = screen.getByTestId("page-column");
+      expect(column.style.paddingBottom).toBe(`${48 + SAVE_BAR_INSET}px`);
+
+      // A failed save's message wraps onto more lines.
+      barHeight = 88;
+      const bar = screen.getByTestId("save-bar");
+      act(() => watching.filter((w) => w.el === bar).forEach((w) => w.resized([], {} as ResizeObserver)));
+      expect(column.style.paddingBottom).toBe(`${88 + SAVE_BAR_INSET}px`);
+      // On the page's own background, so lines passing under it are hidden, not mixed in.
+      expect(bar.style.background).toBe("var(--mantine-color-body)");
+    } finally {
+      offsetHeight.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it("tells the reviewer's other windows when it lets a page go", async () => {
