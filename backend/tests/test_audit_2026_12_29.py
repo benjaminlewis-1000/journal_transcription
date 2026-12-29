@@ -522,7 +522,6 @@ def test_submit_with_claude_p_answers_before_sending(client, db_session, tmp_pat
     assert db_session.query(Page).filter_by(status="transcribed").count() == 3
 
 
-@audit("#40")
 def test_a_reading_screen_edit_reaches_every_notebook_showing_the_page(client, db_session):
     from app.services.stitch import stitch_notebook
 

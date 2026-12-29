@@ -798,8 +798,13 @@ def update_line_range(
     # The entry this came from is a derived, rebuilt-from-scratch view
     # (see stitch.py) -- re-stitch now so the reading screen's next
     # reload already reflects the edit, rather than showing stale text
-    # until someone happens to hit "Re-stitch" themselves.
-    stitch_notebook(db, page.notebook)
+    # until someone happens to hit "Re-stitch" themselves. Every notebook
+    # showing the page, as a review save does; only its own used to be
+    # (audit #40).
+    for notebook_id in notebook_ids_showing(db, page):
+        notebook = db.get(Notebook, notebook_id)
+        if notebook is not None:
+            stitch_notebook(db, notebook)
     return {"ok": True, "text_version": page.text.version}
 
 
