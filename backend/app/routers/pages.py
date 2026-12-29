@@ -236,6 +236,7 @@ def defer_page(
     page_id: str,
     body: DeferPage,
     current: CurrentUser = Depends(require_project_role("editor")),
+    window: str | None = Depends(review_window),
     db: Session = Depends(get_db),
 ):
     """Marks (or unmarks) a page as not journal content worth
@@ -245,6 +246,9 @@ def defer_page(
     image in exports (export.py) even though it's never transcribed.
     """
     page = _get_page_in_project(db, project_id, page_id)
+    # Not under someone reviewing the page (audit #38), as with every other
+    # change to a page.
+    _assert_lease_free(db, page, current, window)
     page.deferred = body.deferred
     if body.deferred:
         # The whole point of deferring is to still show the image
@@ -819,6 +823,9 @@ def resolve_flag(project_id: str, page_id: str, span_id: str, body: FlagResolve,
         span.text = body.custom_text
         span.review_status = "edited"
     elif body.accept_alt is not None:
+        # In range only: too big was a 500, and -1 quietly took the last one (audit #38).
+        if not 0 <= body.accept_alt < len(span.alts or []):
+            raise HTTPException(status_code=422, detail=f"This flag has no alternative number {body.accept_alt}.")
         span.text = span.alts[body.accept_alt]
         span.review_status = "edited"
     else:

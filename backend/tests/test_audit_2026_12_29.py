@@ -417,7 +417,6 @@ def test_an_export_file_name_keeps_the_label_readable():
     assert names == ["Journal 2.epub", "Diário_ São Paulo.epub", "a_b_c.epub", "notebook.epub", "notebook.epub"]
 
 
-@audit("#38")
 def test_a_member_role_must_be_one_the_app_knows(client, db_session):
     project = _project(db_session)
     db_session.commit()
@@ -425,7 +424,6 @@ def test_a_member_role_must_be_one_the_app_knows(client, db_session):
     assert resp.status_code == 422, resp.status_code
 
 
-@audit("#38")
 def test_accepting_an_alternative_that_isnt_there_is_refused(client, db_session):
     project = _project(db_session)
     notebook = _notebook(db_session, project)
@@ -444,7 +442,6 @@ def test_accepting_an_alternative_that_isnt_there_is_refused(client, db_session)
     assert codes == [422, 422], codes
 
 
-@audit("#38")
 def test_setting_a_page_aside_respects_the_review_lease(client, db_session):
     project = _project(db_session)
     notebook = _notebook(db_session, project)
@@ -457,7 +454,6 @@ def test_setting_a_page_aside_respects_the_review_lease(client, db_session):
     assert resp.status_code == 409, resp.status_code
 
 
-@audit("#38")
 def test_a_drive_folder_id_must_look_like_one(client, db_session, tmp_path, monkeypatch):
     _data_dir(tmp_path, monkeypatch)
     body = {"name": "Mission", "source_type": "drive", "source_path_or_folder_id": "abc' or name contains 'x"}
@@ -465,7 +461,13 @@ def test_a_drive_folder_id_must_look_like_one(client, db_session, tmp_path, monk
     assert resp.status_code == 400, resp.status_code
 
 
-@audit("#38")
+def test_a_drive_search_quotes_the_folder_id():
+    from app.services.drive_client import _quoted
+
+    assert _quoted("abc") == "'abc'"
+    assert _quoted("a'b\\c") == "'a\\'b\\\\c'"
+
+
 def test_batch_routes_answer_404_for_a_project_that_isnt_there(client, db_session):
     add_user(db_session, "root")
     db_session.commit()
@@ -478,7 +480,6 @@ def test_batch_routes_answer_404_for_a_project_that_isnt_there(client, db_sessio
     assert codes == [404, 404], codes
 
 
-@audit("#38")
 def test_creating_the_same_project_twice_makes_one(client, db_session, tmp_path, monkeypatch):
     _data_dir(tmp_path, monkeypatch)
     body = {"name": "Mission", "source_type": "local", "source_path_or_folder_id": str(tmp_path / "scans")}

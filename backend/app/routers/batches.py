@@ -14,12 +14,22 @@ from app.services.transcribe import TranscriptionDisabledError, UploadUnconfirme
 router = APIRouter(prefix="/projects/{project_id}/batches", tags=["batches"])
 
 
+def _get_project(db: Session, project_id: str) -> Project:
+    """The project, or a 404: an admin's role check lets a missing id
+    through so that the route can say it's missing, and these used to
+    fail with a 500 instead (audit #38)."""
+    project = db.get(Project, project_id)
+    if project is None:
+        raise HTTPException(status_code=404)
+    return project
+
+
 @router.get("/ready-count")
 def ready_count(project_id: str, notebook_id: str | None = None, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
     """Lets the UI show "N of M pages needed" before a submit is even
     attempted, rather than only finding out it was held after the fact.
     """
-    project = db.get(Project, project_id)
+    project = _get_project(db, project_id)
     settings = get_settings(project.credential_owner_id)
     base_query = (
         db.query(Page)
@@ -80,7 +90,7 @@ def submit_batch(
     auto-submit tick -- see there for the two guards
     (transcription_enabled, batch_min_pages unless force/aged-out).
     """
-    project = db.get(Project, project_id)
+    project = _get_project(db, project_id)
     settings = get_settings(project.credential_owner_id)
     try:
         if settings.journal_default_engine == "cli":

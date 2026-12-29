@@ -159,6 +159,13 @@ def check_api_status(user_id: str | None = None) -> dict:
     return {"drive": _check(_drive_call), "vision": _check(_vision_call)}
 
 
+def _quoted(value: str) -> str:
+    """`value` as a quoted string in a Drive search, its quotes and
+    backslashes escaped: an id with a ' in it used to break the search
+    (audit #38). Real Drive ids never have either."""
+    return "'" + value.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
 class DriveClient:
     def __init__(self, user_id: str | None = None):
         self._service = build("drive", "v3", credentials=get_shared_credentials(user_id))
@@ -166,7 +173,7 @@ class DriveClient:
     def list_files(self, folder_id: str) -> list[DriveFile]:
         files: list[DriveFile] = []
         page_token = None
-        query = f"'{folder_id}' in parents and trashed = false"
+        query = f"{_quoted(folder_id)} in parents and trashed = false"
         while True:
             resp = (
                 self._service.files()
@@ -203,7 +210,7 @@ class DriveClient:
         folders: list[DriveFolder] = []
         page_token = None
         if parent_id:
-            query = f"'{parent_id}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
+            query = f"{_quoted(parent_id)} in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
         else:
             query = "sharedWithMe = true and mimeType = 'application/vnd.google-apps.folder' and trashed = false"
         while True:

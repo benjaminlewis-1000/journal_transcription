@@ -1,4 +1,5 @@
 import logging
+import re
 from datetime import datetime
 
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
@@ -7,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.auth import CurrentUser, get_current_user, project_roles, require_admin, require_credential_owner, require_project_role, visible_project_ids
 from app.db import get_db
-from app.models import IngestRun, Notebook, Page, Project, ProjectMember
+from app.models import IngestRun, Notebook, Page, Project, ProjectMember, User
 from app.schemas import ProjectCreate, ProjectOut, ProjectUpdate
 from app.services.ingest_run import run_ingest_tracked, running_ingest
 from app.services.notebook_pages import project_membership_clause
@@ -62,6 +63,9 @@ def _page_progress(db: Session, project_id: str) -> tuple[int, int]:
 
 
 def _check_source(source_type: str, source: str) -> None:
+    if source_type == "drive" and not re.fullmatch(r"[A-Za-z0-9_-]+", source):
+        # A Drive folder id is letters, digits, "-" and "_" (audit #38).
+        raise HTTPException(status_code=400, detail="That doesn't look like a Drive folder id. Pick the folder with the folder picker.")
     if source_type == "local":
         from app.services.ingest import LocalFolderRefused, check_local_folder
 
@@ -74,6 +78,12 @@ def _check_source(source_type: str, source: str) -> None:
 @router.post("", response_model=ProjectOut)
 def create_project(body: ProjectCreate, current: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)):
     _check_source(body.source_type, body.source_path_or_folder_id)
+    # A fast double-click made two (audit #38). The write lock first, so
+    # two requests at the same instant can't both find no such project.
+    db.execute(update(User).where(User.id == current.user.id).values(id=User.id).execution_options(synchronize_session=False))
+    if db.query(Project).filter_by(name=body.name, credential_owner_id=current.user.id).first() is not None:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=f"You already have a project called {body.name}.")
     project = Project(**body.model_dump(), credential_owner_id=current.user.id)
     db.add(project)
     db.flush()

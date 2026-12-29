@@ -1,4 +1,5 @@
 from datetime import date, datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict
 
@@ -54,7 +55,9 @@ class ProjectOut(BaseModel):
 
 class MemberIn(BaseModel):
     auth_subject: str
-    role: str  # owner | editor | viewer
+    # Any other text was saved as given, and then every request that person
+    # made failed (auth._ROLE_RANK has no such key; audit #38).
+    role: Literal["owner", "editor", "viewer"]
 
 
 class NotebookOut(BaseModel):
