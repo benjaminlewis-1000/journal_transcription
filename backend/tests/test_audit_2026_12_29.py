@@ -139,7 +139,6 @@ def _settings_in(tmp_path, monkeypatch):
     return config
 
 
-@audit("#31")
 def test_settings_survive_two_processes_saving_at_once(tmp_path, monkeypatch):
     """The worker and the api save one admin's settings file from separate
     processes (failure counts, heartbeats, the settings page). Every read
@@ -164,6 +163,9 @@ def test_settings_survive_two_processes_saving_at_once(tmp_path, monkeypatch):
     try:
         while time.monotonic() < deadline:
             reads += 1
+            # Each read as a process just started would make it, with no
+            # good copy kept from before to fall back on.
+            config._overrides_caches.clear()
             if config.get_settings(SETTINGS_USER).journal_default_model != "model-x":
                 wrong += 1
     finally:
@@ -175,7 +177,37 @@ def test_settings_survive_two_processes_saving_at_once(tmp_path, monkeypatch):
     assert (wrong, lost) == (0, []), f"{wrong} of {reads} reads saw the settings missing; lost from the file: {lost}"
 
 
-@audit("#31")
+def test_two_saves_at_once_keep_both_changes(tmp_path, monkeypatch):
+    """Each save reads the file, changes its own key and writes it back; a
+    second save mustn't undo the first. Made certain by holding each save
+    just after its read until the other has read too, or for half a second,
+    which is what happens once saves take turns."""
+    import threading
+
+    config = _settings_in(tmp_path, monkeypatch)
+    config.write_overrides({"journal_default_model": "model-x"}, SETTINGS_USER)
+    both_read = threading.Barrier(2, timeout=0.5)
+    real_read = config._read_overrides_for_update
+
+    def read_then_wait(path):
+        data = real_read(path)
+        try:
+            both_read.wait()
+        except threading.BrokenBarrierError:
+            pass
+        return data
+
+    monkeypatch.setattr(config, "_read_overrides_for_update", read_then_wait)
+    keys = ("cli_last_heartbeat_at", "cli_credential_error")
+    savers = [threading.Thread(target=config.write_overrides, args=({key: "set"}, SETTINGS_USER)) for key in keys]
+    for saver in savers:
+        saver.start()
+    for saver in savers:
+        saver.join(10)
+    saved = json.loads(config._per_admin_overrides_path(SETTINGS_USER).read_text())
+    assert sorted(k for k in keys if k not in saved) == [], saved
+
+
 def test_a_settings_file_caught_half_written_is_read_again(tmp_path, monkeypatch):
     """A reader that catches the file half-written mustn't keep that copy.
     The finished file can carry the same modified time (the clock moves

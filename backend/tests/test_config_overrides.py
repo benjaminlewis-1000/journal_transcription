@@ -97,3 +97,39 @@ def test_write_overrides_without_a_user_id_rejects_per_admin_fields(tmp_path, mo
         assert False, "expected ValueError"
     except ValueError:
         pass
+
+
+def test_a_damaged_settings_file_is_set_aside_not_overwritten(tmp_path, monkeypatch):
+    """Readers keep the last good copy rather than the defaults, and the
+    next save keeps the damaged file for recovery by hand (audit #31)."""
+    import json
+
+    import app.config as config_module
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    write_overrides({"anthropic_api_key": "sk-kept", "journal_default_model": "model-x"}, "user-1")
+    assert get_settings("user-1").journal_default_model == "model-x"
+    path = config_module._per_admin_overrides_path("user-1")
+    path.write_text("{not json")
+
+    assert get_settings("user-1").journal_default_model == "model-x"
+    write_overrides({"cli_failures_in_a_row": 1}, "user-1")
+    assert [p.read_text() for p in path.parent.glob("user-1.json.unreadable-*")] == ["{not json"]
+    assert json.loads(path.read_text()) == {"anthropic_api_key": "sk-kept", "journal_default_model": "model-x", "cli_failures_in_a_row": 1}
+
+
+def test_saving_settings_keeps_the_files_permissions_and_leaves_no_temp_file(tmp_path, monkeypatch):
+    import os
+    import stat
+
+    import app.config as config_module
+
+    monkeypatch.setattr("app.config._base_settings", lambda: Settings(journal_data_dir=str(tmp_path)))
+    write_overrides({"anthropic_api_key": "sk-1"}, "user-1")
+    path = config_module._per_admin_overrides_path("user-1")
+    assert stat.S_IMODE(path.stat().st_mode) == 0o644  # as Path.write_text made it
+    os.chmod(path, 0o600)
+    write_overrides({"anthropic_api_key": "sk-2"}, "user-1")
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert get_settings("user-1").anthropic_api_key == "sk-2"
+    assert sorted(p.name for p in path.parent.iterdir()) == [".user-1.json.lock", "user-1.json"]

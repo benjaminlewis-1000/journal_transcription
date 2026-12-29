@@ -1,9 +1,16 @@
 import json
+import logging
+import os
 import threading
+from datetime import datetime, timezone
 from functools import lru_cache
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.atomic_files import locked, write_atomically
+
+log = logging.getLogger("journal.config")
 
 
 class Settings(BaseSettings):
@@ -239,39 +246,87 @@ def per_admin_secrets_dir(user_id: str) -> Path:
 
 # Keyed by the overrides file's own path (as a string) rather than a
 # single fixed location, since there can now be many of these (one global
-# + one per admin) -- same mtime-check idea as before, just generalized.
+# + one per admin). Each holds the file's last good contents and which
+# version of the file that was (`_file_version`).
 _overrides_caches: dict[str, dict] = {}
 _overrides_lock = threading.Lock()
+
+
+def _file_version(stat: os.stat_result) -> tuple:
+    """Changes whenever the file does. Every save swaps in a new file
+    (`write_atomically`), so the inode and change time tell two saves apart
+    even inside one tick of the file clock, which the modified time alone
+    can't (it moves every few milliseconds)."""
+    return (stat.st_mtime_ns, stat.st_ctime_ns, stat.st_size, stat.st_ino)
 
 
 def _load_overrides_file(path: Path) -> dict:
     key = str(path)
     with _overrides_lock:
-        cache = _overrides_caches.setdefault(key, {"mtime": None, "data": {}})
+        cache = _overrides_caches.setdefault(key, {"version": None, "data": {}})
         try:
-            mtime = path.stat().st_mtime
+            version = _file_version(path.stat())
         except FileNotFoundError:
-            cache["mtime"] = None
+            cache["version"] = None
             cache["data"] = {}
             return {}
-        if mtime != cache["mtime"]:
+        if version != cache["version"]:
             try:
-                cache["data"] = json.loads(path.read_text())
-            except (json.JSONDecodeError, OSError):
-                cache["data"] = {}
-            cache["mtime"] = mtime
+                data = json.loads(path.read_text())
+            except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+                # Not remembered, so the next call reads the file again; and
+                # meanwhile the last good copy, not the defaults (no model, no
+                # engine, no key). Caching this as "no settings" used to keep
+                # a copy caught half-written until the next save (audit #31).
+                # Saves swap the whole file in now, so this means a damaged
+                # file: said once per version of it.
+                if cache.get("unreadable") != version:
+                    cache["unreadable"] = version
+                    log.warning("settings file %s can't be read; using the last copy read", path)
+                return dict(cache["data"])
+            cache["data"] = data if isinstance(data, dict) else {}
+            cache["version"] = version
         return dict(cache["data"])
 
 
+def _read_overrides_for_update(path: Path) -> dict:
+    """The file as it is now (not this process's cached copy: another
+    process may have saved since), for `_write_overrides_file` to change.
+    A damaged file is set aside, not overwritten, so its settings can
+    still be recovered by hand; the save then starts from the last good
+    copy this process read."""
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return {}
+    try:
+        data = json.loads(text)
+        if isinstance(data, dict):
+            return data
+    except json.JSONDecodeError:
+        pass
+    aside = path.with_name(f"{path.name}.unreadable-{datetime.now(timezone.utc):%Y%m%dT%H%M%S%f}")
+    os.replace(path, aside)
+    log.error("settings file %s couldn't be read; kept it as %s and saved from the last good copy", path, aside.name)
+    with _overrides_lock:
+        return dict(_overrides_caches.get(str(path), {}).get("data") or {})
+
+
 def _write_overrides_file(path: Path, updates: dict, allowed_fields: set) -> None:
+    """Read, change and save under a file lock, swapping the whole file in.
+    The api's processes and the worker save the same file (the worker on
+    most ticks: failure counts, heartbeats, Vision pauses). Saved in place
+    with no lock, 2% of reads in a stress test found it empty, and two
+    saves at once wiped an admin's model, engine and API key (audit #31)."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    current = _load_overrides_file(path)
-    current.update({k: v for k, v in updates.items() if k in allowed_fields})
-    path.write_text(json.dumps(current, indent=2))
+    with locked(path):
+        current = _read_overrides_for_update(path)
+        current.update({k: v for k, v in updates.items() if k in allowed_fields})
+        write_atomically(path, json.dumps(current, indent=2))
     key = str(path)
     with _overrides_lock:
         if key in _overrides_caches:
-            _overrides_caches[key]["mtime"] = None  # force a re-read on the next load in THIS process
+            _overrides_caches[key]["version"] = None  # force a re-read on the next load in THIS process
 
 
 def get_settings(user_id: str | None = None) -> Settings:
