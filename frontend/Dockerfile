@@ -1,7 +1,11 @@
 FROM node:20-slim AS build
 WORKDIR /app
-COPY package.json ./
-RUN npm install
+# The versions in package-lock.json, exactly (npm ci). `npm install` with
+# no lockfile resolved them afresh, and the build then used this
+# machine's node_modules anyway, copied over by `COPY . .` (audit #47;
+# .dockerignore now leaves them out).
+COPY package.json package-lock.json ./
+RUN npm ci
 COPY . .
 RUN npm run build
 

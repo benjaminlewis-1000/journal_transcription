@@ -1,0 +1,10 @@
+# Not sent to Docker: the Dockerfile copies only app/, cli/ and alembic,
+# so none of these is needed (audit #47: the .venv alone was 368 MB a build).
+# tests/private holds real journal text.
+.venv
+**/__pycache__
+*.pyc
+.pytest_cache
+tests
+*.db
+*.db-*

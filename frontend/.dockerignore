@@ -1,0 +1,8 @@
+# Not sent to Docker: the image installs its own node_modules from
+# package-lock.json (npm ci), and builds its own dist (audit #47: 365 MB
+# of node_modules went with every build, and were copied over the image's).
+node_modules
+dist
+.vite
+coverage
+*.log
