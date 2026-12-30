@@ -21,6 +21,7 @@ from app.models import (
     Person,
     Project,
     ProjectMember,
+    ReviewPosition,
     Run,
     Scan,
     Span,
@@ -142,6 +143,7 @@ def _one_of_everything(db, project_id, label):
         Mention(person_id=person.id, entry_id=entry.id, page_id=page.id, surface_form="Grandpa"),
         ActivitySession(user_id=member_user_id, project_id=project_id),
         IngestRun(project_id=project_id),
+        ReviewPosition(project_id=project_id, user_id=member_user_id, page_id=page.id),
     ])
     db.commit()
     return notebook, page
@@ -179,7 +181,7 @@ def test_every_table_under_a_project_is_found():
     assert _tables_under_a_project() >= {
         "projects", "notebooks", "scans", "pages", "runs", "spans", "page_text", "ocr_runs", "entries",
         "entry_pages", "people", "mentions", "batches", "project_members", "activity_sessions",
-        "ingest_runs", "notebook_pages", "page_pictures", "date_markers",
+        "ingest_runs", "notebook_pages", "page_pictures", "date_markers", "review_positions",
     }
 
 

@@ -1,6 +1,6 @@
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException
+from fastapi import APIRouter, BackgroundTasks, Depends, Header, HTTPException, Query
 from fastapi.responses import Response
 from sqlalchemy import func, or_, update
 from sqlalchemy.orm import Session
@@ -20,7 +20,6 @@ from app.schemas import (
     PictureBoxIn,
     SetIncludeImage,
 )
-from app.services.naming import natural_sort_key
 from app.services.notebook_pages import (
     notebook_ids_showing,
     notebook_membership_clause,
@@ -30,6 +29,7 @@ from app.services.notebook_pages import (
 )
 from app.services.page_image import page_jpeg, page_picture_etag
 from app.services.pages_review import assemble_paragraph_text, build_review_detail, effective_lines, ensure_review_cache, review_version
+from app.services.review_order import next_page_for, record_review, waiting_pages
 from app.services.stitch import restitch_in_background, stitch_notebook
 
 router = APIRouter(prefix="/projects/{project_id}/pages", tags=["pages"])
@@ -437,21 +437,10 @@ def review_queue(
     still stays deterministic rather than whatever the query planner
     happens to return.
     """
-    query = (
-        db.query(Page)
-        .join(Notebook, Page.notebook_id == Notebook.id)
-        # A deferred page isn't journal content -- there's nothing to
-        # review, even if it was transcribed before being deferred.
-        .filter(project_membership_clause(db, project_id), Page.status == "transcribed", Page.deferred.is_(False))
-    )
-    if notebook_id:
-        query = query.filter(notebook_membership_clause(db, notebook_id))
-    pages = query.all()
-    def reading_order(page):
-        _, label, seq = resolve_display_notebook(db, page, project_id, notebook_id)
-        return natural_sort_key(label), seq  # "Journal 2" before "Journal 10" (audit #43)
-
-    pages.sort(key=reading_order)
+    # Reading order, "Journal 2" before "Journal 10" (audit #43) -- the
+    # same order the screen's next page is chosen in (review_order.py).
+    stale_cutoff = utcnow() - LEASE_TTL
+    pages = waiting_pages(db, project_id, stale_cutoff, notebook_id)
 
     # Two small aggregates instead of eager-loading every page's full
     # run/span history (confirmed live, 2026-12-15: that used to take
@@ -460,7 +449,7 @@ def review_queue(
     # superseded retry -- and every span's bbox/alts JSON, none of which
     # this endpoint actually shows). Only the open-span count and the
     # accepted run's model name are ever used below.
-    page_ids = [p.id for p in pages]
+    page_ids = [p.page_id for p in pages]
     open_counts = dict(
         db.query(Run.page_id, func.count(Span.id))
         .join(Span, Span.run_id == Run.id)
@@ -478,7 +467,6 @@ def review_queue(
     # exactly as available as no lease at all, and showing it would grey
     # out a page nobody is actually holding (acquire_lease above lets
     # anyone take it at that point regardless).
-    stale_cutoff = utcnow() - LEASE_TTL
     leases_by_page = {
         row.page_id: (row.leased_by, row.display_name, row.lease_window)
         for row in (
@@ -490,11 +478,15 @@ def review_queue(
     }
     out = []
     for page in pages:
-        leased_by, leased_by_name, lease_window = leases_by_page.get(page.id, (None, None, None))
+        leased_by, leased_by_name, lease_window = leases_by_page.get(page.page_id, (None, None, None))
         out.append({
-            "page_id": page.id,
-            "open_flags": open_counts.get(page.id, 0),
-            "model": models_by_page.get(page.id),
+            "page_id": page.page_id,
+            # Where the page is: "Journal 2", page 6 (its seq, as the
+            # reading screen numbers pages, the first being page 0).
+            "notebook_label": page.label,
+            "seq": page.seq,
+            "open_flags": open_counts.get(page.page_id, 0),
+            "model": models_by_page.get(page.page_id),
             "leased_by": leased_by,
             "leased_by_name": leased_by_name,
             # Held by the calling window itself -- so the screen can tell
@@ -502,6 +494,39 @@ def review_queue(
             "leased_here": leased_by == current.user.id and window is not None and lease_window == window,
         })
     return out
+
+
+@router.get("/review-next")
+def review_next(
+    project_id: str,
+    after: str | None = None,
+    skip: list[str] = Query(default=[]),
+    notebook_id: str | None = None,
+    current: CurrentUser = Depends(require_project_role("editor")),
+    db: Session = Depends(get_db),
+):
+    """The page this reviewer should open next on the review screen (see
+    app/services/review_order.py): the next one nobody has open after
+    `after` (the page they're on or leaving), or with no `after`, after
+    the last page they marked reviewed here -- unless that has caught up
+    with someone else, in which case the middle of the longest stretch
+    nobody is working on. `skip`: pages just refused, to pass over.
+
+    Only says which page: opening it still takes its lease, and if
+    someone took it in between, the screen asks again. `reason` is
+    "next", "caught_up" or "spread" (a first page here, placed away from
+    the others reviewing); `page_id` is null when there's nothing free.
+    """
+    try:
+        choice = next_page_for(
+            db, project_id, current.user.id, utcnow() - LEASE_TTL, after=after, skip=skip, notebook_id=notebook_id
+        )
+    except LookupError:
+        raise HTTPException(status_code=404)
+    if choice is None:
+        return {"page_id": None}
+    page, reason = choice
+    return {"page_id": page.page_id, "notebook_label": page.label, "seq": page.seq, "reason": reason}
 
 
 @router.get("/{page_id}/image")
@@ -527,7 +552,10 @@ def get_page_image(
 @router.get("/{page_id}")
 def get_page(project_id: str, page_id: str, current: CurrentUser = Depends(require_project_role("viewer")), db: Session = Depends(get_db)):
     page = _get_page_in_project(db, project_id, page_id)
-    return build_review_detail(db, page)
+    # Which journal and page it is, as this project shows it (a page
+    # pointed to from here has its own place in this project's notebook).
+    _, label, seq = resolve_display_notebook(db, page, project_id)
+    return {**build_review_detail(db, page), "notebook_label": label, "seq": seq}
 
 
 @router.get("/{page_id}/pictures")
@@ -715,6 +743,10 @@ def update_text(
     page.text.edited_by_human = True
     page.text.edited_by_user_id = current.user.id
     if body.mark_reviewed:
+        if page.status != "reviewed":
+            # Out of the queue: this reviewer carries on after it, and
+            # others keep clear of it (app/services/review_order.py).
+            record_review(db, project_id, current.user.id, page.id)
         page.status = "reviewed"
     db.commit()
     if page.status == "reviewed":

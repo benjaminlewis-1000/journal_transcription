@@ -6,6 +6,7 @@ from app.db import get_db
 from app.models import AuditLog, Project, ProjectMember, User
 from app.routers.activity import get_usage_rows
 from app.schemas import MemberIn
+from app.services.review_order import forget_reviewer
 from app.services.setup_check import check_setup
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -86,6 +87,9 @@ def remove_member(project_id: str, user_id: str, current: CurrentUser = Depends(
     if membership is None:
         raise HTTPException(status_code=404)
     db.delete(membership)
+    # Their place in the review queue would otherwise keep others out of
+    # the pages after it for a week (app/services/review_order.py).
+    forget_reviewer(db, project_id, user_id)
 
     user = db.get(User, user_id)
     project = db.get(Project, project_id)

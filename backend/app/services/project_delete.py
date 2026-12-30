@@ -34,6 +34,7 @@ from app.models import (
     Person,
     Project,
     ProjectMember,
+    ReviewPosition,
     Run,
     Scan,
     Span,
@@ -100,6 +101,7 @@ def delete_project(db: Session, project: Project) -> None:
     db.query(Run).filter(Run.id.in_(run_ids)).delete(synchronize_session=False)
     db.query(EntryPage).filter(EntryPage.entry_id.in_(entry_ids)).delete(synchronize_session=False)
     db.query(Entry).filter(Entry.id.in_(entry_ids)).delete(synchronize_session=False)
+    db.query(ReviewPosition).filter_by(project_id=project.id).delete(synchronize_session=False)
     db.query(Page).filter(Page.id.in_(doomed_page_ids)).delete(synchronize_session=False)
 
     scan_ids = [s.id for s in db.query(Scan.id).filter(Scan.notebook_id.in_(notebook_ids)).all()]

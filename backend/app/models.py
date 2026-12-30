@@ -129,6 +129,26 @@ class ProjectMember(Base):
     user: Mapped["User"] = relationship(back_populates="memberships")
 
 
+class ReviewPosition(Base):
+    """Each reviewer's place in a project's review queue: the last page they
+    marked reviewed there. The review screen carries on after it, and for a
+    while it keeps others out of the pages that follow it, so two people
+    don't keep reaching for the same pages (app/services/review_order.py).
+    One row per person per project, rewritten whenever "Save & mark
+    reviewed" takes a page out of the queue. Not written by the reading
+    screen's edits."""
+
+    __tablename__ = "review_positions"
+
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id"), primary_key=True)
+    # Emptied, not left pointing nowhere, if the page is ever deleted (a
+    # reviewed page normally can't be: only an untouched one is re-split
+    # away). The reviewer then starts as if new.
+    page_id: Mapped[str | None] = mapped_column(ForeignKey("pages.id", ondelete="SET NULL"), nullable=True)
+    reviewed_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=utcnow)
+
+
 class Notebook(Base):
     __tablename__ = "notebooks"
 

@@ -181,8 +181,10 @@ def test_the_migrations_build_what_models_py_describes(built):
 
 def test_the_check_sees_what_the_live_database_was_missing(built):
     """The comparison isn't empty by accident: before d2f4a6c8e0b3 it finds
-    exactly what `alembic check` reported on the live database."""
-    assert _differences(built["before"]) == [
+    exactly what `alembic check` reported on the live database. (Tables
+    later migrations add, such as review_positions, aren't there yet
+    either.)"""
+    assert [d for d in _differences(built["before"]) if d[0] != "add_table"] == [
         ("add_fk", "projects", "credential_owner_id"),
         ("modify_nullable", "page_pictures", "created_at"),
         ("modify_nullable", "page_pictures", "updated_at"),
@@ -350,3 +352,21 @@ def test_every_test_database_enforces_foreign_keys(db_session):
     db_session.add(Project(name="P", source_type="local", source_path_or_folder_id="/x", credential_owner_id="nobody"))
     with pytest.raises(IntegrityError):
         db_session.commit()
+
+
+def test_a_review_position_lets_go_of_a_deleted_page(built, tmp_path):
+    """review_positions (e8b0c2d4f6a9), as migrated: deleting a page a
+    reviewer's place points at empties the place instead of being
+    refused."""
+    db = _copy(built, "head", tmp_path)
+    _fill(db)
+    c = sqlite3.connect(db)
+    c.execute("PRAGMA foreign_keys=ON")
+    c.execute(
+        "INSERT INTO review_positions (project_id, user_id, page_id, reviewed_at) "
+        "VALUES ('p1', 'u-helper', 'pg1', '2026-12-30 12:00:00')"
+    )
+    c.execute("DELETE FROM page_pictures")
+    c.execute("DELETE FROM pages WHERE id = 'pg1'")
+    assert c.execute("SELECT project_id, user_id, page_id FROM review_positions").fetchall() == [("p1", "u-helper", None)]
+    c.close()
