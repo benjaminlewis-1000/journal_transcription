@@ -104,6 +104,25 @@ describe("QueueList", () => {
     expect(onOpen).toHaveBeenCalledWith("free-0000000");
   });
 
+  it("says which journal and page each row is, with its id (copyable) and model, or who has it, under it", () => {
+    const onOpen = vi.fn();
+    show(
+      [
+        { page_id: "aaaa1111-rest", open_flags: 2, model: "claude-sonnet-5-5", notebook_label: "Journal 2", seq: 6 },
+        { page_id: "bbbb2222-rest", open_flags: 0, model: "claude-sonnet-5-5", notebook_label: "Journal 10", seq: 0, leased_by: "mom", leased_by_name: "Mom" },
+      ],
+      { onOpen }
+    );
+    expect(screen.getByText("Journal 2 · page 6")).toBeInTheDocument();
+    expect(screen.getByText("aaaa1111").parentElement).toHaveTextContent(/^aaaa1111 · sonnet-5-5$/);
+    expect(screen.getByText("Journal 10 · page 0")).toBeInTheDocument();
+    expect(screen.getByText("Reserved by Mom")).toBeInTheDocument();
+    // Selecting the id to copy it doesn't open the page; clicking the row does.
+    fireEvent.mouseDown(screen.getByText("aaaa1111"));
+    fireEvent.click(screen.getByText("Journal 2 · page 6"));
+    expect(onOpen).toHaveBeenCalledWith("aaaa1111-rest");
+  });
+
   it("isn't drawn again when the screen around it is, with the same queue", () => {
     const items = queueOf(50);
     const onOpen = () => undefined;

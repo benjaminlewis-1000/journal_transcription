@@ -17,7 +17,16 @@ export type QueueItem = {
   leased_by_name?: string | null;
   // Leased by this very window (see REVIEW_WINDOW_ID).
   leased_here?: boolean;
+  // Which journal and page (see placeLabel).
+  notebook_label?: string;
+  seq?: number;
 };
+
+/** "Journal 2 · page 6": where a page is, numbered as the reading screen
+ * numbers them (its seq, the first page being page 0). Null when unknown. */
+export function placeLabel(notebookLabel: string | undefined, seq: number | undefined): string | null {
+  return notebookLabel !== undefined && seq !== undefined ? `${notebookLabel} · page ${seq}` : null;
+}
 
 // Matched by substring, not exact model id -- family names stay stable
 // across dated model revisions (claude-haiku-5-5, claude-haiku-4-6, ...)
@@ -35,7 +44,8 @@ export function modelColor(model: string | null | undefined): string {
   return MODEL_FAMILY_COLOR.find(([pattern]) => pattern.test(model))?.[1] ?? "gray";
 }
 
-// A row's height before it's been measured (a page id over a model name).
+// A row's height before it's been measured (where the page is, over its id
+// and model name).
 export const ROW_ESTIMATE = 58;
 // Rows drawn beyond each end of the view, so a quick scroll doesn't show
 // blank space first.
@@ -59,18 +69,34 @@ const QueueRow = memo(function QueueRow({
 }) {
   const reserved = !!item.leased_by && item.leased_by !== myUserId;
   const inOtherWindow = !!item.leased_by && item.leased_by === myUserId && !item.leased_here && !isCurrent;
+  const place = placeLabel(item.notebook_label, item.seq);
+  const status = reserved ? `Reserved by ${item.leased_by_name}` : inOtherWindow ? "Open in your other window" : null;
+  // userSelect: "text" overrides NavLink's default (non-selectable, so a
+  // drag-to-copy just reads as a click) -- the id is referenced elsewhere
+  // (bug reports, this chat), so it needs to be copyable, not just
+  // clickable.
+  const id = (
+    <Text span inherit style={{ userSelect: "text" }} onMouseDown={(e) => e.stopPropagation()}>
+      {item.page_id.slice(0, 8)}
+    </Text>
+  );
   return (
     <NavLink
-      label={
-        // userSelect: "text" overrides NavLink's default (non-selectable,
-        // so a drag-to-copy just reads as a click) -- the id is referenced
-        // elsewhere (bug reports, this chat), so it needs to be copyable,
-        // not just clickable.
-        <Text span style={{ userSelect: "text" }} onMouseDown={(e) => e.stopPropagation()}>
-          {item.page_id.slice(0, 8)}
-        </Text>
+      // Where the page is, with its id and model under it (or who has it).
+      // The model without "claude-": with it, the line didn't fit the
+      // computer's 220px queue and every row took two lines more.
+      label={place ?? id}
+      description={
+        place && !status ? (
+          <>
+            {id}
+            {item.model ? ` · ${item.model.replace(/^claude-/, "")}` : ""}
+          </>
+        ) : (
+          status ?? item.model ?? undefined
+        )
       }
-      description={reserved ? `Reserved by ${item.leased_by_name}` : inOtherWindow ? "Open in your other window" : item.model ?? undefined}
+      noWrap={!!place && !status}
       style={{
         borderLeft: `3px solid var(--mantine-color-${modelColor(item.model)}-6)`,
         opacity: reserved ? 0.5 : 1,

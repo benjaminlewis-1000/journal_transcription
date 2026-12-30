@@ -9,11 +9,18 @@ import { FLASH_MS, PHONE_QUERY, stripBand, zoomScrollFor } from "../components/r
 import { lineAt, MAX_PAGE_ZOOM, pinchTo, ZOOM_STEP } from "../components/review/WholePage";
 import { boxInStrip } from "../components/review/PageBand";
 import { backClosesSettled } from "../hooks/useBackCloses";
+import { answerReviewNextFromQueue } from "../test/reviewNextFromQueue";
 import { theme } from "../theme";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 vi.mock("../api/client");
 vi.mock("../hooks/useActivityHeartbeat", () => ({ useActivityHeartbeat: () => undefined }));
+// Which page comes next is the server's answer (api.reviewNext): here, the
+// next free page of the mocked queue.
+beforeEach(() => {
+  vi.mocked(api.reviewNext).mockReset();
+  answerReviewNextFromQueue();
+});
 
 // The page picture is 1000 x 1400; its lines sit 100 apart.
 const NATURAL = { w: 1000, h: 1400 };
@@ -109,6 +116,11 @@ describe("TranscriptionReview on a phone", () => {
   });
   afterEach(() => {
     window.matchMedia = realMatchMedia;
+  });
+
+  it("says which journal and page it is at the top of the page", async () => {
+    await openPhonePage({ ...PAGE, notebook_label: "Journal 2", seq: 6 });
+    expect(screen.getByTestId("page-place")).toHaveTextContent("Journal 2 · page 6");
   });
 
   it("draws the phone layout from the first render, never the computer's", async () => {

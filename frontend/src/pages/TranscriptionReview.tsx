@@ -7,6 +7,7 @@ import {
   api,
   DateCandidate,
   DateMarker,
+  NextReviewPage,
   REVIEW_WINDOW_ID,
   ReviewFlag,
   ReviewLine,
@@ -16,7 +17,7 @@ import { OriginalProblemAlert } from "../components/OriginalProblemAlert";
 import DesktopReview from "../components/review/DesktopReview";
 import PhoneReview, { PHONE_QUERY } from "../components/review/PhoneReview";
 import PictureBoxEditor from "../components/PictureBoxEditor";
-import { modelColor, QueueList } from "../components/review/QueueList";
+import { modelColor, placeLabel, QueueList } from "../components/review/QueueList";
 import SaveStatusIndicator from "../components/review/SaveStatusIndicator";
 import { useActivityHeartbeat } from "../hooks/useActivityHeartbeat";
 import { useLineEdits } from "../hooks/review/useLineEdits";
@@ -34,6 +35,10 @@ import { ReviewChannel, ReviewMessage } from "../utils/reviewChannel";
 // back: a tab-close release goes by sendBeacon and may land just after
 // its message does.
 const RESUME_DELAY_MS = 300;
+
+// How many pages in a row the screen tries to open by itself (each refused
+// because someone took it first) before giving up and saying so.
+const MAX_AUTO_TRIES = 5;
 
 // No mouse/key/scroll/touch activity for this long saves the reviewer's
 // work, releases their page and sends them back to the projects page.
@@ -54,6 +59,11 @@ const IDLE_CHECK_MS = 15_000;
 // (also used when handing a page to another window, and before reloading
 // a page that still has saves in flight).
 const IDLE_FLUSH_WAIT_MS = 10_000;
+
+// A page the screen picked by itself: where it carries on from (null: the
+// reviewer's own place), what to do if nothing else is free, and the
+// server's answer, to say where it went (see goToNext).
+type AutoPick = { from: string | null; onEnd: () => void; next: NextReviewPage };
 
 const waitForSaves = (saver: PageTextSaver, pageId?: string) =>
   Promise.race([saver.flush(pageId), new Promise<void>((resolve) => setTimeout(resolve, IDLE_FLUSH_WAIT_MS))]);
@@ -97,7 +107,7 @@ const QUEUE_ALONE: React.CSSProperties = { height: "calc(100dvh - 150px)" };
 export default function TranscriptionReview() {
   const { projectId } = useParams();
   const navigate = useNavigate();
-  const { queue, setQueue, queueRef, myUserId, loadQueueRef, onQueueLoadedRef, openFirstRef } = useReviewQueue(projectId);
+  const { queue, setQueue, myUserId, loadQueueRef, onQueueLoadedRef } = useReviewQueue(projectId);
   const [current, setCurrent] = useState<ReviewPage | null>(null);
   const [lines, setLines] = useState<ReviewLine[]>([]);
   const [flags, setFlags] = useState<ReviewFlag[]>([]);
@@ -341,22 +351,28 @@ export default function TranscriptionReview() {
     new Image().src = `/api/projects/${projectId}/pages/${pageId}/image`;
   };
 
-  // The page that "Save & mark reviewed" (or wrapping past the end of
-  // the queue) would land on next, from a given page_id -- same lookup
-  // `save()` itself needs, pulled out so the prefetch effect below can
-  // ask the identical question without duplicating the wrap-around
-  // logic.
-  const nextPageIdAfter = (pageId: string): string | undefined => {
-    const idx = queue.findIndex((item) => item.page_id === pageId);
-    const remaining = queue.filter((item) => item.page_id !== pageId);
-    const next = idx >= 0 && idx < queue.length - 1 ? queue[idx + 1] : remaining[0];
-    return next?.page_id;
-  };
-
+  // The page "Save & mark reviewed" moves on to, asked of the server as
+  // soon as a page opens (routers/pages.py's review_next, app/services/
+  // review_order.py): the next one in reading order that nobody has open,
+  // or, once this reviewer has caught up with someone else, the middle of
+  // the longest stretch nobody is working on. Prefetched, so moving on
+  // doesn't wait for it. Asked once per page: if someone takes that page
+  // meanwhile, opening it is refused and the screen asks again.
+  const nextRef = useRef<{ after: string; answer: Promise<NextReviewPage>; failed: boolean } | null>(null);
   useEffect(() => {
-    if (current) prefetchPage(nextPageIdAfter(current.page_id));
+    if (!current || !projectId) return;
+    const entry = { after: current.page_id, answer: api.reviewNext(projectId, current.page_id), failed: false };
+    nextRef.current = entry;
+    entry.answer.then(
+      (next) => {
+        if (next.page_id && nextRef.current === entry) prefetchPage(next.page_id);
+      },
+      () => {
+        entry.failed = true; // asked again when it's needed
+      }
+    );
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [current?.page_id, queue]);
+  }, [current?.page_id]);
 
 
   // The words just before and after this page (see usePageNeighbors).
@@ -523,18 +539,19 @@ export default function TranscriptionReview() {
   // Every page shown here must be leased to this window first --
   // acquiring is what actually prevents two reviewers (or two windows of
   // one reviewer) from landing on the same page (see acquire_lease's
-  // atomic UPDATE), not anything client-side. `triedPageIds` tracks pages
-  // already rejected in this one call chain so a queue full of leased
-  // pages fails closed (one notification) instead of recursing forever.
-  // `explicit`: the reviewer clicked this page (rather than the screen
-  // picking the next one), so a page open in their other window is moved
-  // here instead of skipped. `takeOver`: that move's own acquire.
+  // atomic UPDATE), not anything client-side. `explicit`: the reviewer
+  // clicked this page, so a page open in their other window is moved here
+  // instead of skipped. `takeOver`: that move's own acquire. `auto`: the
+  // screen picked this page itself (see goToNext), so if someone got
+  // there first it asks for another, passing over `triedPageIds`, instead
+  // of stopping with a notification.
   const openPage = (
     pageId: string,
     triedPageIds: Set<string> = new Set(),
-    opts: { explicit?: boolean; takeOver?: boolean } = {}
+    opts: { explicit?: boolean; takeOver?: boolean; auto?: AutoPick } = {}
   ) => {
     if (!projectId) return;
+    navigationRef.current++;
     const previous = currentRef.current;
     if (editingLineN !== null && current) {
       autosaveLines(projectId, current.page_id, linesWithLiveEdit(lines, editingLineN));
@@ -586,6 +603,8 @@ export default function TranscriptionReview() {
           releaseAfterSaves(projectId, previous.page_id);
         }
         loadPage(res ?? undefined);
+        firstPageRef.current = "found";
+        if (opts.auto) announceMove(opts.auto.next);
       })
       .catch((err: Error) => {
         const code = conflictCode(err);
@@ -598,12 +617,58 @@ export default function TranscriptionReview() {
           setQueue((prev) => prev.filter((item) => item.page_id !== pageId));
           pageCacheRef.current.delete(pageId);
         }
+        // Taken (or reviewed) since the screen picked it: ask for another.
+        // Anything else -- a page clicked in the queue, or an error that
+        // isn't a refusal -- says why and stays put.
+        if (opts.auto && isLeaseConflict(err) && triedPageIds.size + 1 < MAX_AUTO_TRIES) {
+          goToNext(opts.auto.from, opts.auto.onEnd, undefined, new Set(triedPageIds).add(pageId));
+          return;
+        }
         notifications.show({ message: err.message, color: "orange" });
-        const tried = new Set(triedPageIds).add(pageId);
-        const next = queueRef.current.find((item) => !tried.has(item.page_id));
-        if (next) openPage(next.page_id, tried);
-        else notifications.show({ message: "No other unreserved pages left in the queue.", color: "orange" });
       });
+  };
+
+  // Opens the page the server says comes after `from` (the page just
+  // finished or left; null: this reviewer's own place, for the screen's
+  // first page), or with nothing free, calls `onEnd`. `answer`: the answer
+  // already asked for (nextRef). `tried`: pages refused on the way here.
+  // Gives up if another page is opened meanwhile (a click in the queue).
+  const navigationRef = useRef(0);
+  const goToNext = (from: string | null, onEnd: () => void, answer?: Promise<NextReviewPage>, tried: Set<string> = new Set()) => {
+    if (!projectId) return;
+    const navigation = ++navigationRef.current;
+    (answer ?? api.reviewNext(projectId, from, [...tried])).then(
+      (next) => {
+        if (navigationRef.current !== navigation) return;
+        if (next.page_id && !tried.has(next.page_id)) {
+          // The latest render's openPage: this one's may be from before
+          // the page on screen changed.
+          openPageRef.current(next.page_id, tried, { auto: { from, onEnd, next } });
+          return;
+        }
+        if (tried.size) notifications.show({ message: "No other unreserved pages left in the queue.", color: "orange" });
+        onEnd();
+      },
+      (err: Error) => {
+        if (navigationRef.current !== navigation) return;
+        notifications.show({ message: `Couldn't work out which page comes next: ${err.message}`, color: "orange" });
+        onEnd();
+      }
+    );
+  };
+
+  // Says where the screen has gone when it isn't simply the next page.
+  const announceMove = (next: NextReviewPage) => {
+    const place = placeLabel(next.notebook_label, next.seq);
+    if (!place || next.reason === "next" || !next.reason) return;
+    notifications.show({
+      title: next.reason === "caught_up" ? `On to ${place}` : `Starting at ${place}`,
+      message:
+        next.reason === "caught_up"
+          ? "You caught up with another reviewer, so you've moved to the middle of the longest stretch nobody is working on."
+          : "Someone else is reviewing this project too, so you're starting in the longest stretch nobody is working on.",
+      color: "blue",
+    });
   };
 
   // Clicking a page that's open in another of this reviewer's windows
@@ -634,8 +699,26 @@ export default function TranscriptionReview() {
   };
   const openPageRef = useRef(openPage);
   openPageRef.current = openPage;
-  // The queue's first fetch opens its first free page (see useReviewQueue).
-  openFirstRef.current = (pageId) => openPage(pageId);
+  // The screen's first page: the server's pick, after this reviewer's own
+  // place, asked for on opening. With nothing free then (an empty queue, or
+  // every page open elsewhere), asked again by each fetch of the queue that
+  // shows a free page (onQueueLoadedRef), until one opens. Only one ask at a
+  // time: under StrictMode the effect below runs twice on mount, and a
+  // second open of the same page used to wipe out the first one's picture
+  // measurements (confirmed live 2026-12-15; see applyPage). "found" for
+  // good once a page is picked, so the end of the queue stays empty.
+  const firstPageRef = useRef<"waiting" | "asking" | "found">("waiting");
+  const findFirstPage = () => {
+    if (firstPageRef.current !== "waiting" || currentRef.current) return;
+    firstPageRef.current = "asking";
+    goToNext(null, () => {
+      if (firstPageRef.current === "asking") firstPageRef.current = "waiting";
+    });
+  };
+  useEffect(() => {
+    if (projectId) findFirstPage();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [projectId]);
   // Picking a page from the queue. The same function every render, so the
   // queue's rows aren't all drawn again whenever this screen is.
   const openFromQueue = useCallback((pageId: string) => openPageRef.current(pageId, undefined, { explicit: true }), []);
@@ -713,22 +796,20 @@ export default function TranscriptionReview() {
     // queues now rather than on their next refresh.
     channelRef.current?.post({ type: "reviewed", pageId: savedPageId });
 
-    // Finishing a page should drop straight into the next one in
-    // the queue -- the one that actually follows it in sidebar
-    // order, not just "whatever's first" (remaining[0] was always
-    // the *first* item of the filtered queue, which only happened
-    // to be the next one when the page being saved was already at
-    // the front). Wraps to the start if the saved page was last.
-    const nextId = nextPageIdAfter(savedPageId);
+    // Straight on to the page that follows it, already asked for and
+    // prefetched when this one opened (see nextRef).
     setQueue((prev) => prev.filter((item) => item.page_id !== savedPageId));
-    if (nextId) {
-      openPage(nextId);
-    } else {
-      // The end of the queue: nothing comes next to release this one.
-      setCurrent(null);
-      wantedPageIdRef.current = null;
-      releaseAfterSaves(projectId, savedPageId);
-    }
+    const asked = nextRef.current;
+    goToNext(
+      savedPageId,
+      () => {
+        // Nothing left that's free: nothing comes next to release this one.
+        setCurrent(null);
+        wantedPageIdRef.current = null;
+        releaseAfterSaves(projectId, savedPageId);
+      },
+      asked && asked.after === savedPageId && !asked.failed ? asked.answer : undefined
+    );
   };
 
   // Someone else holds this page's lease now (a 409 from a save, a
@@ -901,6 +982,7 @@ export default function TranscriptionReview() {
   // After every queue load: if the page this window lost is free now, or
   // no longer waiting for review, act on it (see tryResume).
   onQueueLoadedRef.current = (items) => {
+    if (firstPageRef.current === "waiting" && items.some((item) => !item.leased_by)) findFirstPage();
     const lost = lostPageRef.current;
     if (!lost || currentRef.current?.page_id !== lost.pageId) return;
     const item = items.find((i) => i.page_id === lost.pageId);
@@ -916,16 +998,17 @@ export default function TranscriptionReview() {
       .catch((err: Error) => notifications.show({ message: `Couldn't copy: ${err.message}`, color: "red" }));
   };
 
+  // "Next page" on a lost page's banner. Asked again rather than using the
+  // answer from when the page opened: whoever has the page now may be the
+  // one this reviewer has caught up with.
   const leaveLostPage = () => {
     if (!current) return;
     const lostId = current.page_id;
-    const nextId = nextPageIdAfter(lostId);
     setQueue((prev) => prev.filter((item) => item.page_id !== lostId));
-    if (nextId) openPage(nextId);
-    else {
+    goToNext(lostId, () => {
       setCurrent(null);
       setLostPage(null);
-    }
+    });
   };
 
   // The idle exit (see IDLE_RELEASE_MS): finish any edit in progress,
@@ -1116,6 +1199,7 @@ export default function TranscriptionReview() {
     return (
       <PhoneReview
         pageId={current.page_id}
+        place={placeLabel(current.notebook_label, current.seq)}
         imageUrl={`/api/projects/${projectId}/pages/${current.page_id}/image`}
         natural={imgNaturalSize}
         pitch={pitchNatural}

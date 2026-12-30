@@ -8,7 +8,7 @@ import { OriginalProblemAlert } from "../OriginalProblemAlert";
 import { flagBoxStyle } from "./FlagChoices";
 import EmptyPageNote from "./EmptyPageNote";
 import NeighborLine from "./NeighborLine";
-import { modelColor, QueueItem } from "./QueueList";
+import { modelColor, placeLabel, QueueItem } from "./QueueList";
 import { FlagPopover, Line } from "./ReviewLine";
 
 // The review screen's computer layout: the queue rail, the page picture
@@ -146,6 +146,7 @@ export default function DesktopReview({
   save,
 }: DesktopReviewProps) {
   const lastLineN = lines.length > 0 ? Math.max(...lines.map((l) => l.n)) : null;
+  const place = current ? placeLabel(current.notebook_label, current.seq) : null;
   return (
     <Group align="flex-start" gap="xl" wrap="nowrap">
       <Box
@@ -190,12 +191,19 @@ export default function DesktopReview({
             data-testid="page-content"
             style={{ transition: "opacity 200ms, filter 200ms", ...(pageLost ? LOCKED_STYLE : {}) }}
           >
-          {current.model && (
-            <Badge size="sm" variant="light" color={modelColor(current.model)} style={{ alignSelf: "flex-start" }}>
-              Transcribed with {current.model}
-              {current.engine ? ` (${current.engine})` : ""}
-            </Badge>
-          )}
+          <Group gap="sm">
+            {place && (
+              <Text fw={600} data-testid="page-place">
+                {place}
+              </Text>
+            )}
+            {current.model && (
+              <Badge size="sm" variant="light" color={modelColor(current.model)}>
+                Transcribed with {current.model}
+                {current.engine ? ` (${current.engine})` : ""}
+              </Badge>
+            )}
+          </Group>
           {/* A flag whose `line` doesn't match any of the page's current
               lines (e.g. one the model raised against a header/margin
               area it never actually included as a real transcribed

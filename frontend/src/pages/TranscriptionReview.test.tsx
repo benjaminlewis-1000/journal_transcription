@@ -1,18 +1,26 @@
 import { MantineProvider } from "@mantine/core";
+import { notifications } from "@mantine/notifications";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { Profiler, StrictMode } from "react";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from "vitest";
 import TranscriptionReview, { IDLE_RELEASE_MS } from "./TranscriptionReview";
 import { SAVE_BAR_INSET } from "../components/review/DesktopReview";
 import { QUEUE_REFRESH_MS } from "../hooks/review/useReviewQueue";
 import { neighborPlacement } from "../utils/lineSpacing";
 import { api, ReviewFlag, ReviewPage } from "../api/client";
+import { answerReviewNextFromQueue } from "../test/reviewNextFromQueue";
 import { theme } from "../theme";
 
 vi.mock("../api/client");
 vi.mock("../hooks/useActivityHeartbeat", () => ({ useActivityHeartbeat: () => undefined }));
+// Which page comes next is the server's answer (api.reviewNext): here, the
+// next free page of the mocked queue.
+beforeEach(() => {
+  vi.mocked(api.reviewNext).mockReset();
+  answerReviewNextFromQueue();
+});
 // Counts each time the queue's list is drawn (it asks for its rows once a time).
 const queueListDrawn = vi.hoisted(() => vi.fn());
 vi.mock("@tanstack/react-virtual", async (importOriginal) => {
@@ -138,7 +146,7 @@ describe("TranscriptionReview", () => {
     // grabbed it a moment before this click landed -- the race the
     // queue's own 30s staleness can't close, only the acquire call can.
     vi.mocked(api.acquirePageLease).mockImplementation((_projectId, pageId) =>
-      pageId === "pg1" ? Promise.reject(new Error("This page is already being reviewed by Alex.")) : Promise.resolve({ ok: true })
+      pageId === "pg1" ? Promise.reject(conflictWithCode("This page is already being reviewed by Alex.", "lease_held")) : Promise.resolve({ ok: true })
     );
 
     renderReview();
@@ -1761,6 +1769,11 @@ describe("TranscriptionReview", () => {
       if (id === "pg1") throw conflictWithCode("This page was already marked reviewed.", "not_awaiting_review");
       return { ok: true };
     });
+    // The server offered pg1 just before it was reviewed; with it refused,
+    // pg2; and after pg2, nothing (pg1 is out of its queue now).
+    vi.mocked(api.reviewNext).mockImplementation(async (_p, after, skip = []) =>
+      after === "pg2" ? { page_id: null } : { page_id: skip.includes("pg1") ? "pg2" : "pg1", reason: "next" }
+    );
     renderReview();
 
     await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg2"));
@@ -2271,5 +2284,231 @@ describe("TranscriptionReview with a missing original", () => {
     fireEvent.error(screen.getByAltText("scan"));
 
     expect(await screen.findByText("Couldn't load this page's picture")).toBeInTheDocument();
+  });
+});
+
+describe("TranscriptionReview: which page comes next", () => {
+  // Three waiting pages; the server (api.reviewNext) decides which one each
+  // move goes to (app/services/review_order.py, tested in the backend).
+  const QUEUE = [
+    { page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5", notebook_label: "Journal 2", seq: 6 },
+    { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5", notebook_label: "Journal 2", seq: 7 },
+    { page_id: "pg3", open_flags: 0, model: "claude-sonnet-5-5", notebook_label: "Journal 5", seq: 120 },
+  ];
+  const placeOf = (id: string) => QUEUE.find((item) => item.page_id === id)!;
+  const pageFor = (id: string): ReviewPage => ({
+    ...PAGE,
+    page_id: id,
+    flags: [],
+    lines: [{ n: 1, text: `words on ${id}`, new_paragraph: true, y: null }],
+    notebook_label: placeOf(id).notebook_label,
+    seq: placeOf(id).seq,
+  });
+  const answer = (id: string | null, reason: "next" | "caught_up" | "spread" = "next") =>
+    id ? { page_id: id, notebook_label: placeOf(id).notebook_label, seq: placeOf(id).seq, reason } : { page_id: null };
+  const refusal = (message: string, code: string) => Object.assign(new Error(message), { status: 409, code });
+  let shown: MockInstance<typeof notifications.show>;
+
+  beforeEach(() => {
+    vi.mocked(api.me).mockResolvedValue({ id: "me", auth_subject: "me", display_name: "Me", is_admin: false, timezone: "UTC" });
+    vi.mocked(api.acquirePageLease).mockReset();
+    vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.releasePageLease).mockResolvedValue({ ok: true });
+    vi.mocked(api.releasePageLeaseBeacon).mockReturnValue(undefined);
+    vi.mocked(api.updatePageText).mockReset();
+    vi.mocked(api.updatePageText).mockResolvedValue({ ok: true });
+    vi.mocked(api.pageNeighbors).mockResolvedValue({ previous: null, next: null });
+    vi.mocked(api.listPictures).mockResolvedValue([]);
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE);
+    vi.mocked(api.getPage).mockReset();
+    vi.mocked(api.getPage).mockImplementation(async (_p, id) => pageFor(id));
+    shown = vi.spyOn(notifications, "show");
+  });
+  afterEach(() => shown.mockRestore());
+
+  const saveButton = () => screen.findByRole("button", { name: /save & mark reviewed/i });
+
+  it("opens the page the server picks first, not the top of the queue, and says which it is", async () => {
+    vi.mocked(api.reviewNext).mockImplementation(async (_p, after) => answer(after === null ? "pg2" : null));
+    renderReview();
+
+    expect(await screen.findByText("words on pg2")).toBeInTheDocument();
+    expect(api.reviewNext).toHaveBeenCalledWith("p1", null, []);
+    expect(api.acquirePageLease).not.toHaveBeenCalledWith("p1", "pg1", false);
+    expect(screen.getByTestId("page-place")).toHaveTextContent("Journal 2 · page 7");
+  });
+
+  it("asks where to go next as soon as a page opens, fetches that page ahead, and goes there on Save", async () => {
+    vi.mocked(api.reviewNext).mockImplementation(async (_p, after) => answer(after === null ? "pg1" : after === "pg1" ? "pg3" : null));
+    // Unchanged since it was fetched ahead, so that copy is what's shown.
+    vi.mocked(api.acquirePageLease).mockResolvedValue({ ok: true, text_version: "v1" });
+    const user = userEvent.setup();
+    renderReview();
+    await screen.findByText("words on pg1");
+    await waitFor(() => expect(api.getPage).toHaveBeenCalledWith("p1", "pg3"));
+    expect(api.reviewNext).toHaveBeenCalledWith("p1", "pg1");
+
+    await user.click(await saveButton());
+
+    expect(await screen.findByText("words on pg3")).toBeInTheDocument();
+    // Save used the answer from when pg1 opened, and the copy fetched then.
+    expect(vi.mocked(api.reviewNext).mock.calls.filter(([, after]) => after === "pg1")).toHaveLength(1);
+    expect(vi.mocked(api.getPage).mock.calls.filter(([, id]) => id === "pg3")).toHaveLength(1);
+    expect(screen.getByTestId("page-place")).toHaveTextContent("Journal 5 · page 120");
+  });
+
+  it("asks again, past it, when someone took the page it was going to, without a warning", async () => {
+    vi.mocked(api.reviewNext).mockImplementation(async (_p, after, skip = []) =>
+      answer(after === null ? "pg1" : after === "pg1" ? (skip.includes("pg2") ? "pg3" : "pg2") : null)
+    );
+    vi.mocked(api.acquirePageLease).mockImplementation(async (_p, id) => {
+      if (id === "pg2") throw refusal("This page is already being reviewed by Alex.", "lease_held");
+      return { ok: true };
+    });
+    const user = userEvent.setup();
+    renderReview();
+    await screen.findByText("words on pg1");
+    await user.click(await saveButton());
+
+    expect(await screen.findByText("words on pg3")).toBeInTheDocument();
+    expect(api.reviewNext).toHaveBeenCalledWith("p1", "pg1", ["pg2"]);
+    expect(shown).not.toHaveBeenCalledWith(expect.objectContaining({ color: "orange" }));
+  });
+
+  it("stops asking after a few refusals in a row, and says so", async () => {
+    let offered = 0;
+    vi.mocked(api.reviewNext).mockImplementation(async (_p, after) => (after === null ? { page_id: `taken${offered++}` } : { page_id: null }));
+    vi.mocked(api.acquirePageLease).mockRejectedValue(refusal("This page is already being reviewed by Alex.", "lease_held"));
+    renderReview();
+
+    await waitFor(() => expect(shown).toHaveBeenCalledWith(expect.objectContaining({ color: "orange" })));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(api.acquirePageLease).toHaveBeenCalledTimes(5);
+    expect(shown).toHaveBeenCalledTimes(1);
+  });
+
+  it("says what went wrong, and stops, when the page it picked fails to open for a reason other than a refusal", async () => {
+    vi.mocked(api.reviewNext).mockImplementation(async (_p, after) => answer(after === null ? "pg1" : null));
+    vi.mocked(api.acquirePageLease).mockRejectedValue(new Error("Server error"));
+    renderReview();
+
+    await waitFor(() => expect(shown).toHaveBeenCalledWith(expect.objectContaining({ message: "Server error", color: "orange" })));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(api.acquirePageLease).toHaveBeenCalledTimes(1);
+    expect(api.reviewNext).toHaveBeenCalledTimes(1);
+  });
+
+  it("says why a page picked in the queue won't open, and stays on the page it's on", async () => {
+    vi.mocked(api.reviewNext).mockImplementation(async (_p, after) => answer(after === null ? "pg1" : "pg3"));
+    vi.mocked(api.acquirePageLease).mockImplementation(async (_p, id) => {
+      if (id === "pg2") throw refusal("This page is already being reviewed by Alex.", "lease_held");
+      return { ok: true };
+    });
+    renderReview();
+    await screen.findByText("words on pg1");
+
+    await openQueuePage(/^pg2$/);
+
+    await waitFor(() =>
+      expect(shown).toHaveBeenCalledWith(expect.objectContaining({ message: "This page is already being reviewed by Alex.", color: "orange" }))
+    );
+    await new Promise((r) => setTimeout(r, 50));
+    expect(screen.getByText("words on pg1")).toBeInTheDocument();
+    expect(api.acquirePageLease).not.toHaveBeenCalledWith("p1", "pg3", false);
+  });
+
+  it("goes to a page picked in the queue while the next page is still being worked out, not to the answer", async () => {
+    // Each answer after a page waits until the test gives it.
+    const answerAfter: Record<string, (value: ReturnType<typeof answer>) => void> = {};
+    vi.mocked(api.reviewNext).mockImplementation((_p, after) =>
+      after === null ? Promise.resolve(answer("pg1")) : new Promise((resolve) => (answerAfter[after] = resolve))
+    );
+    const user = userEvent.setup();
+    renderReview();
+    await screen.findByText("words on pg1");
+    await user.click(await saveButton()); // waits for the answer about pg1
+    await openQueuePage(/^pg2$/);
+    await screen.findByText("words on pg2");
+
+    await act(async () => answerAfter.pg1(answer("pg3")));
+    await new Promise((r) => setTimeout(r, 50));
+    expect(api.acquirePageLease).not.toHaveBeenCalledWith("p1", "pg3", false);
+    expect(screen.getByText("words on pg2")).toBeInTheDocument();
+  });
+
+  it("says where it went when it caught up with another reviewer", async () => {
+    vi.mocked(api.reviewNext).mockImplementation(async (_p, after) =>
+      after === null ? answer("pg1") : after === "pg1" ? answer("pg3", "caught_up") : answer(null)
+    );
+    const user = userEvent.setup();
+    renderReview();
+    await screen.findByText("words on pg1");
+    expect(shown).not.toHaveBeenCalledWith(expect.objectContaining({ color: "blue" }));
+
+    await user.click(await saveButton());
+    await screen.findByText("words on pg3");
+    expect(shown).toHaveBeenCalledWith(expect.objectContaining({ title: "On to Journal 5 · page 120", color: "blue" }));
+  });
+
+  it("says it's starting away from the others when it's placed among them", async () => {
+    vi.mocked(api.reviewNext).mockImplementation(async (_p, after) => (after === null ? answer("pg3", "spread") : answer(null)));
+    renderReview();
+    await screen.findByText("words on pg3");
+    expect(shown).toHaveBeenCalledWith(expect.objectContaining({ title: "Starting at Journal 5 · page 120", color: "blue" }));
+  });
+
+  it("asks afresh where to go from a page lost to someone else, rather than using the answer from when it opened", async () => {
+    let asked = 0;
+    vi.mocked(api.reviewNext).mockImplementation(async (_p, after) =>
+      after === null ? answer("pg1") : after === "pg1" ? answer(asked++ === 0 ? "pg2" : "pg3", asked > 1 ? "caught_up" : "next") : answer(null)
+    );
+    vi.mocked(api.updatePageText).mockRejectedValue(refusal("This page is currently being reviewed by Mom -- your change wasn't saved.", "lease_held"));
+    const user = userEvent.setup();
+    renderReview();
+    await user.click(await screen.findByText("words on pg1"));
+    const input = await screen.findByDisplayValue("words on pg1");
+    await user.type(input, " more");
+    await user.click(screen.getByTestId("page-place")); // blur: the autosave bounces
+    await screen.findByTestId("lost-page-banner");
+
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+
+    expect(await screen.findByText("words on pg3")).toBeInTheDocument();
+    expect(api.reviewNext).toHaveBeenCalledWith("p1", "pg1", []);
+  });
+
+  it("shows no page, and no banner, after Next page on a lost page with nothing else free", async () => {
+    vi.mocked(api.reviewNext).mockImplementation(async (_p, after) => answer(after === null ? "pg1" : null));
+    vi.mocked(api.updatePageText).mockRejectedValue(refusal("This page is currently being reviewed by Mom -- your change wasn't saved.", "lease_held"));
+    const user = userEvent.setup();
+    renderReview();
+    await user.click(await screen.findByText("words on pg1"));
+    await user.type(await screen.findByDisplayValue("words on pg1"), " more");
+    await user.click(screen.getByTestId("page-place")); // blur: the autosave bounces
+    await screen.findByTestId("lost-page-banner");
+
+    await user.click(screen.getByRole("button", { name: "Next page" }));
+
+    await waitFor(() => expect(screen.queryByTestId("lost-page-banner")).not.toBeInTheDocument());
+    expect(screen.queryByTestId("page-column")).not.toBeInTheDocument();
+  });
+
+  it("with nothing free on opening, ends up on the page the server finds once the queue shows one free", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue([{ ...QUEUE[0], leased_by: "mom", leased_by_name: "Mom" }]);
+      let free = false;
+      vi.mocked(api.reviewNext).mockImplementation(async (_p, after) => answer(after === null && free ? "pg1" : null));
+      renderReview();
+      await screen.findByText(/Reserved by Mom/);
+      expect(api.acquirePageLease).not.toHaveBeenCalled();
+
+      free = true;
+      vi.mocked(api.reviewQueue).mockResolvedValue([QUEUE[0]]);
+      await act(() => vi.advanceTimersByTimeAsync(30_000));
+      expect(await screen.findByText("words on pg1")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

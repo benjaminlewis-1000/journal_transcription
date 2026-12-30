@@ -313,6 +313,24 @@ export interface ReviewPage {
   engine: string | null;
   date_markers?: DateMarker[];
   date_candidates?: DateCandidate[];
+  // Which journal and page this is ("Journal 2", page 6: its seq, the
+  // first page being page 0), as this project shows it.
+  notebook_label?: string;
+  seq?: number;
+}
+
+// The page the review screen should open next, from the server
+// (routers/pages.py's review_next, app/services/review_order.py).
+export interface NextReviewPage {
+  // Null when every waiting page is open somewhere else.
+  page_id: string | null;
+  notebook_label?: string;
+  seq?: number;
+  // "next": the next free page after your place. "caught_up": you reached
+  // another reviewer's place, so you've moved to the middle of the longest
+  // stretch nobody is working on. "spread": your first page here, placed
+  // away from the others reviewing.
+  reason?: "next" | "caught_up" | "spread";
 }
 
 export const api = {
@@ -428,8 +446,23 @@ export const api = {
         // leased_by the same user but not leased_here is open in one of
         // their other windows.
         leased_here?: boolean;
+        // Which journal and page (see ReviewPage).
+        notebook_label?: string;
+        seq?: number;
       }[]
     >(`/projects/${projectId}/pages/review-queue${notebookId ? `?notebook_id=${notebookId}` : ""}`),
+  // Which page to open next: the next one nobody has open after `after`
+  // (the page being left), or with none, after this reviewer's last
+  // reviewed page -- moved elsewhere if that's caught up with another
+  // reviewer. `skip`: pages just refused. Only says which; opening it
+  // still takes its lease.
+  reviewNext: (projectId: string, after: string | null, skip: string[] = []) => {
+    const params = new URLSearchParams();
+    if (after) params.set("after", after);
+    skip.forEach((id) => params.append("skip", id));
+    const qs = params.toString();
+    return request<NextReviewPage>(`/projects/${projectId}/pages/review-next${qs ? `?${qs}` : ""}`);
+  },
   getPage: (projectId: string, pageId: string) => request<ReviewPage>(`/projects/${projectId}/pages/${pageId}`),
   listPictures: (projectId: string, pageId: string) => request<PictureBox[]>(`/projects/${projectId}/pages/${pageId}/pictures`),
   // `box.id` is made by the browser, so sending the same create twice makes one box.

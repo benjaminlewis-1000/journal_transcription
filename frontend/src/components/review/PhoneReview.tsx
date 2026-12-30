@@ -337,6 +337,8 @@ function Neighbor({ neighbor, where }: { neighbor: PageNeighbor | null | undefin
 
 export interface PhoneReviewProps {
   pageId: string;
+  // "Journal 2 · page 6", shown at the top of the page (null: not known).
+  place: string | null;
   imageUrl: string;
   // The page picture's own size, once it has loaded (see onImageLoad).
   natural: { w: number; h: number } | null;
@@ -586,6 +588,14 @@ export default function PhoneReview(props: PhoneReviewProps) {
           {props.pictures}
         </Group>
       </Group>
+
+      {/* Under the top bar, not in it: on a 360px phone it had room for
+          "Jour…" only. Scrolls away with the page, as on the computer. */}
+      {props.place && (
+        <Text size="sm" fw={600} c="dimmed" mt={6} data-testid="page-place">
+          {props.place}
+        </Text>
+      )}
 
       {props.lostBanner}
 
