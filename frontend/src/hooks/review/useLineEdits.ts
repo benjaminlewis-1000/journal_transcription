@@ -100,6 +100,10 @@ export function useLineEdits(deps: LineEditDeps) {
     const next = [...lines, newLine].sort((a, b) => a.n - b.n);
     setLines(next);
     autosaveLines(projectId, current.page_id, next);
+    // The box's words start as the new line's own (none), as
+    // startEditingLine's do. Left as they were, they were the last edited
+    // line's, and a new line left without typing was saved with them.
+    liveEditTextRef.current = "";
     setEditingLineN(newN);
   }, []);
 

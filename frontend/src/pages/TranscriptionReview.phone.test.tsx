@@ -838,6 +838,17 @@ describe("A line's menu on a phone", () => {
     await waitFor(() => expect(lastSavedLines().map((l) => l.text)).toEqual(["Hello wrld", "25 March 2010", "second line", "third line", "a line with no place"]));
   });
 
+  it("leaves an inserted line empty when nothing is typed in it, not with the last edited line's words", async () => {
+    await openPhonePage({ ...PAGE, flags: [] });
+    const user = userEvent.setup();
+    await user.click(screen.getByText("second line"));
+    await user.type(screen.getByRole("textbox", { name: "Line 2" }), " too");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    await user.click(within(await openMenu(user, 2)).getByRole("button", { name: "Insert a line above" }));
+    fireEvent.blur(await screen.findByRole("textbox", { name: "Line 1.5" }));
+    await waitFor(() => expect(lastSavedLines().map((l) => l.text)).toEqual(["Hello wrld", "", "second line too", "third line", "a line with no place"]));
+  });
+
   it("starts or merges a paragraph", async () => {
     await openPhonePage();
     const user = userEvent.setup();

@@ -1222,6 +1222,38 @@ describe("TranscriptionReview", () => {
     expect(screen.queryAllByTitle(/Remove this inserted line/)).toHaveLength(0);
   });
 
+  it("leaves an inserted line empty when nothing is typed in it, not with the last edited line's words", async () => {
+    // The words typed into a line live in one place until it's saved, and
+    // that still held the last line edited: a line inserted after it and
+    // left without typing got that line's words.
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 1, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await user.click(await screen.findByText("second line"));
+    await user.type(screen.getByDisplayValue("second line"), " too{Enter}");
+    await user.click(screen.getAllByTitle(/Insert a line above this one/)[0]);
+    const box = document.activeElement as HTMLInputElement;
+    expect(box).toHaveValue("");
+    fireEvent.blur(box);
+
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenLastCalledWith(
+        "p1",
+        "pg1",
+        [
+          { n: 0.5, text: "", new_paragraph: false },
+          { n: 1, text: "Hello wrld", new_paragraph: true },
+          { n: 2, text: "second line too", new_paragraph: false },
+        ],
+        false, "v1"
+      )
+    );
+  });
+
   it("finishing a page opens the one after it in the queue, not the first one", async () => {
     // Real bug: finishing pg2 (the middle page) used to reopen pg1 --
     // "the first item of the filtered queue" isn't the same thing as
