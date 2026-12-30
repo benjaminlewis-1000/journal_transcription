@@ -2,6 +2,7 @@ import { ActionIcon, Badge, Box, Button, Divider, Drawer, Group, Modal, Stack, S
 import { ReactNode, useEffect, useRef, useState } from "react";
 import type { DateCandidate, DateMarker, PageNeighbor, PageNeighbors, ReviewFlag, ReviewLine } from "../../api/client";
 import { DateChoices, dateChipLook } from "./DateChoices";
+import EmptyPageNote from "./EmptyPageNote";
 import { useBackCloses } from "../../hooks/useBackCloses";
 import { clickedCharIndex } from "../../utils/caret";
 import { FlagChoices, flagGroupColor, flagShowsStruck, LanguageSelect } from "./FlagChoices";
@@ -383,6 +384,8 @@ export interface PhoneReviewProps {
   // A line's menu: the same handlers as the computer's line buttons and
   // date chip.
   onInsertBefore: (n: number) => void;
+  // A line below `n`; null on a page with no lines gives it its first.
+  onInsertAfter: (n: number | null) => void;
   onToggleNewParagraph: (n: number) => void;
   onRemoveLine: (n: number) => void;
   onConfirmDateMarker: (n: number, iso: string, rawText: string | null) => void;
@@ -603,6 +606,17 @@ export default function PhoneReview(props: PhoneReviewProps) {
           </Group>
         )}
         <Neighbor neighbor={props.around?.previous} where="before" />
+        {lines.length === 0 && (
+          <EmptyPageNote
+            howToCheck="Tap Page to check the picture."
+            howToFinish="tap Mark reviewed"
+            onTypeLine={() => {
+              cursorAtRef.current = null; // the new line opens with the cursor at its start
+              props.onInsertAfter(null);
+            }}
+            disabled={props.locked}
+          />
+        )}
         <Stack gap={12} mt="xs">
           {lines.map((line) => (
             // The scroll margin keeps a line scrolled to clear of the bars at the top.
@@ -776,6 +790,16 @@ export default function PhoneReview(props: PhoneReviewProps) {
               }}
             >
               Insert a line above
+            </Button>
+            <Button
+              variant="default"
+              onClick={() => {
+                cursorAtRef.current = null;
+                props.onInsertAfter(menuLine.n);
+                setMenuLineN(null);
+              }}
+            >
+              Insert a line below
             </Button>
             <Switch
               size="md"

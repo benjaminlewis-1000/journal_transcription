@@ -1438,6 +1438,92 @@ describe("TranscriptionReview", () => {
     }
   });
 
+  // A page the transcription found no writing on: a blank page, or one of
+  // stamps -- or faint pencil it missed.
+  const NO_WRITING: ReviewPage = { ...PAGE, lines: [], flags: [] };
+
+  it("says so on a page with no writing found, and takes a line typed in there", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValue(NO_WRITING);
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    const note = await screen.findByTestId("empty-page-note");
+    expect(note).toHaveTextContent("No writing found on this page");
+    expect(note).toHaveTextContent("Check the picture on the left. If it's blank, click Save & mark reviewed.");
+    expect(screen.getByRole("button", { name: "Save & mark reviewed" })).toBeEnabled();
+
+    await user.click(within(note).getByRole("button", { name: "Type a line" }));
+    expect(screen.queryByTestId("empty-page-note")).not.toBeInTheDocument();
+    const box = document.activeElement as HTMLInputElement;
+    expect(box).toHaveValue("");
+    await user.type(box, "faint pencil words{Enter}");
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenLastCalledWith("p1", "pg1", [{ n: 1, text: "faint pencil words", new_paragraph: false }], false, "v1")
+    );
+    expect(screen.getByText("faint pencil words")).toBeInTheDocument();
+  });
+
+  it("shows no such note on a page with writing", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValue(PAGE);
+    renderReview();
+    await screen.findByText("second line");
+    expect(screen.queryByTestId("empty-page-note")).not.toBeInTheDocument();
+  });
+
+  it("can't type a line on a page with no writing that's read-only in this window", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+      vi.mocked(api.getPage).mockResolvedValue(NO_WRITING);
+      renderReview();
+      await screen.findByTestId("empty-page-note");
+      vi.mocked(api.acquirePageLease).mockRejectedValue(conflict("This page is already being reviewed by Mom."));
+      fireEvent.mouseMove(window); // activity, so the refresh actually runs
+      await vi.advanceTimersByTimeAsync(60_000);
+      await screen.findByTestId("lost-page-banner");
+      expect(within(screen.getByTestId("empty-page-note")).getByRole("button", { name: "Type a line" })).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("inserts a line below the page's last line, offered on that line only", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue(QUEUE_ONE);
+    vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [] });
+    vi.mocked(api.updatePageText).mockResolvedValue(undefined);
+
+    const user = userEvent.setup();
+    renderReview();
+    await screen.findByText("second line");
+    const below = screen.getAllByTitle(/Insert a line below this one/);
+    expect(below).toHaveLength(1);
+    expect(below[0].parentElement).toHaveTextContent("second line");
+    await user.click(below[0]);
+    const box = document.activeElement as HTMLInputElement;
+    expect(box).toHaveValue("");
+    await user.type(box, "faint words at the end{Enter}");
+
+    await waitFor(() =>
+      expect(api.updatePageText).toHaveBeenLastCalledWith(
+        "p1",
+        "pg1",
+        [
+          { n: 1, text: "Hello wrld", new_paragraph: true },
+          { n: 2, text: "second line", new_paragraph: false },
+          { n: 2.5, text: "faint words at the end", new_paragraph: false },
+        ],
+        false, "v1"
+      )
+    );
+    // The new last line has it now, and the old one doesn't.
+    const moved = screen.getAllByTitle(/Insert a line below this one/);
+    expect(moved).toHaveLength(1);
+    expect(moved[0].parentElement).toHaveTextContent("faint words at the end");
+  });
+
   it("releases the page being left only after its last save has landed", async () => {
     vi.mocked(api.reviewQueue).mockResolvedValue([
       ...QUEUE_ONE,

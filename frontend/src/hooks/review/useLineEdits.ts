@@ -80,8 +80,9 @@ export function useLineEdits(deps: LineEditDeps) {
       .catch((err: Error) => reportMutationError(current.page_id, err));
   }, []);
 
-  // Inserts a blank line between two existing ones (or before the first /
-  // after the last) at a fractional `n` -- for the real case this is for:
+  // Inserts a blank line between two existing ones (or before the first;
+  // below the last is insertLineAfter) at a fractional `n` -- for the real
+  // case this is for:
   // a date that was clearly on the page (top margin, a mid-page aside)
   // but never made it into the transcription at all, so there's no line
   // to attach a candidate/marker to until a human adds one. Saved through
@@ -104,6 +105,35 @@ export function useLineEdits(deps: LineEditDeps) {
     // startEditingLine's do. Left as they were, they were the last edited
     // line's, and a new line left without typing was saved with them.
     liveEditTextRef.current = "";
+    setEditingLineN(newN);
+  }, []);
+
+  // A blank line under `afterN` (on a page with no lines, `null`: its first
+  // line), opened for typing. For writing the transcription missed below
+  // a line, such as faint pencil at the end of a page, or anywhere on a page
+  // it found no writing on; insertLineBefore covers above the first line
+  // and between two. Below the last line it takes a number between that
+  // line's and the next whole number, never a whole number itself: the
+  // transcription numbers its own lines 1, 2, 3, and a line the screen
+  // added has to stay one it added, removable (see removeLine).
+  const insertLineAfter = useCallback((afterN: number | null) => {
+    const projectId = projectIdRef.current;
+    const current = currentRef.current;
+    const lines = linesRef.current;
+    if (!projectId || !current) return;
+    let newN: number;
+    if (afterN === null) {
+      if (lines.length > 0) return;
+      newN = 1;
+    } else {
+      const nextN = lines.reduce<number | null>((next, l) => (l.n > afterN && (next === null || l.n < next) ? l.n : next), null);
+      newN = nextN !== null ? (afterN + nextN) / 2 : (afterN + Math.floor(afterN) + 1) / 2;
+    }
+    const newLine: ReviewLine = { n: newN, text: "", new_paragraph: false, y: null, inserted: true };
+    const next = [...lines, newLine].sort((a, b) => a.n - b.n);
+    setLines(next);
+    autosaveLines(projectId, current.page_id, next);
+    liveEditTextRef.current = ""; // see insertLineBefore
     setEditingLineN(newN);
   }, []);
 
@@ -275,5 +305,5 @@ export function useLineEdits(deps: LineEditDeps) {
       .catch((err: Error) => reportMutationError(current.page_id, err));
   }, []);
 
-  return { confirmDateMarker, removeDateMarker, insertLineBefore, removeLine, toggleNewParagraph, resolveFlagGroup, startEditingLine, commitLineEdit, startLangTag, dismissCandidate, selectLangTag };
+  return { confirmDateMarker, removeDateMarker, insertLineBefore, insertLineAfter, removeLine, toggleNewParagraph, resolveFlagGroup, startEditingLine, commitLineEdit, startLangTag, dismissCandidate, selectLangTag };
 }

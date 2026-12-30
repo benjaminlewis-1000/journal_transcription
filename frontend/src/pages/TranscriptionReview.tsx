@@ -644,7 +644,7 @@ export default function TranscriptionReview() {
   // tags) -- see useLineEdits, and the note there on why each is the same
   // function every render.
   const {
-    confirmDateMarker, removeDateMarker, insertLineBefore, removeLine, toggleNewParagraph, resolveFlagGroup, startEditingLine, commitLineEdit, startLangTag, dismissCandidate, selectLangTag,
+    confirmDateMarker, removeDateMarker, insertLineBefore, insertLineAfter, removeLine, toggleNewParagraph, resolveFlagGroup, startEditingLine, commitLineEdit, startLangTag, dismissCandidate, selectLangTag,
   } = useLineEdits({
     projectIdRef, currentRef, linesRef, flagsRef, dateMarkersRef, editingLineNRef, liveEditTextRef, pendingCursorPosRef, setLines, setFlags, setDateMarkers, setEditingLineN, setActiveFlagId, setLangTagPrompt, setDismissedCandidateLines, autosaveLines, patchLineLayout, reportMutationError, linesWithLiveEdit,
   });
@@ -1159,6 +1159,7 @@ export default function TranscriptionReview() {
         onSelectLangTag={selectLangTag}
         onCancelLangTag={() => setLangTagPrompt(null)}
         onInsertBefore={insertLineBefore}
+        onInsertAfter={insertLineAfter}
         onToggleNewParagraph={toggleNewParagraph}
         onRemoveLine={removeLine}
         onConfirmDateMarker={confirmDateMarker}
@@ -1200,6 +1201,7 @@ export default function TranscriptionReview() {
       startLangTag={startLangTag}
       selectLangTag={selectLangTag}
       insertLineBefore={insertLineBefore}
+      insertLineAfter={insertLineAfter}
       toggleNewParagraph={toggleNewParagraph}
       removeLine={removeLine}
       confirmDateMarker={confirmDateMarker}

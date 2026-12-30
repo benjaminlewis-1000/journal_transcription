@@ -254,6 +254,31 @@ def test_get_page_after_update_text_shows_the_edit_not_the_original_transcriptio
     assert [line["text"] for line in resp.json()["lines"]] == ["original first", "edited second"]
 
 
+def test_a_page_with_no_writing_found_takes_a_typed_first_line(client, db_session, tmp_path):
+    """The review screen's "Type a line" on a page the transcription found
+    no writing on (blank, or faint pencil it missed): the line is kept, and
+    comes back as one added by hand, so it can be taken off again."""
+    project, page = _make_page_with_run(db_session, tmp_path, {"lines": []})
+    page.text.text = ""
+    db_session.commit()
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    url = f"/projects/{project.id}/pages/{page.id}"
+    assert client.get(url, headers=auth_headers(AUTH_SUBJECT)).json()["lines"] == []
+
+    resp = client.put(
+        f"{url}/text",
+        json={"lines": [{"n": 1, "text": "faint pencil words", "new_paragraph": False}], "mark_reviewed": False},
+        headers=auth_headers(AUTH_SUBJECT),
+    )
+
+    assert resp.status_code == 200
+    assert client.get(url, headers=auth_headers(AUTH_SUBJECT)).json()["lines"] == [
+        {"n": 1, "text": "faint pencil words", "new_paragraph": False, "y": None, "inserted": True}
+    ]
+    db_session.refresh(page)
+    assert page.text.text == "faint pencil words"
+
+
 def test_review_queue_keeps_a_page_with_zero_open_flags_until_explicitly_marked_reviewed(client, db_session, tmp_path):
     # A page must not silently drop out of the queue just because every
     # flag happened to reach a non-"open" status -- the human may not

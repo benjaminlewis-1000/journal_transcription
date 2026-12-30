@@ -6,6 +6,7 @@ import { groupKey, LineLayout } from "../../utils/flagLayout";
 import type { SaveStatus } from "../../utils/pageTextSaver";
 import { OriginalProblemAlert } from "../OriginalProblemAlert";
 import { flagBoxStyle } from "./FlagChoices";
+import EmptyPageNote from "./EmptyPageNote";
 import NeighborLine from "./NeighborLine";
 import { modelColor, QueueItem } from "./QueueList";
 import { FlagPopover, Line } from "./ReviewLine";
@@ -62,6 +63,7 @@ export type DesktopReviewProps = {
   startLangTag: LineEdits["startLangTag"];
   selectLangTag: LineEdits["selectLangTag"];
   insertLineBefore: LineEdits["insertLineBefore"];
+  insertLineAfter: LineEdits["insertLineAfter"];
   toggleNewParagraph: LineEdits["toggleNewParagraph"];
   removeLine: LineEdits["removeLine"];
   confirmDateMarker: LineEdits["confirmDateMarker"];
@@ -119,6 +121,7 @@ export default function DesktopReview({
   startLangTag,
   selectLangTag,
   insertLineBefore,
+  insertLineAfter,
   toggleNewParagraph,
   removeLine,
   confirmDateMarker,
@@ -142,6 +145,7 @@ export default function DesktopReview({
   pictures,
   save,
 }: DesktopReviewProps) {
+  const lastLineN = lines.length > 0 ? Math.max(...lines.map((l) => l.n)) : null;
   return (
     <Group align="flex-start" gap="xl" wrap="nowrap">
       <Box
@@ -294,7 +298,9 @@ export default function DesktopReview({
               you're actively scrolling, or hovering, depending on OS
               settings), which made the fact that a line could be
               scrolled at all easy to miss entirely. */}
-          <ScrollArea type="always" scrollbars="x" style={{ flex: 1 }}>
+          {/* A size container, so the empty-page box below can be as wide
+              as the part of the column in view (100cqw). */}
+          <ScrollArea type="always" scrollbars="x" style={{ flex: 1, containerType: "inline-size" }}>
           <Box
             pos="relative"
             style={{
@@ -306,6 +312,19 @@ export default function DesktopReview({
             data-testid="review-lines"
           >
             <NeighborLine neighbor={around?.previous} where="before" top={placement.before} fontSizePx={fontSizePx} />
+            {lines.length === 0 && (
+              <EmptyPageNote
+                howToCheck="Check the picture on the left."
+                howToFinish="click Save & mark reviewed"
+                onTypeLine={() => insertLineAfter(null)}
+                disabled={pageLost}
+                // The column scrolls sideways for its longest line (here a
+                // neighbouring page's), and a plain box took that width,
+                // running its words off the edge. It keeps to the part in
+                // view, and stays there when the column is scrolled.
+                style={{ position: "sticky", left: 0, width: "100cqw" }}
+              />
+            )}
             {lines.map((line) => {
               // Exactly the scaled anchor, nothing else added -- the
               // backend already guarantees every gap between lines is
@@ -355,6 +374,7 @@ export default function DesktopReview({
                   onStartLangTag={startLangTag}
                   onSelectLangTag={selectLangTag}
                   onInsertBefore={insertLineBefore}
+                  onInsertAfter={line.n === lastLineN ? insertLineAfter : undefined}
                   onToggleNewParagraph={toggleNewParagraph}
                   onRemoveLine={removeLine}
                   onConfirmDateMarker={confirmDateMarker}

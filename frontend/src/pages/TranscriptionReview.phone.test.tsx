@@ -849,6 +849,90 @@ describe("A line's menu on a phone", () => {
     await waitFor(() => expect(lastSavedLines().map((l) => l.text)).toEqual(["Hello wrld", "", "second line too", "third line", "a line with no place"]));
   });
 
+  it("inserts an empty line below, opened for typing, between two lines or after the last", async () => {
+    await openPhonePage({ ...PAGE, flags: [] });
+    const user = userEvent.setup();
+    await user.click(within(await openMenu(user, 2)).getByRole("button", { name: "Insert a line below" }));
+    const box = (await screen.findByRole("textbox", { name: "Line 2.5" })) as HTMLTextAreaElement;
+    expect(box).toHaveValue("");
+    expect(box).toHaveFocus();
+    expect(screen.queryByTestId("line-menu")).not.toBeInTheDocument();
+    await user.type(box, "in between");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    await user.click(within(await openMenu(user, 4)).getByRole("button", { name: "Insert a line below" }));
+    await user.type(await screen.findByRole("textbox", { name: "Line 4.5" }), "faint words at the end");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() =>
+      expect(lastSavedLines().map((l) => [l.n, l.text])).toEqual([
+        [1, "Hello wrld"],
+        [2, "second line"],
+        [2.5, "in between"],
+        [3, "third line"],
+        [4, "a line with no place"],
+        [4.5, "faint words at the end"],
+      ])
+    );
+  });
+
+  // A page the transcription found no writing on: a blank page, or one of
+  // stamps -- or faint pencil it missed.
+  const NO_WRITING: ReviewPage = { ...PAGE, lines: [], flags: [] };
+
+  it("says so on a page with no writing found, between the pages around it, and takes a line typed in there", async () => {
+    vi.mocked(api.pageNeighbors).mockResolvedValue({
+      previous: { page_seq: 1, text: "the end of yesterday", cut: true, source: "reviewed" },
+      next: { page_seq: 3, text: "tomorrow begins", cut: false, source: "transcribed" },
+    });
+    await openPhonePage(NO_WRITING);
+    const note = await screen.findByTestId("empty-page-note");
+    expect(note).toHaveTextContent("No writing found on this page");
+    expect(note).toHaveTextContent("Tap Page to check the picture. If it's blank, tap Mark reviewed.");
+    const before = await screen.findByTestId("neighbor-before");
+    expect(before.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(note.compareDocumentPosition(screen.getByTestId("neighbor-after")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeEnabled();
+
+    const user = userEvent.setup();
+    await user.click(within(note).getByRole("button", { name: "Type a line" }));
+    const box = await screen.findByRole("textbox", { name: "Line 1" });
+    expect(box).toHaveValue("");
+    expect(box).toHaveFocus();
+    expect(screen.queryByTestId("empty-page-note")).not.toBeInTheDocument();
+    await user.type(box, "faint pencil words");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    await waitFor(() => expect(lastSavedLines()).toEqual([{ n: 1, text: "faint pencil words", new_paragraph: false }]));
+  });
+
+  it("brings the note back when the line typed there is taken off again, and a new one starts empty", async () => {
+    await openPhonePage(NO_WRITING);
+    const user = userEvent.setup();
+    await user.click(within(await screen.findByTestId("empty-page-note")).getByRole("button", { name: "Type a line" }));
+    await user.type(await screen.findByRole("textbox", { name: "Line 1" }), "a mistake");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    await user.click(within(await openMenu(user, 1)).getByRole("button", { name: "Remove this line" }));
+    const note = await screen.findByTestId("empty-page-note");
+    await waitFor(() => expect(lastSavedLines()).toEqual([]));
+
+    await user.click(within(note).getByRole("button", { name: "Type a line" }));
+    fireEvent.blur(await screen.findByRole("textbox", { name: "Line 1" }));
+    expect(screen.getByTestId("words-1").textContent).toBe("");
+    await waitFor(() => expect(lastSavedLines()).toEqual([{ n: 1, text: "", new_paragraph: false }]));
+  });
+
+  it("can't type a line on a page with no writing that's read-only in this window", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      await openPhonePage(NO_WRITING);
+      vi.mocked(api.acquirePageLease).mockRejectedValue(Object.assign(new Error("This page is already being reviewed by Mom."), { status: 409 }));
+      fireEvent.mouseMove(window); // activity, so the lease refresh runs
+      await vi.advanceTimersByTimeAsync(60_000);
+      await screen.findByTestId("lost-page-banner");
+      expect(within(screen.getByTestId("empty-page-note")).getByRole("button", { name: "Type a line" })).toBeDisabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("starts or merges a paragraph", async () => {
     await openPhonePage();
     const user = userEvent.setup();

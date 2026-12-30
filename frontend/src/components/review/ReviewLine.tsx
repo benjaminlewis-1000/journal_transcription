@@ -120,6 +120,7 @@ export const Line = memo(function Line({
   onStartLangTag,
   onSelectLangTag,
   onInsertBefore,
+  onInsertAfter,
   onToggleNewParagraph,
   onRemoveLine,
   onConfirmDateMarker,
@@ -144,6 +145,9 @@ export const Line = memo(function Line({
   onStartLangTag: (n: number, text: string) => void;
   onSelectLangTag: (n: number, text: string, code: string) => void;
   onInsertBefore: (n: number) => void;
+  // Given to the page's last line only: a line below it. Between two
+  // lines, the lower one's +↑ does it.
+  onInsertAfter?: (n: number) => void;
   onToggleNewParagraph: (n: number) => void;
   onRemoveLine: (n: number) => void;
   onConfirmDateMarker: (n: number, iso: string, rawText: string | null) => void;
@@ -363,6 +367,21 @@ export const Line = memo(function Line({
           onRemove={() => lineMarker && onRemoveDateMarker(lineMarker.id)}
           onDismiss={() => onDismissCandidate(line.n)}
         />
+        {/* At the end of the row, not with +↑ and ¶ in front: there it
+            would push this one line's words in, which is how a new
+            paragraph shows. */}
+        {onInsertAfter && (
+          <Button
+            size="compact-xs"
+            variant="subtle"
+            color="gray"
+            title="Insert a line below this one (e.g. writing the transcription missed at the end of the page)"
+            style={{ opacity: 0.35, minWidth: 18, padding: 0, fontSize: 11, marginLeft: 4 }}
+            onClick={() => onInsertAfter(line.n)}
+          >
+            +↓
+          </Button>
+        )}
       </Group>
     </Box>
   );
