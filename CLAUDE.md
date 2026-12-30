@@ -215,6 +215,25 @@ window is hidden. Fetching it every 30 s in the background was 30 MB an
 hour on a phone sitting on one page. A new background poll should be
 gated the same way.
 
+**Which page the review screen opens is the server's call**
+(`GET .../pages/review-next`, `app/services/review_order.py`).
+- The queue list is the same for everyone: every waiting page in
+  reading order (journals by name, numbers read as numbers, then by
+  page).
+- Each reviewer carries on after their own place: the page they're on,
+  or else their last "Save & mark reviewed" in that project. That's
+  `review_positions`, written only there; removing someone from a
+  project or deleting the project drops it.
+- Someone else's place claims the pages after it. Their place is a page
+  they have open, or for `CLAIM_WINDOW` (7 days) their last reviewed
+  page. Reaching one moves you to the middle of the longest free
+  stretch between people's places, and a first-timer starts there too.
+- The screen asks once per page, as it opens, and prefetches the
+  answer. If opening it is refused (someone got there first), it
+  quietly asks again past it.
+- Don't pick the next page from the client's copy of the queue: a
+  phone's can be minutes old, and it knows nothing of anyone's place.
+
 **The review screen is split by job** (audit #50).
 - `pages/TranscriptionReview.tsx` keeps the state, saves, page
   reservations, other windows and the idle exit, and hands them to one of
