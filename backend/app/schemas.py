@@ -1,7 +1,7 @@
 from datetime import date, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, StringConstraints
 
 
 class ProjectCreate(BaseModel):
@@ -48,12 +48,18 @@ class ProjectOut(BaseModel):
     # The asking person's role in this project (auth.project_roles), so
     # screens can leave out what it doesn't allow (audit #33).
     my_role: str | None = None
+    # Whether they may manage it: edit it, add or remove its members
+    # (auth.manages_project). The admin screen offers Members only then: a
+    # refused members list would send the whole app to /forbidden.
+    can_manage: bool | None = None
 
     model_config = ConfigDict(from_attributes=True)
 
 
 class MemberIn(BaseModel):
-    auth_subject: str
+    # An Authelia username. Spaces around it are dropped (a copied name
+    # often has one, and the login would never match it); blank is refused.
+    auth_subject: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
     # Any other text was saved as given, and then every request that person
     # made failed (auth._ROLE_RANK has no such key; audit #38).
     role: Literal["owner", "editor", "viewer"]

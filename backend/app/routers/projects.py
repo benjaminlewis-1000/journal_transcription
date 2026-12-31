@@ -7,7 +7,7 @@ from sqlalchemy import case, func, or_
 from sqlalchemy.orm import Session
 
 from app.timeutil import utcnow
-from app.auth import CurrentUser, get_current_user, project_roles, require_admin, require_credential_owner, require_project_role, visible_project_ids
+from app.auth import CurrentUser, get_current_user, manages_project, project_roles, require_admin, require_credential_owner, require_project_role, visible_project_ids
 from app.db import get_db, lock_for_writing
 from app.models import IngestRun, Notebook, Page, Project, ProjectMember, User
 from app.schemas import ProjectCreate, ProjectOut, ProjectUpdate
@@ -38,12 +38,14 @@ def list_my_projects(current: CurrentUser = Depends(get_current_user), db: Sessi
     out = []
     for project in projects:
         done, total = _page_progress(db, project.id)
-        out.append(_out(project, roles, pages_done=done, pages_total=total))
+        out.append(_out(project, current, roles, pages_done=done, pages_total=total))
     return out
 
 
-def _out(project: Project, roles: dict[str, str | None], **extra) -> ProjectOut:
-    return ProjectOut.model_validate(project).model_copy(update={"my_role": roles.get(project.id), **extra})
+def _out(project: Project, current: CurrentUser, roles: dict[str, str | None], **extra) -> ProjectOut:
+    return ProjectOut.model_validate(project).model_copy(
+        update={"my_role": roles.get(project.id), "can_manage": manages_project(current, project), **extra}
+    )
 
 
 def _page_progress(db: Session, project_id: str) -> tuple[int, int]:
@@ -90,7 +92,7 @@ def create_project(body: ProjectCreate, current: CurrentUser = Depends(require_a
     db.flush()
     db.add(ProjectMember(project_id=project.id, user_id=current.user.id, role="owner"))
     db.commit()
-    return _out(project, {project.id: "owner"})
+    return _out(project, current, {project.id: "owner"})
 
 
 @router.get("/{project_id}", response_model=ProjectOut)
@@ -98,7 +100,7 @@ def get_project(project_id: str, current: CurrentUser = Depends(require_project_
     project = db.get(Project, project_id)
     if project is None:
         raise HTTPException(status_code=404)
-    return _out(project, project_roles(current, [project]))
+    return _out(project, current, project_roles(current, [project]))
 
 
 @router.patch("/{project_id}", response_model=ProjectOut)
@@ -123,7 +125,7 @@ def update_project(
     for field, value in changes.items():
         setattr(project, field, value)
     db.commit()
-    return _out(project, project_roles(current, [project]))
+    return _out(project, current, project_roles(current, [project]))
 
 
 @router.delete("/{project_id}")

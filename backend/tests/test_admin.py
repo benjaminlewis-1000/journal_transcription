@@ -273,3 +273,98 @@ def test_usage_report_shows_every_admins_usage_to_any_admin(client, db_session):
     rows = [r for r in resp.json() if r["user_id"] == other_admin.id]
     assert len(rows) == 2
     assert {r["project_id"] for r in rows} == {other_project.id, None}
+
+
+# --- The admin screen's Members tab.
+
+
+def _own_project(client, name="Mine"):
+    """A project created by the admin "root", as the admin screen does:
+    root owns it and is its first member, as owner."""
+    return client.post(
+        "/projects",
+        json={"name": name, "source_type": "local", "source_path_or_folder_id": "/a", "languages": []},
+        headers=auth_headers("root", "journal-admins"),
+    ).json()
+
+
+def test_the_owning_admin_lists_the_projects_members_admin_first_then_by_name(client, db_session):
+    project = _own_project(client)
+    root = auth_headers("root", "journal-admins")
+    for subject, role in (("mom", "viewer"), ("bea", "editor")):
+        client.post(f"/admin/projects/{project['id']}/members", json={"auth_subject": subject, "role": role}, headers=root)
+
+    resp = client.get(f"/admin/projects/{project['id']}/members", headers=root)
+
+    assert resp.status_code == 200
+    assert [(m["auth_subject"], m["role"], m["project_admin"]) for m in resp.json()] == [
+        ("root", "owner", True),
+        ("bea", "editor", False),
+        ("mom", "viewer", False),
+    ]
+    assert set(resp.json()[0]) == {"user_id", "auth_subject", "display_name", "role", "project_admin"}
+
+
+def test_the_projects_admin_is_listed_even_without_a_membership_row(client, db_session):
+    project = _own_project(client)
+    root_user = db_session.query(User).filter_by(auth_subject="root").one()
+    db_session.query(ProjectMember).filter_by(project_id=project["id"], user_id=root_user.id).delete()
+    db_session.commit()
+
+    resp = client.get(f"/admin/projects/{project['id']}/members", headers=auth_headers("root", "journal-admins"))
+
+    assert [(m["auth_subject"], m["role"], m["project_admin"]) for m in resp.json()] == [("root", "owner", True)]
+
+
+def test_only_the_owning_admin_can_list_a_projects_members(client, db_session):
+    project = _own_project(client)
+    client.post(
+        f"/admin/projects/{project['id']}/members", json={"auth_subject": "mom", "role": "editor"}, headers=auth_headers("root", "journal-admins")
+    )
+    url = f"/admin/projects/{project['id']}/members"
+    assert client.get(url, headers=auth_headers("someone-else", "journal-admins")).status_code == 403
+    assert client.get(url, headers=auth_headers("mom")).status_code == 403
+
+
+def test_a_username_is_added_without_spaces_around_it_and_a_blank_one_is_refused(client, db_session):
+    project = _own_project(client)
+    root = auth_headers("root", "journal-admins")
+    url = f"/admin/projects/{project['id']}/members"
+
+    assert client.post(url, json={"auth_subject": "  mom ", "role": "editor"}, headers=root).status_code == 200
+    assert db_session.query(User).filter_by(auth_subject="mom").count() == 1
+    assert db_session.query(User).filter(User.auth_subject.like("% %")).count() == 0
+
+    assert client.post(url, json={"auth_subject": "   ", "role": "editor"}, headers=root).status_code == 422
+
+
+def test_the_project_list_says_who_can_manage_each_project(client, db_session):
+    project = _own_project(client)
+    root = auth_headers("root", "journal-admins")
+    for subject in ("someone-else", "mom"):
+        client.post(f"/admin/projects/{project['id']}/members", json={"auth_subject": subject, "role": "editor"}, headers=root)
+
+    def can_manage(headers):
+        return next(p["can_manage"] for p in client.get("/projects", headers=headers).json() if p["id"] == project["id"])
+
+    assert can_manage(root) is True
+    # Another admin who's a member here, and a helper: neither manages it.
+    assert can_manage(auth_headers("someone-else", "journal-admins")) is False
+    assert can_manage(auth_headers("mom")) is False
+    assert client.get(f"/projects/{project['id']}", headers=root).json()["can_manage"] is True
+
+
+def test_only_an_admin_manages_an_old_project_with_no_owner(client, db_session):
+    project = _make_project(db_session)  # credential_owner_id None, as before owners were recorded
+    client.post(
+        f"/admin/projects/{project.id}/members", json={"auth_subject": "mom", "role": "owner"}, headers=auth_headers("root", "journal-admins")
+    )
+
+    def can_manage(headers):
+        return next(p["can_manage"] for p in client.get("/projects", headers=headers).json() if p["id"] == project.id)
+
+    assert can_manage(auth_headers("mom")) is False
+    client.post(
+        f"/admin/projects/{project.id}/members", json={"auth_subject": "root", "role": "owner"}, headers=auth_headers("root", "journal-admins")
+    )
+    assert can_manage(auth_headers("root", "journal-admins")) is True

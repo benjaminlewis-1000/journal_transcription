@@ -57,6 +57,39 @@ def preassign_user(auth_subject: str, display_name: str | None = None, current: 
     return {"id": user.id, "already_existed": False}
 
 
+@router.get("/projects/{project_id}/members")
+def list_members(project_id: str, current: CurrentUser = Depends(require_credential_owner), db: Session = Depends(get_db)):
+    """Who's in this project and with what role, for the admin screen's
+    Members tab -- only for the admin who owns it, as adding and removing
+    are. `project_admin` marks that admin: they can do everything here
+    with or without a membership row (auth.check_project_role), so the
+    screen offers no role or Remove for them; they're listed even without
+    a row. The admin first, then by name."""
+    project = db.get(Project, project_id)
+    rows = (
+        db.query(ProjectMember, User)
+        .join(User, User.id == ProjectMember.user_id)
+        .filter(ProjectMember.project_id == project_id)
+        .all()
+    )
+    members = [
+        {
+            "user_id": user.id,
+            "auth_subject": user.auth_subject,
+            "display_name": user.display_name,
+            "role": membership.role,
+            "project_admin": user.id == project.credential_owner_id,
+        }
+        for membership, user in rows
+    ]
+    admin = db.get(User, project.credential_owner_id) if project.credential_owner_id else None
+    if admin is not None and not any(m["project_admin"] for m in members):
+        members.append(
+            {"user_id": admin.id, "auth_subject": admin.auth_subject, "display_name": admin.display_name, "role": "owner", "project_admin": True}
+        )
+    return sorted(members, key=lambda m: (not m["project_admin"], m["display_name"].lower(), m["auth_subject"]))
+
+
 @router.post("/projects/{project_id}/members")
 def add_member(project_id: str, body: MemberIn, current: CurrentUser = Depends(require_credential_owner), db: Session = Depends(get_db)):
     user = db.query(User).filter_by(auth_subject=body.auth_subject).one_or_none()

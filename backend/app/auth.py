@@ -233,6 +233,15 @@ def project_roles(current: CurrentUser, projects) -> dict[str, str | None]:
     }
 
 
+def manages_project(current: CurrentUser, project) -> bool:
+    """Whether `current` may manage `project` -- edit, archive or delete it,
+    and add or remove its members: its own admin (any admin, for an
+    un-owned legacy project). `require_credential_owner`'s rule, also
+    told to screens (`ProjectOut.can_manage`) so they offer only what
+    this person can do."""
+    return current.is_admin and project.credential_owner_id in (None, current.user.id)
+
+
 def require_credential_owner(project_id: str, current: CurrentUser = Depends(require_admin), db: Session = Depends(get_db)) -> CurrentUser:
     """For admin actions that are specifically about *managing* a project
     (archiving it, adding/removing its members) rather than just working
@@ -246,7 +255,7 @@ def require_credential_owner(project_id: str, current: CurrentUser = Depends(req
     project = db.get(Project, project_id)
     if project is None:
         raise HTTPException(status_code=404)
-    if project.credential_owner_id not in (None, current.user.id):
+    if not manages_project(current, project):
         raise HTTPException(status_code=403, detail="Only the admin who owns this project can manage it")
     return current
 
