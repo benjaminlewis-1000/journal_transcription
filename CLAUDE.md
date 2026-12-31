@@ -466,6 +466,10 @@ dependency for actions that *manage* a project rather than just work
 inside it (archiving, adding/removing members) -- being the owning admin
 is required even though `require_project_role` might otherwise let a
 different admin through via some membership row.
+`ProjectOut.can_manage` (`auth.manages_project`, the same rule) tells
+screens who that is. The admin screen offers a project's Members (a tab
+of its edit window, also opened by the row's Members button) only then:
+a GET the api refuses sends the whole app to /forbidden.
 
 **Data model invariants** (`app/models.py`) — these matter more than the
 table list itself:
