@@ -109,6 +109,29 @@ export interface Project {
   // project), so screens can leave out what it doesn't allow -- see
   // utils/projectRole.ts. The api still refuses those either way.
   my_role?: ProjectRole | null;
+  // Whether this person may manage it: edit it, add or remove its members
+  // (its own admin). Members is offered only then.
+  can_manage?: boolean | null;
+}
+
+// Someone known to the app: they've logged in, or been added by username
+// before their first login.
+export interface AppUser {
+  id: string;
+  auth_subject: string;
+  display_name: string;
+  is_admin: boolean;
+}
+
+// One person in a project, for the admin screen's Members tab.
+export interface ProjectMemberInfo {
+  user_id: string;
+  auth_subject: string;
+  display_name: string;
+  role: ProjectRole;
+  // The admin who owns the project: they can do everything in it with or
+  // without a role, so there's no role or Remove to offer for them.
+  project_admin: boolean;
 }
 
 export type ProjectRole = "owner" | "editor" | "viewer";
@@ -620,7 +643,9 @@ export const api = {
   // A setup issue's own fix, e.g. sending an unconfirmed upload's pages again.
   runSetupAction: (path: string) => request<unknown>(path, { method: "POST" }),
 
-  listUsers: () => request<{ id: string; auth_subject: string; display_name: string; is_admin: boolean }[]>("/admin/users"),
+  listUsers: () => request<AppUser[]>("/admin/users"),
+  // A project's members, for its own admin only (anyone else is refused).
+  listMembers: (projectId: string) => request<ProjectMemberInfo[]>(`/admin/projects/${projectId}/members`),
   preassignUser: (authSubject: string, displayName?: string) =>
     request(`/admin/users/preassign?auth_subject=${encodeURIComponent(authSubject)}${displayName ? `&display_name=${encodeURIComponent(displayName)}` : ""}`, {
       method: "POST",

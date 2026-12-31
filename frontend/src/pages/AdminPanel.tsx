@@ -12,10 +12,10 @@ import {
 import { notifications } from "@mantine/notifications";
 import { IconHistory, IconUsers, IconFolders, IconChartBar, IconFolder } from "@tabler/icons-react";
 import { useEffect, useState } from "react";
-import { api, Project } from "../api/client";
+import { api, AppUser, Project } from "../api/client";
 import DeleteProjectModal from "../components/DeleteProjectModal";
 import DriveFolderPicker from "../components/DriveFolderPicker";
-import EditProjectModal from "../components/EditProjectModal";
+import EditProjectModal, { EditProjectTab } from "../components/EditProjectModal";
 import LanguagePicker from "../components/LanguagePicker";
 import UsageReport, { UsageRow } from "../components/UsageReport";
 import { useSetupStatus } from "../context/SetupStatusContext";
@@ -26,16 +26,13 @@ import { formatInTimezone } from "../utils/time";
 export default function AdminPanel() {
   useActivityHeartbeat(null);
 
-  const [users, setUsers] = useState<{ id: string; auth_subject: string; display_name: string; is_admin: boolean }[]>([]);
+  const [users, setUsers] = useState<AppUser[]>([]);
   const [projects, setProjects] = useState<Project[]>([]);
   const [usage, setUsage] = useState<UsageRow[]>([]);
   const [auditLog, setAuditLog] = useState<{ id: string; actor_auth_subject: string; action: string; target: string; created_at: string }[]>([]);
   const [usageTimezone, setUsageTimezone] = useState("UTC");
 
   const [preassignSubject, setPreassignSubject] = useState("");
-  const [memberProjectId, setMemberProjectId] = useState<string | null>(null);
-  const [memberSubject, setMemberSubject] = useState("");
-  const [memberRole, setMemberRole] = useState<string | null>("viewer");
 
   const [newProjectName, setNewProjectName] = useState("");
   const [newProjectSourceType, setNewProjectSourceType] = useState<"local" | "drive">("local");
@@ -46,6 +43,13 @@ export default function AdminPanel() {
   const [newProjectGroupingRule, setNewProjectGroupingRule] = useState<"subfolder" | "prefix">("subfolder");
 
   const [editingProject, setEditingProject] = useState<Project | null>(null);
+  // Which tab the edit window opens on: Edit opens Settings, Members opens
+  // Members (two ways into the same place).
+  const [editingTab, setEditingTab] = useState<EditProjectTab>("settings");
+  const edit = (project: Project, tab: EditProjectTab) => {
+    setEditingTab(tab);
+    setEditingProject(project);
+  };
   const [deletingProject, setDeletingProject] = useState<Project | null>(null);
 
   const { refresh: refreshSetupStatus } = useSetupStatus();
@@ -131,7 +135,10 @@ export default function AdminPanel() {
                 <Table.Tr>
                   <Table.Th>Name</Table.Th>
                   <Table.Th>Source</Table.Th>
-                  <Table.Th>Location</Table.Th>
+                  {/* Not on a phone: with it the table was wider than the
+                      screen (431px on a 360px phone), so the page was
+                      shown shrunk. The Edit window shows it. */}
+                  <Table.Th visibleFrom="sm">Location</Table.Th>
                   <Table.Th>Actions</Table.Th>
                 </Table.Tr>
               </Table.Thead>
@@ -140,16 +147,24 @@ export default function AdminPanel() {
                   <Table.Tr key={p.id}>
                     <Table.Td>{p.name}</Table.Td>
                     <Table.Td>{p.source_type}</Table.Td>
-                    <Table.Td>
+                    <Table.Td visibleFrom="sm">
                       <Text size="sm" truncate maw={320}>
                         {p.source_type === "drive" && p.source_display_name ? p.source_display_name : p.source_path_or_folder_id}
                       </Text>
                     </Table.Td>
                     <Table.Td>
                       <Group gap="xs">
-                        <Button size="xs" variant="subtle" onClick={() => setEditingProject(p)}>
+                        <Button size="xs" variant="subtle" onClick={() => edit(p, "settings")}>
                           Edit
                         </Button>
+                        {/* Only for its own admin: the members list
+                            refuses anyone else, and a refused page load
+                            sends the whole app to /forbidden. */}
+                        {p.can_manage && (
+                          <Button size="xs" variant="subtle" onClick={() => edit(p, "members")}>
+                            Members
+                          </Button>
+                        )}
                         <Button size="xs" variant="subtle" color="red" onClick={() => setDeletingProject(p)}>
                           Delete
                         </Button>
@@ -163,8 +178,10 @@ export default function AdminPanel() {
             <EditProjectModal
               opened={editingProject !== null}
               project={editingProject}
+              tab={editingTab}
               onCancel={() => setEditingProject(null)}
               onSave={saveProjectEdit}
+              onMembersChanged={reload}
             />
             <DeleteProjectModal
               opened={deletingProject !== null}
@@ -240,42 +257,6 @@ export default function AdminPanel() {
               <Group>
                 <Button onClick={createProject} disabled={!newProjectName || !newProjectSource}>
                   Create project
-                </Button>
-              </Group>
-            </Stack>
-
-            <Stack gap="sm" maw={420}>
-              <Title order={4}>Project membership</Title>
-              <Select
-                label="Project"
-                placeholder="Select a project"
-                value={memberProjectId}
-                onChange={setMemberProjectId}
-                data={projects.map((p) => ({ value: p.id, label: p.name }))}
-              />
-              <TextInput
-                label="Authelia username"
-                value={memberSubject}
-                onChange={(e) => setMemberSubject(e.target.value)}
-              />
-              <Select
-                label="Role"
-                value={memberRole}
-                onChange={setMemberRole}
-                data={["owner", "editor", "viewer"]}
-              />
-              <Group>
-                <Button
-                  onClick={() => {
-                    if (!memberProjectId || !memberRole) return;
-                    api.addMember(memberProjectId, memberSubject, memberRole).then(() => {
-                      notifications.show({ message: "Member added", color: "green" });
-                      reload();
-                    });
-                  }}
-                  disabled={!memberProjectId || !memberSubject}
-                >
-                  Add / update member
                 </Button>
               </Group>
             </Stack>

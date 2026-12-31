@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import EditProjectModal from "./EditProjectModal";
-import { Project } from "../api/client";
+import { api, Project } from "../api/client";
 import { theme } from "../theme";
 
 vi.mock("../api/client");
@@ -79,6 +79,38 @@ describe("EditProjectModal", () => {
 
     expect(screen.getByText("Drive folder")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /browse/i })).toBeInTheDocument();
+  });
+
+  it("has no Members tab for a project this admin doesn't manage", () => {
+    renderModal({ ...PROJECT, can_manage: false });
+    expect(screen.queryByRole("tab", { name: "Members" })).not.toBeInTheDocument();
+    expect(screen.getByDisplayValue("Brazil Mission")).toBeInTheDocument();
+  });
+
+  it("gives its own admin a Members tab, and opens on it when asked", async () => {
+    vi.mocked(api.listMembers).mockResolvedValue([
+      { user_id: "u-root", auth_subject: "root", display_name: "root", role: "owner", project_admin: true },
+    ]);
+    vi.mocked(api.listUsers).mockResolvedValue([]);
+    const onCancel = vi.fn();
+    render(
+      <MantineProvider theme={theme}>
+        <MemoryRouter>
+          <EditProjectModal opened={true} project={{ ...PROJECT, can_manage: true }} tab="members" onCancel={onCancel} onSave={vi.fn()} />
+        </MemoryRouter>
+      </MantineProvider>
+    );
+
+    expect(screen.getByRole("tab", { name: "Members" })).toHaveAttribute("aria-selected", "true");
+    expect(await screen.findByText("Owner (admin)")).toBeInTheDocument();
+    expect(api.listMembers).toHaveBeenCalledWith("p1");
+    // The settings are a tab away, still with their own Save.
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("tab", { name: "Settings" }));
+    expect(screen.getByDisplayValue("Brazil Mission")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "Members" }));
+    await user.click(await screen.findByRole("button", { name: "Done" }));
+    expect(onCancel).toHaveBeenCalled();
   });
 
   it("renders nothing when no project is given", () => {
