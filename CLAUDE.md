@@ -482,6 +482,10 @@ table list itself:
   any order, and every result attaches back to its page by ID (`custom_id`
   = page ID). Shift seqs only through `_shift_seqs`: a one-step `UPDATE
   seq = seq + n` trips the UNIQUE (notebook_id, seq) row by row (audit #25).
+  Seqs count from 0, but people count pages from 1: every page number on
+  a screen or in an export is seq + 1, through the frontend's
+  `utils/pageNumber.ts` or `export.page_number`. The api sends seq as it
+  is.
 - A page's picture is never saved. `pages.crop` holds where the page sits
   on its scan's original (rotation, left/right edges), set when the page
   is created or re-rotated and never re-derived; `app/services/
