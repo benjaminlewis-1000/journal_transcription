@@ -633,6 +633,37 @@ def test_get_page_surfaces_date_candidates_and_markers(client, db_session, tmp_p
     assert not any(c["line_n"] == 1 for c in body2["date_candidates"])
 
 
+def test_a_save_answers_with_the_dates_the_saved_lines_show(client, db_session, tmp_path):
+    """A date typed or fixed on the review screen gets its suggestion
+    straight away: the save's answer carries the page's date suggestions,
+    read from the lines just saved. (2027-01-01: a reviewer fixed a date
+    line and saw no suggestion until the page was opened again.)"""
+    raw_json = {"lines": [{"n": 1, "text": "14 Setembro .."}, {"n": 2, "text": "Dear diary"}]}
+    project, page = _make_page_with_run(db_session, tmp_path, raw_json)
+    project.languages = ["en", "pt"]
+    db_session.commit()
+    _add_member(db_session, AUTH_SUBJECT, project.id, "editor")
+    headers = auth_headers(AUTH_SUBJECT)
+    url = f"/projects/{project.id}/pages/{page.id}"
+    assert client.get(url, headers=headers).json()["date_candidates"] == []
+
+    lines = [
+        {"n": 1, "text": "14 Setembro 2010 Tuesday", "new_paragraph": True},
+        {"n": 2, "text": "Dear diary", "new_paragraph": False},
+    ]
+    saved = client.put(f"{url}/text", json={"lines": lines, "mark_reviewed": False}, headers=headers).json()
+    assert [(c["line_n"], c["iso"], c["confidence"], c["raw"]) for c in saved["date_candidates"]] == [
+        (1, "2010-09-14", "high", "14 Setembro")
+    ]
+    # The same as the page itself now shows.
+    assert client.get(url, headers=headers).json()["date_candidates"] == saved["date_candidates"]
+
+    # A line with its date set gets no suggestion, as on the page.
+    client.post(f"{url}/date-markers", json={"line_n": 1, "date": "2010-09-14", "raw_text": "14 Setembro"}, headers=headers)
+    body = {"lines": lines, "mark_reviewed": False, "base_version": saved["text_version"]}
+    assert client.put(f"{url}/text", json=body, headers=headers).json()["date_candidates"] == []
+
+
 def test_second_reviewer_cannot_acquire_a_lease_already_held(client, db_session, tmp_path):
     raw_json = {"lines": [{"n": 1, "text": "Hello world"}]}
     project, page = _make_page_with_run(db_session, tmp_path, raw_json)

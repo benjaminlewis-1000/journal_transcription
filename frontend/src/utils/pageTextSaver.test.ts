@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PageTextSaver, SavePayload, SaveStatus } from "./pageTextSaver";
+import type { PageTextSaved } from "../api/client";
+import { PageTextSaver, SavePayload, SaverCallbacks, SaveStatus } from "./pageTextSaver";
 
 type Call = { pageId: string; payload: SavePayload; resolve: () => void; reject: (err: unknown) => void };
 
@@ -181,5 +182,100 @@ describe("PageTextSaver", () => {
     await flushMicrotasks();
 
     expect(codes).toEqual(["stale"]);
+  });
+
+  describe("each save's answer", () => {
+    // A send() that answers with what the test gives it, when it says so.
+    function answeringSend() {
+      const calls: { pageId: string; answer: (saved: PageTextSaved) => void; reject: (err: unknown) => void }[] = [];
+      const send = vi.fn(
+        (_projectId: string, pageId: string) =>
+          new Promise<PageTextSaved>((answer, reject) => calls.push({ pageId, answer, reject }))
+      );
+      return { calls, send };
+    }
+    const dated = (iso: string): PageTextSaved => ({
+      ok: true,
+      text_version: `v-${iso}`,
+      date_candidates: [{ line_n: 1, raw: iso, iso, confidence: "high", ambiguous_isos: null, weekday_note: null }],
+    });
+    function answeredSaver(send: ReturnType<typeof answeringSend>["send"], onSaved?: SaverCallbacks["onSaved"]) {
+      const answers: [string, PageTextSaved | undefined, boolean][] = [];
+      const statuses: SaveStatus[] = [];
+      const saver = new PageTextSaver(send, {
+        onStatus: (s) => statuses.push(s),
+        onConflict: () => undefined,
+        onSaved: onSaved ?? ((...answer) => answers.push(answer)),
+      });
+      return { saver, answers, statuses };
+    }
+
+    it("goes to onSaved, saying whether it shows the page as it is now", async () => {
+      const { calls, send } = answeringSend();
+      const { saver, answers } = answeredSaver(send);
+
+      saver.enqueue("p1", "pg1", { lines: lines("14 Setembro"), markReviewed: false });
+      saver.enqueue("p1", "pg1", { lines: lines("14 Setembro 2010"), markReviewed: false }); // waits for the first
+      saver.enqueue("p1", "pg2", { lines: lines("another page"), markReviewed: false });
+      calls[0].answer({ ok: true, text_version: "v2", date_candidates: [] });
+      await flushMicrotasks();
+      // Newer lines of pg1 are still to go: this answer shows them as they were.
+      expect(answers).toEqual([["pg1", { ok: true, text_version: "v2", date_candidates: [] }, false]]);
+
+      expect(calls[1].pageId).toBe("pg1");
+      calls[1].answer(dated("2010-09-14"));
+      await flushMicrotasks();
+      // Only pg2's save is waiting now, which says nothing about pg1.
+      expect(answers[1]).toEqual(["pg1", dated("2010-09-14"), true]);
+
+      calls[2].answer({ ok: true });
+      await flushMicrotasks();
+      expect(answers[2]).toEqual(["pg2", { ok: true }, true]);
+    });
+
+    it("isn't given for a save that's refused or fails, only once one lands", async () => {
+      const { calls, send } = answeringSend();
+      const { saver, answers } = answeredSaver(send);
+
+      saver.enqueue("p1", "pg1", { lines: lines("a"), markReviewed: false });
+      calls[0].reject(httpError("taken", 409));
+      await flushMicrotasks();
+      saver.enqueue("p1", "pg2", { lines: lines("b"), markReviewed: false });
+      calls[1].reject(httpError("bad request", 400));
+      await flushMicrotasks();
+      saver.enqueue("p1", "pg3", { lines: lines("c"), markReviewed: false });
+      calls[2].reject(httpError("server error", 500));
+      await flushMicrotasks();
+      expect(answers).toEqual([]);
+
+      saver.retryNow();
+      calls[3].answer(dated("2010-10-02"));
+      await flushMicrotasks();
+      expect(answers).toEqual([["pg3", dated("2010-10-02"), true]]);
+    });
+
+    it("doesn't stop later saves when onSaved goes wrong", async () => {
+      const quiet = vi.spyOn(console, "error").mockImplementation(() => undefined);
+      try {
+        const { calls, send } = answeringSend();
+        const { saver, statuses } = answeredSaver(send, () => {
+          throw new Error("a screen's mistake");
+        });
+
+        saver.enqueue("p1", "pg1", { lines: lines("a"), markReviewed: false });
+        saver.enqueue("p1", "pg2", { lines: lines("b"), markReviewed: false });
+        calls[0].answer({ ok: true, text_version: "v2" });
+        await flushMicrotasks();
+        expect(send).toHaveBeenCalledTimes(2);
+        expect(saver.versionOf("pg1")).toBe("v2");
+        calls[1].answer({ ok: true });
+        await flushMicrotasks();
+        expect(statuses[statuses.length - 1]).toBe("saved");
+        expect(saver.hasUnsaved()).toBe(false);
+        expect(quiet).toHaveBeenCalledTimes(2);
+      } finally {
+        quiet.mockRestore();
+      }
+    });
   });
 });

@@ -522,9 +522,6 @@ def build_review_detail(db: Session, page: Page) -> dict:
             if l["y"] is not None:
                 l["y"] += offset
 
-    candidates = detect_date_candidates(merged, page.notebook.project.languages)
-    confirmed_lines = {marker.line_n for marker in page.date_markers}
-
     return {
         "page_id": page.id,
         "status": page.status,
@@ -545,19 +542,31 @@ def build_review_detail(db: Session, page: Page) -> dict:
             {"id": m.id, "line_n": m.line_n, "date": m.date.isoformat(), "raw_text": m.raw_text}
             for m in page.date_markers
         ],
-        # Candidates on a line that already has a confirmed marker are
-        # dropped -- the human already decided that line's date, no need
-        # to keep nagging them about the text that led to it.
-        "date_candidates": [
-            {
-                "line_n": c.line_n,
-                "raw": c.raw,
-                "iso": c.iso,
-                "confidence": c.confidence,
-                "ambiguous_isos": c.ambiguous_isos,
-                "weekday_note": c.weekday_note,
-            }
-            for c in candidates
-            if c.line_n not in confirmed_lines
-        ],
+        "date_candidates": review_date_candidates(page, merged),
     }
+
+
+def review_date_candidates(page: Page, lines: list[dict] | None = None) -> list[dict]:
+    """The date suggestions the review screen shows for a page: each date
+    the date finder reads in its current lines (`lines`, or
+    effective_lines). Sent with the page, and again with each save's
+    answer (routers/pages.py's update_text), so a date typed or fixed on
+    the page gets its suggestion without opening the page again.
+
+    Candidates on a line that already has a confirmed marker are
+    dropped -- the human already decided that line's date, no need to
+    keep nagging them about the text that led to it."""
+    confirmed_lines = {marker.line_n for marker in page.date_markers}
+    found = detect_date_candidates(effective_lines(page) if lines is None else lines, page.notebook.project.languages)
+    return [
+        {
+            "line_n": c.line_n,
+            "raw": c.raw,
+            "iso": c.iso,
+            "confidence": c.confidence,
+            "ambiguous_isos": c.ambiguous_isos,
+            "weekday_note": c.weekday_note,
+        }
+        for c in found
+        if c.line_n not in confirmed_lines
+    ]

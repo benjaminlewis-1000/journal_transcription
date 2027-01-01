@@ -28,7 +28,14 @@ from app.services.notebook_pages import (
     resolve_display_notebook,
 )
 from app.services.page_image import page_jpeg, page_picture_etag
-from app.services.pages_review import assemble_paragraph_text, build_review_detail, effective_lines, ensure_review_cache, review_version
+from app.services.pages_review import (
+    assemble_paragraph_text,
+    build_review_detail,
+    effective_lines,
+    ensure_review_cache,
+    review_date_candidates,
+    review_version,
+)
 from app.services.review_order import next_page_for, record_review, waiting_pages
 from app.services.stitch import restitch_in_background, stitch_notebook
 
@@ -751,8 +758,10 @@ def update_text(
     db.commit()
     if page.status == "reviewed":
         background_tasks.add_task(restitch_in_background, db.get_bind(), notebook_ids_showing(db, page))
-    # The new version, for the next save from this window to be based on.
-    return {"ok": True, "text_version": page.text.version}
+    # The new version, for the next save from this window to be based on,
+    # and the dates the saved lines now show: a date just typed or fixed
+    # gets its suggestion without opening the page again.
+    return {"ok": True, "text_version": page.text.version, "date_candidates": review_date_candidates(page)}
 
 
 @router.put("/{page_id}/line-range")

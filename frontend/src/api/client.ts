@@ -228,6 +228,16 @@ export interface DateCandidate {
   weekday_note: string | null; // set when the line also names a weekday that doesn't match the calendar for `iso`
 }
 
+// A save's answer (PUT .../text, see utils/pageTextSaver.ts): the new text
+// version, which the next save is based on, and the dates the saved lines
+// show (as ReviewPage.date_candidates), so a date just typed or fixed gets
+// its suggestion without opening the page again.
+export interface PageTextSaved {
+  ok?: true;
+  text_version?: string | null;
+  date_candidates?: DateCandidate[];
+}
+
 export interface ReviewFlag {
   id: string;
   line: number;
@@ -535,7 +545,7 @@ export const api = {
     markReviewed: boolean = true,
     baseVersion?: string | null
   ) =>
-    request<{ ok: true; text_version?: string | null } | undefined>(`/projects/${projectId}/pages/${pageId}/text`, {
+    request<PageTextSaved | undefined>(`/projects/${projectId}/pages/${pageId}/text`, {
       method: "PUT",
       body: JSON.stringify({ lines, mark_reviewed: markReviewed, base_version: baseVersion ?? null }),
     }),

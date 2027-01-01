@@ -28,7 +28,7 @@ import { usePageNeighbors } from "../hooks/review/usePageNeighbors";
 import { usePictureCount } from "../hooks/review/usePictureCount";
 import { computeLineLayouts, groupOverlappingFlags, layoutLineFlags, LineLayout } from "../utils/flagLayout";
 import { LINE_HEIGHT_RATIO, LINE_PADDING_BLOCK, MAX_FONT_PX, medianGap, MIN_FONT_PX, neighborPlacement } from "../utils/lineSpacing";
-import { conflictCode, isLeaseConflict, PageTextSaver, SaveStatus } from "../utils/pageTextSaver";
+import { conflictCode, isLeaseConflict, PageTextSaver, SaverCallbacks, SaveStatus } from "../utils/pageTextSaver";
 import { ReviewChannel, ReviewMessage } from "../utils/reviewChannel";
 
 // After a "released" message, how long to wait before taking the page
@@ -189,6 +189,7 @@ export default function TranscriptionReview() {
   const onLeaseLostRef = useRef<(pageId: string, message: string, code?: string, changeRejected?: boolean) => void>(
     () => undefined
   );
+  const onSavedRef = useRef<NonNullable<SaverCallbacks["onSaved"]>>(() => undefined);
   const saverRef = useRef<PageTextSaver | null>(null);
   if (saverRef.current === null) {
     saverRef.current = new PageTextSaver(
@@ -196,6 +197,7 @@ export default function TranscriptionReview() {
       {
         onStatus: (status, detail) => setSaveState({ status, message: detail.message, pageId: detail.pageId }),
         onConflict: (pageId, message, code) => onLeaseLostRef.current(pageId, message, code, true),
+        onSaved: (pageId, saved, latest) => onSavedRef.current(pageId, saved, latest),
       }
     );
   }
@@ -820,6 +822,20 @@ export default function TranscriptionReview() {
   // a notification that stays until dismissed.
   onLeaseLostRef.current = (pageId: string, message: string, code?: string, changeRejected = false) => {
     lockPage({ pageId, message, kind: lostKindFor(code) }, changeRejected);
+  };
+
+  // A save's answer brings the dates its lines show, so a date just typed
+  // or fixed gets its suggestion without opening the page again. Only the
+  // newest save's answer counts (an older one shows the lines as they
+  // were), and only for the page that's on screen and staying there: while
+  // one page gives way to another, currentRef still shows the old one and
+  // wantedPageIdRef already names the new one, and an answer for either
+  // would land on the wrong page. Set only when they changed, so lines
+  // with a date aren't drawn again for nothing.
+  onSavedRef.current = (pageId, saved, latest) => {
+    const found = saved?.date_candidates;
+    if (!found || !latest || wantedPageIdRef.current !== pageId || currentRef.current?.page_id !== pageId) return;
+    setDateCandidates((shown) => (JSON.stringify(shown) === JSON.stringify(found) ? shown : found));
   };
 
   // Puts the page on screen into the read-only "lost" state (see

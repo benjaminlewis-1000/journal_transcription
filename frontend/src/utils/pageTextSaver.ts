@@ -23,6 +23,13 @@
 // from (base version): the one the page was loaded with (setVersion),
 // then whatever each successful save returns. Saves are sent one at a
 // time, so every save is based on the previous one's result.
+//
+// Each save's answer goes to onSaved too (the review screen shows the
+// dates it brings back), saying whether a newer version of that page is
+// still waiting to go: if one is, the answer shows the lines as they
+// were, not as they are on screen.
+
+import type { PageTextSaved } from "../api/client";
 
 export type SaveLine = { n: number; text: string; new_paragraph: boolean };
 export type SavePayload = { lines: SaveLine[]; markReviewed: boolean };
@@ -32,11 +39,14 @@ export type SendFn = (
   pageId: string,
   payload: SavePayload,
   baseVersion: string | undefined
-) => Promise<{ text_version?: string | null } | undefined | void>;
+) => Promise<PageTextSaved | undefined | void>;
 
 export interface SaverCallbacks {
   onStatus: (status: SaveStatus, detail: { pageId?: string; message?: string; retryInMs?: number }) => void;
   onConflict: (pageId: string, message: string, code: string | undefined) => void;
+  // After each save that lands. `latest`: nothing newer for this page is
+  // waiting to be sent, so `saved` describes the page as it is now.
+  onSaved?: (pageId: string, saved: PageTextSaved | undefined, latest: boolean) => void;
 }
 
 const MAX_RETRY_MS = 30_000;
@@ -151,6 +161,12 @@ export class PageTextSaver {
         this.inFlight = null;
         this.attempt = 0;
         this.failed.delete(pageId);
+        try {
+          this.cb.onSaved?.(pageId, result || undefined, !this.pending.has(pageId));
+        } catch (err) {
+          // A screen's mistake mustn't stop every later save.
+          console.error(err);
+        }
         this.settleWaiters();
         if (this.pending.size === 0) this.cb.onStatus("saved", { pageId });
         this.pump();

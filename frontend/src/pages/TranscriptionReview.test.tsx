@@ -9,7 +9,7 @@ import TranscriptionReview, { IDLE_RELEASE_MS } from "./TranscriptionReview";
 import { SAVE_BAR_INSET } from "../components/review/DesktopReview";
 import { QUEUE_REFRESH_MS } from "../hooks/review/useReviewQueue";
 import { neighborPlacement } from "../utils/lineSpacing";
-import { api, ReviewFlag, ReviewPage } from "../api/client";
+import { api, DateCandidate, PageTextSaved, ReviewFlag, ReviewPage } from "../api/client";
 import { answerReviewNextFromQueue } from "../test/reviewNextFromQueue";
 import { theme } from "../theme";
 
@@ -1162,6 +1162,163 @@ describe("TranscriptionReview", () => {
     await user.click(await screen.findByRole("button", { name: "Confirm" }));
 
     await waitFor(() => expect(api.createDateMarker).toHaveBeenCalledWith("p1", "pg1", 1, "2008-10-27", "October 27, 2008"));
+  });
+
+  // 2027-01-01: a date line fixed by hand showed no suggestion until the
+  // page was opened again, so the date was set by hand too.
+  const typedDate: DateCandidate = { line_n: 2, raw: "14 Setembro", iso: "2010-09-14", confidence: "high", ambiguous_isos: null, weekday_note: null };
+
+  it("suggests a date typed into a line as soon as its save comes back", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [], date_markers: [], date_candidates: [] });
+    vi.mocked(api.updatePageText).mockResolvedValue({ ok: true, text_version: "v2", date_candidates: [typedDate] });
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    const saveButton = await screen.findByRole("button", { name: /save/i });
+    expect(saveButton).not.toBeDisabled();
+    await user.click(await screen.findByText("second line"));
+    const input = await screen.findByDisplayValue("second line");
+    await user.clear(input);
+    await user.type(input, "14 Setembro 2010{Enter}");
+
+    await user.click(await screen.findByText(/2010-09-14/));
+    expect(await screen.findByText('Detected from "14 Setembro"')).toBeInTheDocument();
+    // Like a date found when the page opened: settled before the page is done.
+    expect(saveButton).toBeDisabled();
+  });
+
+  it("waits for the newest save's answer before suggesting a date", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([{ page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" }]);
+    vi.mocked(api.getPage).mockResolvedValue({ ...PAGE, flags: [], date_markers: [], date_candidates: [] });
+    const answers: ((saved: PageTextSaved) => void)[] = [];
+    vi.mocked(api.updatePageText).mockImplementation(() => new Promise<PageTextSaved>((resolve) => answers.push(resolve)));
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await user.click(await screen.findByText("second line"));
+    const input = await screen.findByDisplayValue("second line");
+    await user.clear(input);
+    await user.type(input, "14 Setembro 2010{Enter}");
+    await waitFor(() => expect(answers).toHaveLength(1));
+    // Changed again while that save is still going: the year taken out.
+    await user.click(await screen.findByText("14 Setembro 2010"));
+    const again = await screen.findByDisplayValue("14 Setembro 2010");
+    await user.clear(again);
+    await user.type(again, "14 Setembro{Enter}");
+
+    // The first answer shows the line as it was.
+    await act(async () => answers[0]({ ok: true, text_version: "v2", date_candidates: [typedDate] }));
+    await waitFor(() => expect(answers).toHaveLength(2));
+    expect(screen.queryByText(/2010-09-14/)).not.toBeInTheDocument();
+    await act(async () => answers[1]({ ok: true, text_version: "v3", date_candidates: [] }));
+    expect(screen.queryByText(/2010-09-14/)).not.toBeInTheDocument();
+  });
+
+  it("doesn't put a save's dates on the next page when the answer lands while it opens", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5" },
+    ]);
+    vi.mocked(api.getPage).mockImplementation((_p, id) => Promise.resolve({ ...PAGE, page_id: id, flags: [], date_markers: [], date_candidates: [] }));
+    let answer: (saved: PageTextSaved) => void = () => undefined;
+    vi.mocked(api.updatePageText).mockImplementation(() => new Promise<PageTextSaved>((resolve) => (answer = resolve)));
+    let grantPg2: (granted: { ok: true }) => void = () => undefined;
+    vi.mocked(api.acquirePageLease).mockImplementation((_p, id) =>
+      id === "pg2" ? new Promise((resolve) => (grantPg2 = resolve)) : Promise.resolve({ ok: true })
+    );
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await user.click(await screen.findByText("second line"));
+    const input = await screen.findByDisplayValue("second line");
+    await user.clear(input);
+    await user.type(input, "14 Setembro 2010{Enter}");
+    await waitFor(() => expect(api.updatePageText).toHaveBeenCalledTimes(1));
+    await openQueuePage(/pg2/);
+    await waitFor(() => expect(api.acquirePageLease).toHaveBeenCalledWith("p1", "pg2", false));
+
+    // pg2 is handed to the screen, and pg1's answer lands before pg2 is
+    // drawn (nothing is drawn until this act is over).
+    await act(async () => {
+      grantPg2({ ok: true });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      answer({ ok: true, text_version: "v2", date_candidates: [typedDate] });
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+    });
+    await waitFor(() => expect(screen.queryByDisplayValue("14 Setembro 2010")).not.toBeInTheDocument());
+    expect(await screen.findByText("second line")).toBeInTheDocument(); // pg2's own line 2
+    expect(screen.queryByText(/2010-09-14/)).not.toBeInTheDocument();
+  });
+
+  it("doesn't put a save's dates on the page being left when going back to the page they're for", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5" },
+    ]);
+    let holdPg1 = false;
+    let showPg1: () => void = () => undefined;
+    vi.mocked(api.getPage).mockImplementation((_p, id) => {
+      const page = { ...PAGE, page_id: id, flags: [], date_markers: [], date_candidates: [] };
+      if (id !== "pg1" || !holdPg1) return Promise.resolve(page);
+      // pg1 as saved, with its date, once the test lets it arrive.
+      const saved = { ...page, lines: PAGE.lines.map((l) => (l.n === 2 ? { ...l, text: "14 Setembro 2010" } : l)), date_candidates: [typedDate] };
+      return new Promise<ReviewPage>((resolve) => (showPg1 = () => resolve(saved)));
+    });
+    let answer: (saved: PageTextSaved) => void = () => undefined;
+    vi.mocked(api.updatePageText).mockImplementation(() => new Promise<PageTextSaved>((resolve) => (answer = resolve)));
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await user.click(await screen.findByText("second line"));
+    const input = await screen.findByDisplayValue("second line");
+    await user.clear(input);
+    await user.type(input, "14 Setembro 2010{Enter}");
+    await waitFor(() => expect(api.updatePageText).toHaveBeenCalledTimes(1));
+    await openQueuePage(/pg2/);
+    expect(await screen.findByText("second line")).toBeInTheDocument(); // pg2's own line 2
+
+    // Back to pg1 while its save is still going: the screen waits for it,
+    // with pg2 still showing.
+    holdPg1 = true;
+    await openQueuePage(/pg1/);
+    await waitFor(() => expect(api.acquirePageLease).toHaveBeenLastCalledWith("p1", "pg1", false));
+    await act(async () => answer({ ok: true, text_version: "v2", date_candidates: [typedDate] }));
+    await waitFor(() => expect(vi.mocked(api.getPage).mock.calls.filter(([, id]) => id === "pg1").length).toBeGreaterThan(1));
+    expect(screen.getByText("second line")).toBeInTheDocument(); // still pg2
+    expect(screen.queryByText(/2010-09-14/)).not.toBeInTheDocument();
+    await act(async () => showPg1());
+    expect(await screen.findByText("14 Setembro 2010")).toBeInTheDocument(); // pg1, as saved
+    expect(screen.getByText(/2010-09-14/)).toBeInTheDocument(); // and its date, on the right page
+  });
+
+  it("doesn't put a save's dates on the next page when the answer comes after moving on", async () => {
+    vi.mocked(api.reviewQueue).mockResolvedValue([
+      { page_id: "pg1", open_flags: 0, model: "claude-sonnet-5-5" },
+      { page_id: "pg2", open_flags: 0, model: "claude-sonnet-5-5" },
+    ]);
+    vi.mocked(api.getPage).mockImplementation((_p, id) => Promise.resolve({ ...PAGE, page_id: id, flags: [], date_markers: [], date_candidates: [] }));
+    let answer: (saved: PageTextSaved) => void = () => undefined;
+    vi.mocked(api.updatePageText).mockImplementation(() => new Promise<PageTextSaved>((resolve) => (answer = resolve)));
+
+    const user = userEvent.setup();
+    renderReview();
+    await openQueuePage(/pg1/);
+    await user.click(await screen.findByText("second line"));
+    const input = await screen.findByDisplayValue("second line");
+    await user.clear(input);
+    await user.type(input, "14 Setembro 2010{Enter}");
+    await waitFor(() => expect(api.updatePageText).toHaveBeenCalledTimes(1));
+
+    await openQueuePage(/pg2/);
+    await waitFor(() => expect(screen.getByText("second line")).toBeInTheDocument()); // pg2's own line 2
+    await act(async () => answer({ ok: true, text_version: "v2", date_candidates: [typedDate] }));
+    await waitFor(() => expect(api.releasePageLease).toHaveBeenCalledWith("p1", "pg1")); // pg1's save has landed
+    expect(screen.queryByText(/2010-09-14/)).not.toBeInTheDocument();
   });
 
   it("inserts a blank line before an existing one and saves the full array", async () => {

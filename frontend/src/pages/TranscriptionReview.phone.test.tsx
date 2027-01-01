@@ -993,6 +993,28 @@ describe("A line's menu on a phone", () => {
     expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeEnabled();
   });
 
+  it("suggests a date typed into a line as soon as its save comes back", async () => {
+    vi.mocked(api.updatePageText).mockResolvedValue({
+      ok: true,
+      text_version: "v2",
+      date_candidates: [{ line_n: 2, raw: "14 Setembro", iso: "2010-09-14", confidence: "high", ambiguous_isos: null, weekday_note: null }],
+    });
+    await openPhonePage({ ...PAGE, flags: [] });
+    const user = userEvent.setup();
+    expect(screen.queryByTestId("date-chip-2")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeEnabled();
+
+    await user.click(screen.getByText("second line"));
+    const box = screen.getByRole("textbox", { name: "Line 2" });
+    await user.clear(box);
+    await user.type(box, "14 Setembro 2010");
+    await user.click(screen.getByRole("button", { name: "Done" }));
+
+    await waitFor(() => expect(screen.getByTestId("date-chip-2")).toHaveTextContent("2010-09-14"));
+    expect(screen.getByRole("button", { name: "Mark reviewed" })).toBeDisabled();
+    expect(within(await openMenu(user, 2)).getByText('Detected from "14 Setembro"')).toBeInTheDocument();
+  });
+
   it("goes straight to a date still open from the bottom bar", async () => {
     await openPhonePage(DATED);
     const user = userEvent.setup();
