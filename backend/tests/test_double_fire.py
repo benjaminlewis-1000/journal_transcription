@@ -40,7 +40,12 @@ def _sessions(db):
 
 
 def _at_once(*actions):
-    """Runs the actions in parallel threads; returns what each raised (or None)."""
+    """Runs the actions in parallel threads; returns what each raised (or None).
+    The actions mustn't read anything through the test's own session, its
+    objects included: after a commit, reading even `project.id` queries the
+    database through that session, and a session used by two threads at
+    once fails at random (seen on Python 3.12: IndexError,
+    ObjectDeletedError). Read the ids they need before starting them."""
     raised = [None] * len(actions)
 
     def run(i, action):
@@ -89,11 +94,12 @@ def test_two_batch_api_submits_at_once_send_each_page_once(db_session, tmp_path,
     SlowBatchEngine.sent = []
     monkeypatch.setattr(batch_submit, "BatchEngine", SlowBatchEngine)
     Session = _sessions(db_session)
+    project_id = project.id  # read here, not in the threads (see _at_once)
 
     def click():
         db = Session()
         try:
-            batch_submit.submit_ready_pages(db, db.get(Project, project.id), force=True)
+            batch_submit.submit_ready_pages(db, db.get(Project, project_id), force=True)
         finally:
             db.close()
 
@@ -110,11 +116,12 @@ def test_two_claude_submits_at_once_transcribe_each_page_once(db_session, tmp_pa
     SlowCli.calls = []
     monkeypatch.setattr(batch_submit, "CliEngine", SlowCli)
     Session = _sessions(db_session)
+    project_id = project.id  # read here, not in the threads (see _at_once)
 
     def click():
         db = Session()
         try:
-            batch_submit.submit_ready_pages_via_cli(db, db.get(Project, project.id))
+            batch_submit.submit_ready_pages_via_cli(db, db.get(Project, project_id))
         finally:
             db.close()
 
@@ -385,6 +392,7 @@ def test_two_collects_at_once_apply_the_results_once(db_session, monkeypatch, al
     db_session.flush()
     db_session.add(Run(page_id=page.id, batch_id=batch.id, engine="batch", model="m", raw_json={}))
     db_session.commit()
+    page_id, batch_id = page.id, batch.id  # read here, not in the threads (see _at_once)
     result = {"lines": [{"n": 1, "text": "Hello wrld", "new_paragraph": True}], "uncertain": [{"line": 1, "text": "wrld", "alts": ["world"], "reason": "unclear"}]}
 
     class SlowEngine:
@@ -396,7 +404,7 @@ def test_two_collects_at_once_apply_the_results_once(db_session, monkeypatch, al
 
         def collect(self, api_id):
             time.sleep(0.3)  # downloading the results
-            return [{"custom_id": page.id, "status": "succeeded", "transcription": result, "tokens_in": 1, "tokens_out": 1, "tokens_cache_write": 0, "tokens_cache_read": 0}]
+            return [{"custom_id": page_id, "status": "succeeded", "transcription": result, "tokens_in": 1, "tokens_out": 1, "tokens_cache_write": 0, "tokens_cache_read": 0}]
 
     monkeypatch.setattr(batch_collect, "BatchEngine", SlowEngine)
     Session = _sessions(db_session)
@@ -404,7 +412,7 @@ def test_two_collects_at_once_apply_the_results_once(db_session, monkeypatch, al
     def collect():
         db = Session()
         try:
-            batch_collect.collect_batch_results(db, db.get(Batch, batch.id))
+            batch_collect.collect_batch_results(db, db.get(Batch, batch_id))
         finally:
             db.close()
 

@@ -473,12 +473,13 @@ def test_send_them_again_twice_at_once_sends_once(db_session, tmp_path, monkeypa
     batch.status = "unconfirmed"
     db_session.commit()
     Session = _sessions(db_session)
+    batch_id = batch.id  # read here, not in the threads (see _at_once)
     answers = []
 
     def click():
         db = Session()
         try:
-            answers.append(batch_uploads.resend_unconfirmed(db, db.get(Batch, batch.id)))
+            answers.append(batch_uploads.resend_unconfirmed(db, db.get(Batch, batch_id)))
         finally:
             db.close()
 
@@ -634,19 +635,20 @@ def test_sending_again_by_itself_and_by_hand_at_once_sends_once(db_session, tmp_
     project = _make_project_with_ready_pages(db_session, tmp_path, count=2)
     batch, ours, _ = _unconfirmed(db_session, monkeypatch, project, anthropic_side)
     Session = _sessions(db_session)
+    batch_id, resend_at = batch.id, batch.submitted_at + RESEND_AFTER  # read here, not in the threads (see _at_once)
     clicked = []
 
     def worker_check():
         db = Session()
         try:
-            check_unconfirmed_uploads(db, now=batch.submitted_at + RESEND_AFTER)
+            check_unconfirmed_uploads(db, now=resend_at)
         finally:
             db.close()
 
     def click():
         db = Session()
         try:
-            clicked.append(batch_uploads.resend_unconfirmed(db, db.get(Batch, batch.id)))
+            clicked.append(batch_uploads.resend_unconfirmed(db, db.get(Batch, batch_id)))
         finally:
             db.close()
 
