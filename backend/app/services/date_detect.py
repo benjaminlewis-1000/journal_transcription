@@ -192,8 +192,13 @@ def _try_month_name(line_text: str, languages: list[str]) -> list[DateCandidate]
             continue
         before = norm_text[:m.start()]
         after = norm_text[m.end():]
-        day_before = re.search(r"(\d{1,2})\s*(?:de|do|,)?\s*$", before)
-        day_after = re.search(r"^\s*,?\s*(?:de|do)?\s*(\d{1,2})\b", after)
+        # A full stop may follow the day ("3. Agosto 2009") or a month's
+        # short name ("Aug. 3, 2009"): a transcription wrote the first,
+        # and with no suggestion shown the reviewer had to set the date by
+        # hand (2027-01-01). The day is a number of its own, not the end
+        # of one: "2010 Setembro" has no day 10.
+        day_before = re.search(r"(?<!\d)(\d{1,2})\.?\s*(?:de|do|,)?\s*$", before)
+        day_after = re.search(r"^\.?\s*,?\s*(?:de|do)?\s*(\d{1,2})\b", after)
         year_after = re.search(r"\b(\d{4})\b", after[:20])
         year_before = re.search(r"\b(\d{4})\b", before[-20:]) if not year_after else None
         day_match = day_before or day_after
@@ -209,7 +214,9 @@ def _try_month_name(line_text: str, languages: list[str]) -> list[DateCandidate]
         except ValueError:
             continue
         span_start = min(m.start(), day_before.start() if day_before else m.start())
-        span_end = max(m.end(), day_after.end() if day_after else m.end())
+        # day_after was searched in `after`, which starts where the month
+        # ends.
+        span_end = m.end() + day_after.end() if day_after else m.end()
         raw = line_text[span_start:span_end].strip()
         out.append(DateCandidate(line_n=0, raw=raw or m.group(0), iso=iso, confidence="high"))
     return out

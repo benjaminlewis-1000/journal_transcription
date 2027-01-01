@@ -91,6 +91,44 @@ def test_weekday_resolves_an_ambiguous_numeric_date():
     assert c.ambiguous_isos is None
 
 
+def test_reads_a_full_stop_after_the_day():
+    # As a transcription can write it: "14." for the 14th, dots before
+    # the weekday. 2010-09-14 was a Tuesday.
+    for text in ("14. Setembro 2010 .. Tuesday", "14.Setembro 2010", "14. de Setembro de 2010"):
+        candidates = detect_date_candidates([{"n": 5, "text": text}], ["en", "pt"])
+        assert [(c.line_n, c.iso, c.confidence) for c in candidates] == [(5, "2010-09-14", "high")], text
+    c = detect_date_candidates([{"n": 5, "text": "14. Setembro 2010 .. Tuesday"}], ["en", "pt"])[0]
+    assert c.raw == "14. Setembro"
+    assert c.weekday_note is None
+
+
+def test_reads_a_full_stop_after_a_short_month_name():
+    for text, iso, raw in (
+        ("Tuesday, Sept. 14, 2010", "2010-09-14", "Sept. 14"),
+        ("Sept. 14 2010", "2010-09-14", "Sept. 14"),
+        ("14 Sept. 2010", "2010-09-14", "14 Sept"),
+        ("Sat. 2 Out. 2010", "2010-10-02", "2 Out"),
+    ):
+        candidates = detect_date_candidates([{"n": 1, "text": text}], ["en", "pt"])
+        assert [(c.iso, c.raw) for c in candidates] == [(iso, raw)], text
+    c = detect_date_candidates([{"n": 1, "text": "Tuesday, Sept. 14, 2010"}], ["en"])[0]
+    assert c.weekday_note is None
+
+
+def test_the_matched_text_takes_in_a_day_after_the_month():
+    # Shown as 'Detected from "..."' and kept as the date's raw_text.
+    c = detect_date_candidates([{"n": 1, "text": "October 27, 2008 -- started the trip today"}], ["en"])[0]
+    assert c.raw == "October 27"
+    c = detect_date_candidates([{"n": 1, "text": "Dia 25 de Marco de 2010"}], ["pt"])[0]
+    assert c.raw == "25 de Marco"
+
+
+def test_a_full_stop_is_not_a_day_by_itself():
+    # Still needs a day number: a month and a year alone aren't a date.
+    for text in ("Sept. 2010", "in Sept. of 2010", "The 2010. Setembro"):
+        assert detect_date_candidates([{"n": 1, "text": text}], ["en", "pt"]) == [], text
+
+
 def test_portuguese_weekday_name_is_recognized():
     lines = [{"n": 1, "text": "25 de Marco de 2010, quinta-feira"}]
     candidates = detect_date_candidates(lines, ["pt"])
