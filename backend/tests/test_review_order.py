@@ -5,8 +5,11 @@ middle of the most open stretch."""
 from datetime import timedelta
 
 import pytest
+from sqlalchemy.orm import sessionmaker
 
-from app.models import Notebook, Page, PageText, Project, ProjectMember, ReviewPosition, Run, Scan, User
+from app.config import Settings
+from app.models import IngestRun, Notebook, Page, PageText, Project, ProjectMember, ReviewPosition, Run, Scan, User
+from app.services import batch_submit
 from app.services.project_delete import delete_project
 from app.services.review_order import (
     CAUGHT_UP,
@@ -18,7 +21,10 @@ from app.services.review_order import (
     reading_key,
 )
 from app.timeutil import utcnow
-from tests.conftest import TEST_CROP, auth_headers
+from app.worker import worker
+from tests.conftest import TEST_CROP, add_user, auth_headers
+from tests.test_ingest_drive import _FakeDriveClient, _FakeDriveFile, _FakeDriveFolder
+from tests.test_scans_router import _single_page_image, _spread_image
 
 
 # --- next_page on its own: journals as {label: page numbers}.
@@ -455,3 +461,185 @@ def test_a_place_is_where_this_project_shows_the_page(client, db_session, tmp_pa
     assert [(i["notebook_label"], i["seq"]) for i in queue] == expected
     last = _next(client, project, "ann", after=pages[("Journal 2", 1)].id)
     assert (last["notebook_label"], last["seq"]) == (("Journal 2", 5) if where == "pointer" else ("Journal 2", 0))
+
+
+# --- As pages keep arriving: the worker's own Drive check, Split Review,
+# and claude -p (a stand-in: nothing is sent), then the review screen's own
+# requests.
+
+ADMIN = auth_headers("root", "journal-admins")
+
+
+class _Drive(_FakeDriveClient):
+    """A Drive folder with a subfolder per journal. A file downloads as a
+    made-up picture, a tall page or a wide two-page spread, each a little
+    wider than the last so no two have the same content."""
+
+    def __init__(self):
+        super().__init__({"top": {"files": [], "folders": []}})
+        self.spreads: set[str] = set()
+
+    def add(self, journal: str, *names: str, spreads: set[str] = frozenset()):
+        folder = f"folder-{journal}"
+        if folder not in self.tree:
+            self.tree["top"]["folders"].append(_FakeDriveFolder(folder, journal))
+            self.tree[folder] = {"files": [], "folders": []}
+        self.tree[folder]["files"] += [_FakeDriveFile(f"id-{name}", name) for name in names]
+        self.spreads |= {f"id-{name}" for name in spreads}
+
+    def download(self, file_id, dest_path):
+        n = len(self.downloaded)
+        self.downloaded.append(file_id)
+        if file_id in self.spreads:
+            _spread_image(dest_path, width=1200 + 2 * n, spine_x=600 + n)
+        else:
+            _single_page_image(dest_path, width=700 + n)
+
+
+@pytest.fixture
+def drive_project(client, db_session, tmp_path, monkeypatch):
+    """A Drive project with nothing in it yet, and its Drive."""
+    drive = _Drive()
+    settings = Settings(journal_data_dir=str(tmp_path), transcription_enabled=True)
+    monkeypatch.setattr("app.config._base_settings", lambda: settings)
+    monkeypatch.setattr("app.services.drive_client.DriveClient", lambda user_id=None: drive)
+    monkeypatch.setattr("app.services.ingest_run.SessionLocal", sessionmaker(bind=db_session.bind, autoflush=False))
+
+    class StandIn:  # for claude -p
+        def __init__(self, owner_id=None):
+            pass
+
+        def transcribe_one(self, page_input, model=None):
+            return {"lines": [{"n": 1, "text": "x", "new_paragraph": True}], "uncertain": []}
+
+    monkeypatch.setattr("app.services.batch_submit.CliEngine", StandIn)
+    project = Project(
+        name="p", source_type="drive", source_path_or_folder_id="top", grouping_rule="subfolder", credential_owner_id=add_user(db_session, "root").id
+    )
+    db_session.add(project)
+    db_session.commit()
+    return project, drive
+
+
+def _drive_check(db, project):
+    """The worker's daily Drive check, made due: as if the last one were
+    two days ago."""
+    for run in db.query(IngestRun).filter_by(project_id=project.id):
+        run.started_at -= timedelta(days=2)
+        run.finished_at -= timedelta(days=2)
+    db.commit()
+    worker.run_auto_discovery(db)
+    db.expire_all()
+    assert db.query(IngestRun).filter_by(project_id=project.id).order_by(IngestRun.started_at.desc()).first().status == "done"
+
+
+def _split_review(client, project, only=None):
+    """Approves what Split Review lists, in its order (spreads worst split
+    first, then single pages), or only the files named."""
+    for item in client.get(f"/projects/{project.id}/scans/split-queue", headers=ADMIN).json():
+        if only is None or item["filename"] in only:
+            action = "approve-split" if item["kind"] == "spread" else "approve-single"
+            assert client.post(f"/projects/{project.id}/scans/{item['scan_id']}/{action}", headers=ADMIN).status_code == 200
+
+
+def _transcribe(db, project):
+    batch_submit.submit_ready_pages_via_cli(db, project)
+    db.expire_all()
+
+
+def _file(db, page_id) -> str:
+    """Which scan a page is, and which half of it: "img06a L"."""
+    db.expire_all()
+    page = db.get(Page, page_id)
+    return page.scan.filename.removesuffix(".jpg") + ("" if page.side == "single" else f" {page.side}")
+
+
+def _listed(client, db, project) -> list[str]:
+    """The review queue, as files."""
+    queue = client.get(f"/projects/{project.id}/pages/review-queue", headers=auth_headers("ann")).json()
+    return [_file(db, item["page_id"]) for item in queue]
+
+
+def _seq(db, page_id) -> int:
+    db.expire_all()
+    return db.get(Page, page_id).seq
+
+
+def _sit_down(client, db, project, who, pages=None) -> list[tuple[str, str]]:
+    """`who` reviews, moving on the way the review screen does: first from
+    their own place, then each time from the page they're leaving. Stops
+    after `pages` pages, or else at the first move that isn't simply the
+    next page (listed, not reviewed). Each page's file and why it came."""
+    done, after = [], None
+    while pages is None or len(done) < pages:
+        choice = _next(client, project, who, **({"after": after} if after else {}))
+        if choice["page_id"] is None:
+            break
+        done.append((_file(db, choice["page_id"]), choice["reason"]))
+        if pages is None and choice["reason"] != NEXT:
+            break
+        _open(client, project, choice["page_id"], who)
+        _mark_reviewed(client, project, choice["page_id"], who)
+        after = choice["page_id"]
+    return done
+
+
+def test_places_hold_while_drive_checks_and_split_review_add_pages(client, db_session, drive_project):
+    """Pages keep arriving: a Drive check finds new scans, Split Review
+    approves them in its own order, claude -p transcribes them. Each page
+    lands in file-name order and renumbers the pages after it, but a place
+    is the page itself, so each reviewer carries on right after their own.
+    What lands behind everyone comes up once someone goes round from the
+    end."""
+    project, drive = drive_project
+    db = db_session
+    ann = _user(db, "ann", "editor", project)
+    bob = _user(db, "bob", "editor", project)
+
+    # Day 1: Journal 2's first 16 scans; img04 and img12 are two-page spreads.
+    drive.add("Journal 2", *[f"img{i:02}.jpg" for i in range(1, 17)], spreads={"img04.jpg", "img12.jpg"})
+    _drive_check(db, project)
+    _split_review(client, project)
+    _transcribe(db, project)
+    assert _sit_down(client, db, project, "ann", pages=6)[-1] == ("img05", NEXT)
+    assert _sit_down(client, db, project, "bob", pages=2) == [("img12 L", SPREAD), ("img12 R", NEXT)]
+    ann_place, bob_place = _place(db, project, ann), _place(db, project, bob)
+    numbers = [_seq(db, bob_place)]
+
+    # Day 2: a page before Journal 2's first, a spread behind Ann and one
+    # just ahead of her, and a journal either side of Journal 2.
+    drive.add("Journal 2", "img00.jpg", "img02a.jpg", "img06a.jpg", spreads={"img02a.jpg", "img06a.jpg"})
+    drive.add("Journal 1", "first01.jpg")
+    drive.add("Journal 3", "third01.jpg", "third02.jpg")
+    _drive_check(db, project)
+    numbers.append(_seq(db, bob_place))  # img00, a single page, gets its page now, before approval
+    _split_review(client, project, only={"img06a.jpg", "third01.jpg", "third02.jpg"})
+    _transcribe(db, project)
+    numbers.append(_seq(db, bob_place))  # img06a, a spread, gets its two on approval
+    # On the list once approved and transcribed, not before (img00, first01).
+    assert _listed(client, db, project) == [
+        "img06", "img06a L", "img06a R", "img07", "img08", "img09", "img10", "img11", "img13", "img14", "img15", "img16", "third01", "third02"
+    ]
+
+    # Ann comes back: on from img05, through the new spread where it goes.
+    assert _place(db, project, ann) == ann_place
+    assert _sit_down(client, db, project, "ann", pages=5) == [
+        ("img06", NEXT), ("img06a L", NEXT), ("img06a R", NEXT), ("img07", NEXT), ("img08", NEXT)
+    ]
+
+    # The rest of Split Review, later: all of it behind both of them.
+    _split_review(client, project)
+    _transcribe(db, project)
+    numbers.append(_seq(db, bob_place))
+    assert numbers == [13, 14, 16, 18]  # renumbered, but the same page all along
+    assert _listed(client, db, project) == [
+        "first01", "img00", "img02a L", "img02a R", "img09", "img10", "img11", "img13", "img14", "img15", "img16", "third01", "third02"
+    ]
+
+    # Bob comes back: on from his own page to the end, then round to what
+    # landed behind everyone, until he reaches Ann's place and is moved.
+    assert _place(db, project, bob) == bob_place
+    assert _sit_down(client, db, project, "bob") == [
+        ("img13", NEXT), ("img14", NEXT), ("img15", NEXT), ("img16", NEXT), ("third01", NEXT), ("third02", NEXT),
+        ("first01", NEXT), ("img00", NEXT), ("img02a L", NEXT), ("img02a R", NEXT), ("img10", CAUGHT_UP),
+    ]
