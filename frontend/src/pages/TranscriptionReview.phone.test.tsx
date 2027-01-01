@@ -120,7 +120,7 @@ describe("TranscriptionReview on a phone", () => {
 
   it("says which journal and page it is at the top of the page", async () => {
     await openPhonePage({ ...PAGE, notebook_label: "Journal 2", seq: 6 });
-    expect(screen.getByTestId("page-place")).toHaveTextContent("Journal 2 · page 6");
+    expect(screen.getByTestId("page-place")).toHaveTextContent("Journal 2 · page 7");
   });
 
   it("draws the phone layout from the first render, never the computer's", async () => {
@@ -194,8 +194,8 @@ describe("TranscriptionReview on a phone", () => {
       next: { page_seq: 6, text: "tomorrow begins", cut: false, source: "transcribed" },
     });
     await openPhonePage();
-    expect(await screen.findByTestId("neighbor-before")).toHaveTextContent("End of page 4…the end of yesterday");
-    expect(screen.getByTestId("neighbor-after")).toHaveTextContent("Start of page 6 (not reviewed yet)tomorrow begins");
+    expect(await screen.findByTestId("neighbor-before")).toHaveTextContent("End of page 5…the end of yesterday");
+    expect(screen.getByTestId("neighbor-after")).toHaveTextContent("Start of page 7 (not reviewed yet)tomorrow begins");
   });
 
   it("opens the queue from its button, and picking a page opens it and puts the queue away", async () => {

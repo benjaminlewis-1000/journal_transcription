@@ -78,6 +78,31 @@ def test_export_epub_full_edition_includes_page_markers(db_session, tmp_path):
         assert "[page" in combined
 
 
+def test_exports_number_pages_from_1_as_the_screens_do(db_session, tmp_path):
+    """A page's seq counts from 0; a reader sees the first page as page 1:
+    the full edition's page markers, a page's own picture inset, and a
+    deferred page's chapter."""
+    notebook = _build_notebook_with_two_entries(db_session)  # its pages are seq 0 and 1
+    first = db_session.query(Page).filter_by(notebook_id=notebook.id, seq=0).one()
+    first.scan.source_ref = _write_test_image(tmp_path / "inset.jpg")
+    first.include_image = True
+    back_scan = Scan(notebook_id=notebook.id, filename="back.jpg", source_ref=_write_test_image(tmp_path / "back.jpg"), file_hash="hback")
+    db_session.add(back_scan)
+    db_session.flush()
+    db_session.add(Page(scan_id=back_scan.id, notebook_id=notebook.id, seq=2, crop=TEST_CROP, status="ready", deferred=True, include_image=True))
+    db_session.commit()
+
+    out_path = export_service.export_epub(db_session, notebook, tmp_path / "numbers.epub", edition="full")
+
+    with zipfile.ZipFile(out_path) as z:
+        chapters = {n: z.read(n).decode("utf-8") for n in z.namelist() if n.endswith(".xhtml")}
+    combined = "".join(chapters.values())
+    assert "[page 1]" in combined and "[page 2]" in combined and "[page 0]" not in combined
+    assert 'alt="page 1"' in combined  # the first page's picture, inset
+    assert "<h1>Page 3</h1>" in combined and 'alt="page 3"' in combined  # the back cover's own chapter
+    assert ">Page 3<" in next(text for name, text in chapters.items() if "nav" in name)  # ...and its name in the contents
+
+
 def test_export_epub_full_edition_gives_a_deferred_page_its_own_chapter(db_session, tmp_path):
     """A deferred page (a cover, a doodle -- see Page.deferred) is never
     transcribed, so it never joins any Entry -- export has to walk pages

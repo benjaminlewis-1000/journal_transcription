@@ -481,8 +481,8 @@ def review_queue(
         leased_by, leased_by_name, lease_window = leases_by_page.get(page.page_id, (None, None, None))
         out.append({
             "page_id": page.page_id,
-            # Where the page is: "Journal 2", page 6 (its seq, as the
-            # reading screen numbers pages, the first being page 0).
+            # Where the page is: "Journal 2", seq 6 (counting from 0;
+            # the screens show it counted from 1, "page 7").
             "notebook_label": page.label,
             "seq": page.seq,
             "open_flags": open_counts.get(page.page_id, 0),

@@ -1,6 +1,7 @@
 import { Box, Group, Text } from "@mantine/core";
 import type { PageNeighbor } from "../../api/client";
 import { LINE_HEIGHT_RATIO, LINE_PADDING_BLOCK } from "../../utils/lineSpacing";
+import { pageNumber } from "../../utils/pageNumber";
 
 // Moved here unchanged from pages/TranscriptionReview.tsx (audit #50).
 
@@ -39,7 +40,7 @@ export default function NeighborLine({
         <Text
           c="dimmed"
           fs="italic"
-          title={`${where === "before" ? "End" : "Start"} of page ${neighbor.page_seq}${note} -- shown for context, not part of this page`}
+          title={`${where === "before" ? "End" : "Start"} of page ${pageNumber(neighbor.page_seq)}${note} -- shown for context, not part of this page`}
           style={{
             fontFamily: "monospace",
             fontSize: fontSizePx,

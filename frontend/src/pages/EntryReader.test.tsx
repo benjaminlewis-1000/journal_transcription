@@ -139,11 +139,11 @@ describe("EntryReader", () => {
     renderEntryReader();
     await waitFor(() => expect(screen.getByText(/First page\./)).toBeInTheDocument());
 
-    expect(screen.queryByTitle(/page 5/i)).not.toBeInTheDocument();
+    expect(screen.queryByTitle(/new page here/i)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("switch", { name: /show page breaks/i }));
 
-    expect(screen.getByTitle(/page 5/i)).toBeInTheDocument();
+    expect(screen.getByTitle("New page here (page 6)")).toBeInTheDocument(); // page_seq 5, counted from 1
   });
 
   it("edits one page's own segment without touching the entry's combined text directly", async () => {
@@ -176,6 +176,8 @@ describe("EntryReader", () => {
     expect(textboxes).toHaveLength(2);
     expect(textboxes[0]).toHaveValue("First page.");
     expect(textboxes[1]).toHaveValue("Second page.");
+    expect(screen.getByText("Page 6")).toBeInTheDocument(); // page_seq 5 and 6, counted from 1
+    expect(screen.getByText("Page 7")).toBeInTheDocument();
 
     await user.clear(textboxes[1]);
     await user.type(textboxes[1], "Corrected second page.");
@@ -184,6 +186,7 @@ describe("EntryReader", () => {
 
     expect(api.updateLineRange).toHaveBeenCalledWith("p1", "pg6", null, null, "Corrected second page.", "v6");
     await waitFor(() => expect(api.listEntries).toHaveBeenCalledTimes(2));
+    expect(notifications.show).toHaveBeenCalledWith(expect.objectContaining({ message: "Page 7 updated" }));
   });
 
   it("shows a boxed picture where it goes in the entry, alongside the text", async () => {
@@ -201,7 +204,7 @@ describe("EntryReader", () => {
 
     renderEntryReader();
 
-    const img = await screen.findByAltText("A picture from page 9");
+    const img = await screen.findByAltText("A picture from page 10");
     expect(img).toHaveAttribute("src", "/api/projects/p1/pages/pg9/pictures/pic1/image");
     const body = img.parentElement!;
     expect(body.textContent).toBe('in "secret" code: Q/x |3.141..Music, art.'); // text all there, picture in between
@@ -265,7 +268,7 @@ describe("EntryReader", () => {
     await waitFor(() =>
       expect(notifications.show).toHaveBeenCalledWith(
         expect.objectContaining({
-          title: "Page 5 wasn't saved",
+          title: "Page 6 wasn't saved",
           message: expect.stringMatching(/changed somewhere else since you opened it/),
           color: "red",
         })

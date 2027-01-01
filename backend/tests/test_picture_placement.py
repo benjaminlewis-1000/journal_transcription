@@ -125,7 +125,7 @@ def test_exports_put_the_picture_at_its_spot(db_session, tmp_path):
     db_session.commit()
 
     md = export_service.export_markdown(db_session, nb, tmp_path / "out.md").read_text()
-    assert "Bread & butter:\n\n[picture, page 0]\n\nMusic, art." in md
+    assert "Bread & butter:\n\n[picture, page 1]\n\nMusic, art." in md  # seq 0, counted from 1
 
     for edition in ("text", "full"):
         epub_path = export_service.export_epub(db_session, nb, tmp_path / f"out-{edition}.epub", edition=edition)
@@ -134,6 +134,7 @@ def test_exports_put_the_picture_at_its_spot(db_session, tmp_path):
             pictures = [n for n in book.namelist() if "picture_" in n]
         assert "Bread &amp; butter:" in chapter  # escaped, so the chapter stays valid
         assert 'class="picture"' in chapter and '<img src="images/picture_' in chapter
+        assert 'alt="A picture from page 1"' in chapter
         assert chapter.index("butter:") < chapter.index('class="picture"') < chapter.index("Music")
         assert len(pictures) == 1
 

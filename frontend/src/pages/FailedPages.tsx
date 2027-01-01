@@ -3,6 +3,7 @@ import { notifications } from "@mantine/notifications";
 import { useCallback, useEffect, useState } from "react";
 import { useParams } from "react-router-dom";
 import { api, FailedPageItem } from "../api/client";
+import { pageNumber } from "../utils/pageNumber";
 
 export default function FailedPages() {
   const { projectId } = useParams();
@@ -29,7 +30,7 @@ export default function FailedPages() {
     if (!projectId) return;
     const send = item.kind === "vision" ? api.retryVisionOcr : api.retryTranscription;
     send(projectId, item.page_id).then(() => {
-      notifications.show({ message: `${item.notebook_label}, page ${item.seq} queued for another attempt`, color: "green" });
+      notifications.show({ message: `${item.notebook_label}, page ${pageNumber(item.seq)} queued for another attempt`, color: "green" });
       reload();
     });
   };
@@ -59,7 +60,7 @@ export default function FailedPages() {
               ) : (
                 <img
                   src={`/api/projects/${projectId}/pages/${item.page_id}/image`}
-                  alt={`${item.notebook_label} page ${item.seq}`}
+                  alt={`${item.notebook_label} page ${pageNumber(item.seq)}`}
                   style={{ width: "100%", height: 160, objectFit: "contain", background: "#eee" }}
                   onError={() => setMissingImages((prev) => new Set(prev).add(item.page_id))}
                 />
@@ -67,7 +68,7 @@ export default function FailedPages() {
             </Card.Section>
             <Stack gap={4} mt={4}>
               <Text size="xs" c="dimmed" truncate>
-                {item.notebook_label} · page {item.seq}
+                {item.notebook_label} · page {pageNumber(item.seq)}
               </Text>
               <Badge size="xs" color="red" variant="light" w="fit-content">
                 {item.kind === "vision" ? "Vision OCR" : "Transcription"} · {item.attempts} attempt

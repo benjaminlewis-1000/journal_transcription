@@ -1,6 +1,7 @@
 import { Badge, NavLink, Text } from "@mantine/core";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import { CSSProperties, memo, useRef } from "react";
+import { pageNumber } from "../../utils/pageNumber";
 
 // The review queue, as a list to pick a page from: the computer's side
 // panel, the phone's queue drawer, and the phone's screen while its first
@@ -22,10 +23,10 @@ export type QueueItem = {
   seq?: number;
 };
 
-/** "Journal 2 · page 6": where a page is, numbered as the reading screen
- * numbers them (its seq, the first page being page 0). Null when unknown. */
+/** "Journal 2 · page 7": where a page is, its seq counted from 1 (see
+ * pageNumber). Null when unknown. */
 export function placeLabel(notebookLabel: string | undefined, seq: number | undefined): string | null {
-  return notebookLabel !== undefined && seq !== undefined ? `${notebookLabel} · page ${seq}` : null;
+  return notebookLabel !== undefined && seq !== undefined ? `${notebookLabel} · page ${pageNumber(seq)}` : null;
 }
 
 // Matched by substring, not exact model id -- family names stay stable

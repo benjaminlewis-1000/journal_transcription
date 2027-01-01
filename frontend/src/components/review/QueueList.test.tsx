@@ -113,13 +113,13 @@ describe("QueueList", () => {
       ],
       { onOpen }
     );
-    expect(screen.getByText("Journal 2 · page 6")).toBeInTheDocument();
+    expect(screen.getByText("Journal 2 · page 7")).toBeInTheDocument();
     expect(screen.getByText("aaaa1111").parentElement).toHaveTextContent(/^aaaa1111 · sonnet-5-5$/);
-    expect(screen.getByText("Journal 10 · page 0")).toBeInTheDocument();
+    expect(screen.getByText("Journal 10 · page 1")).toBeInTheDocument();
     expect(screen.getByText("Reserved by Mom")).toBeInTheDocument();
     // Selecting the id to copy it doesn't open the page; clicking the row does.
     fireEvent.mouseDown(screen.getByText("aaaa1111"));
-    fireEvent.click(screen.getByText("Journal 2 · page 6"));
+    fireEvent.click(screen.getByText("Journal 2 · page 7"));
     expect(onOpen).toHaveBeenCalledWith("aaaa1111-rest");
   });
 

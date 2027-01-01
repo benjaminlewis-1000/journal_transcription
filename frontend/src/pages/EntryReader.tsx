@@ -6,6 +6,7 @@ import { useParams } from "react-router-dom";
 import { api, Entry, EntrySegment, pictureImageUrl, ProjectRole } from "../api/client";
 import PictureBoxEditor from "../components/PictureBoxEditor";
 import { canEdit, roleOf } from "../utils/projectRole";
+import { pageNumber } from "../utils/pageNumber";
 
 function entryAnchorId(entryId: string): string {
   return `entry-${entryId}`;
@@ -36,7 +37,7 @@ function renderEntryText(projectId: string, entry: Entry, showBreaks: boolean): 
         <img
           key={`picture-${mark.picture.picture_id}`}
           src={pictureImageUrl(projectId, mark.picture.page_id, mark.picture.picture_id)}
-          alt={`A picture from page ${mark.picture.page_seq}`}
+          alt={mark.picture.page_seq !== null ? `A picture from page ${pageNumber(mark.picture.page_seq)}` : "A picture"}
           style={{ display: "block", maxWidth: "100%", margin: "8px 0" }}
         />
       );
@@ -47,7 +48,7 @@ function renderEntryText(projectId: string, entry: Entry, showBreaks: boolean): 
           span
           c="red"
           fw={700}
-          title={mark.pageSeq !== null ? `New page here (page ${mark.pageSeq})` : "New page here"}
+          title={mark.pageSeq != null ? `New page here (page ${pageNumber(mark.pageSeq)})` : "New page here"}
           style={{ cursor: "help" }}
         >
           {" | "}
@@ -94,12 +95,12 @@ function EditableSegment({
     api
       .updateLineRange(projectId, segment.page_id, segment.start_line, segment.end_line, draft, segment.text_version)
       .then(() => {
-        notifications.show({ message: `Page ${segment.page_seq} updated`, color: "green" });
+        notifications.show({ message: `Page ${pageNumber(segment.page_seq)} updated`, color: "green" });
         onSaved();
       })
       .catch((err: Error & { code?: string }) => {
         notifications.show({
-          title: `Page ${segment.page_seq} wasn't saved`,
+          title: `Page ${pageNumber(segment.page_seq)} wasn't saved`,
           message:
             err.code === "stale"
               ? "This page was changed somewhere else since you opened it. Copy your edit, reload this page to see the latest, then make it again."
@@ -114,7 +115,7 @@ function EditableSegment({
   return (
     <Stack gap={4}>
       <Text size="xs" c="dimmed">
-        Page {segment.page_seq}
+        Page {pageNumber(segment.page_seq)}
       </Text>
       <Textarea value={draft} onChange={(e) => setDraft(e.currentTarget.value)} autosize minRows={2} />
       <Group gap="xs">

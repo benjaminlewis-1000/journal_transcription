@@ -30,6 +30,14 @@ from app.services.page_image import page_picture
 MAX_EXPORT_IMAGE_HEIGHT = 1600
 
 
+def page_number(seq: int | None) -> int | None:
+    """The number a page is shown with: where it comes in its journal, the
+    first page being page 1, as on the screens (frontend
+    utils/pageNumber.ts). A page's seq (Page.seq, or a pointer's) counts
+    from 0: the app's own order for a journal's pages, kept as it is."""
+    return None if seq is None else seq + 1
+
+
 def entry_title(entry: Entry) -> str:
     """An entry's heading in every export."""
     return entry.date.isoformat() if entry.date else "Undated"
@@ -98,7 +106,7 @@ def export_markdown(db: Session, notebook: Notebook, out_path: Path) -> Path:
     for item in notebook_entries(db, notebook.id).entries:
         lines.append(f"## {entry_title(item.entry)}\n")
         # A Markdown file can't carry the picture itself: it says one is there.
-        body = "\n\n".join(part if isinstance(part, str) else f"[picture, page {part['page_seq']}]" for part in entry_parts(item.entry))
+        body = "\n\n".join(part if isinstance(part, str) else f"[picture, page {page_number(part['page_seq'])}]" for part in entry_parts(item.entry))
         lines.append(body + "\n")
     out_path.write_text("\n".join(lines), encoding="utf-8")
     return out_path
@@ -165,8 +173,8 @@ def export_epub(db: Session, notebook: Notebook, out_path: Path, edition: str = 
             page = payload
             seq = seq_by_id[page.id]
             _add_page_image(book, page, seq, added_pages)
-            chapter = epub.EpubHtml(title=f"Page {seq}", file_name=f"image_{i:04d}.xhtml", lang="en")
-            chapter.content = f'<h1>Page {seq}</h1><img src="{_image_file_name(seq)}" alt="page {seq}"/>'
+            chapter = epub.EpubHtml(title=f"Page {page_number(seq)}", file_name=f"image_{i:04d}.xhtml", lang="en")
+            chapter.content = f'<h1>Page {page_number(seq)}</h1><img src="{_image_file_name(seq)}" alt="page {page_number(seq)}"/>'
         book.add_item(chapter)
         chapters.append(chapter)
 
@@ -196,7 +204,7 @@ def _epub_picture_html(db: Session, book: epub.EpubBook, part: dict, added: set[
         item.content = _downscaled_jpeg(region)
         book.add_item(item)
         added.add(picture.id)
-    return f'</p><p class="picture"><img src="{file_name}" alt="A picture from page {part["page_seq"]}"/></p><p>'
+    return f'</p><p class="picture"><img src="{file_name}" alt="A picture from page {page_number(part["page_seq"])}"/></p><p>'
 
 
 def _downscaled_jpeg_bytes(page: Page) -> bytes:
@@ -232,12 +240,12 @@ def _entry_pages_html(book: epub.EpubBook, pages_by_id: dict[str, Page], seq_by_
         if page is None:
             continue
         seq = seq_by_id[page.id]
-        markers.append(f'<p><small>[page {seq}]</small></p>')
+        markers.append(f'<p><small>[page {page_number(seq)}]</small></p>')
         if page.include_image:
             # An "inset" image on an otherwise normally-transcribed page
             # -- independent of `deferred`, see Page.include_image.
             _add_page_image(book, page, seq, added_pages)
-            markers.append(f'<img src="{_image_file_name(seq)}" alt="page {seq}"/>')
+            markers.append(f'<img src="{_image_file_name(seq)}" alt="page {page_number(seq)}"/>')
     return "".join(markers)
 
 

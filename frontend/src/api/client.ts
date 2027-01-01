@@ -336,8 +336,8 @@ export interface ReviewPage {
   engine: string | null;
   date_markers?: DateMarker[];
   date_candidates?: DateCandidate[];
-  // Which journal and page this is ("Journal 2", page 6: its seq, the
-  // first page being page 0), as this project shows it.
+  // Which journal this is and its seq there (counting from 0: shown
+  // counted from 1, see utils/pageNumber.ts), as this project shows it.
   notebook_label?: string;
   seq?: number;
 }

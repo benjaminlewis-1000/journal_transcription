@@ -1,6 +1,7 @@
 import { MantineProvider } from "@mantine/core";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { notifications } from "@mantine/notifications";
 import { MemoryRouter, Route, Routes } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
 import DeferredPages from "./DeferredPages";
@@ -33,8 +34,9 @@ describe("DeferredPages", () => {
 
     renderDeferredPages();
 
-    await waitFor(() => expect(screen.getAllByText(/Journal 1 · page 3/)).toHaveLength(1));
-    expect(screen.getByText(/Journal 1 · page 9/)).toBeInTheDocument();
+    await waitFor(() => expect(screen.getAllByText(/Journal 1 · page 4/)).toHaveLength(1));
+    expect(screen.getByText(/Journal 1 · page 10/)).toBeInTheDocument();
+    expect(screen.getByAltText("Journal 1 page 4")).toBeInTheDocument(); // seq 3, counted from 1
   });
 
   it("shows an empty state once loaded with nothing deferred", async () => {
@@ -51,12 +53,15 @@ describe("DeferredPages", () => {
     const user = userEvent.setup();
 
     renderDeferredPages();
-    await waitFor(() => expect(screen.getByText(/Journal 1 · page 3/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Journal 1 · page 4/)).toBeInTheDocument());
 
     const undoButtons = screen.getAllByRole("button", { name: /un-defer/i });
     await user.click(undoButtons[0]);
 
     expect(api.deferPage).toHaveBeenCalledWith("p1", "pg1", false);
+    await waitFor(() =>
+      expect(notifications.show).toHaveBeenCalledWith(expect.objectContaining({ message: "Journal 1, page 4 is back in the normal pipeline" }))
+    );
     await waitFor(() => expect(api.deferredPages).toHaveBeenCalledTimes(2));
   });
 
@@ -66,7 +71,7 @@ describe("DeferredPages", () => {
     const user = userEvent.setup();
 
     renderDeferredPages();
-    await waitFor(() => expect(screen.getByText(/Journal 1 · page 9/)).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByText(/Journal 1 · page 10/)).toBeInTheDocument());
 
     const checkboxes = screen.getAllByRole("checkbox", { name: /include image in exports/i });
     expect(checkboxes[0]).toBeChecked();

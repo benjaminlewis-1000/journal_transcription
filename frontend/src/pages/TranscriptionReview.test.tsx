@@ -559,9 +559,9 @@ describe("TranscriptionReview", () => {
 
     // Just the words; which page, and how far to trust them, is in the tooltip.
     const before = await screen.findByText("…so we had to leave early. When");
-    expect(before).toHaveAttribute("title", expect.stringContaining("End of page 38"));
+    expect(before).toHaveAttribute("title", expect.stringContaining("End of page 39"));
     const after = screen.getByText("the river. We had such…");
-    expect(after).toHaveAttribute("title", expect.stringContaining("Start of page 40, a rough reading by Vision OCR"));
+    expect(after).toHaveAttribute("title", expect.stringContaining("Start of page 41, a rough reading by Vision OCR"));
     expect(within(screen.getByTestId("neighbor-before")).queryByRole("button")).toBeNull(); // nothing to click or edit
   });
 
@@ -2335,7 +2335,7 @@ describe("TranscriptionReview: which page comes next", () => {
     expect(await screen.findByText("words on pg2")).toBeInTheDocument();
     expect(api.reviewNext).toHaveBeenCalledWith("p1", null, []);
     expect(api.acquirePageLease).not.toHaveBeenCalledWith("p1", "pg1", false);
-    expect(screen.getByTestId("page-place")).toHaveTextContent("Journal 2 · page 7");
+    expect(screen.getByTestId("page-place")).toHaveTextContent("Journal 2 · page 8");
   });
 
   it("asks where to go next as soon as a page opens, fetches that page ahead, and goes there on Save", async () => {
@@ -2354,7 +2354,7 @@ describe("TranscriptionReview: which page comes next", () => {
     // Save used the answer from when pg1 opened, and the copy fetched then.
     expect(vi.mocked(api.reviewNext).mock.calls.filter(([, after]) => after === "pg1")).toHaveLength(1);
     expect(vi.mocked(api.getPage).mock.calls.filter(([, id]) => id === "pg3")).toHaveLength(1);
-    expect(screen.getByTestId("page-place")).toHaveTextContent("Journal 5 · page 120");
+    expect(screen.getByTestId("page-place")).toHaveTextContent("Journal 5 · page 121");
   });
 
   it("asks again, past it, when someone took the page it was going to, without a warning", async () => {
@@ -2447,14 +2447,14 @@ describe("TranscriptionReview: which page comes next", () => {
 
     await user.click(await saveButton());
     await screen.findByText("words on pg3");
-    expect(shown).toHaveBeenCalledWith(expect.objectContaining({ title: "On to Journal 5 · page 120", color: "blue" }));
+    expect(shown).toHaveBeenCalledWith(expect.objectContaining({ title: "On to Journal 5 · page 121", color: "blue" }));
   });
 
   it("says it's starting away from the others when it's placed among them", async () => {
     vi.mocked(api.reviewNext).mockImplementation(async (_p, after) => (after === null ? answer("pg3", "spread") : answer(null)));
     renderReview();
     await screen.findByText("words on pg3");
-    expect(shown).toHaveBeenCalledWith(expect.objectContaining({ title: "Starting at Journal 5 · page 120", color: "blue" }));
+    expect(shown).toHaveBeenCalledWith(expect.objectContaining({ title: "Starting at Journal 5 · page 121", color: "blue" }));
   });
 
   it("asks afresh where to go from a page lost to someone else, rather than using the answer from when it opened", async () => {

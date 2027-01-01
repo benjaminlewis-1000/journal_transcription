@@ -9,6 +9,7 @@ import { FlagChoices, flagGroupColor, flagShowsStruck, LanguageSelect } from "./
 import { PageBand } from "./PageBand";
 import WholePage from "./WholePage";
 import { groupKey } from "../../utils/flagLayout";
+import { pageNumber } from "../../utils/pageNumber";
 
 /** The review screen switches to this layout below this width -- the
  * width the rest of the app (Mantine's "sm") treats as a phone. */
@@ -325,7 +326,7 @@ function Neighbor({ neighbor, where }: { neighbor: PageNeighbor | null | undefin
   return (
     <Box my="sm" data-testid={`neighbor-${where}`}>
       <Text size="xs" c="dimmed">
-        {where === "before" ? "End" : "Start"} of page {neighbor.page_seq}
+        {where === "before" ? "End" : "Start"} of page {pageNumber(neighbor.page_seq)}
         {note}
       </Text>
       <Text c="dimmed" fs="italic" style={TEXT_STYLE}>
