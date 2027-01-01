@@ -172,6 +172,11 @@ wins, sends the page text version each save is based on, and reports a
 409 instead of retrying it. Any other review-screen mutation's error path
 should go through `reportMutationError` so a 409 locks the page the same
 way. Release a page's lease with `releaseAfterSaves`, not directly.
+A save's answer also brings the page's date suggestions
+(`pages_review.review_date_candidates`, the same list the page comes
+with), so a date typed or fixed gets its suggestion at once. The screen
+takes them only from the newest save of the page on screen (`onSaved`'s
+`latest`); don't look for dates in the browser instead.
 
 **A review lease belongs to one browser window, not one person** (audit
 #21). Every request carries `X-Review-Window` (`REVIEW_WINDOW_ID` in
