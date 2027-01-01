@@ -1,6 +1,7 @@
 """backend/scripts/backup.py (host cron), with docker faked and zstd real."""
 import importlib.util
 import json
+import re
 import shutil
 import sqlite3
 import stat
@@ -94,7 +95,8 @@ def test_a_good_snapshot_is_kept_checked_and_old_ones_pruned(backup, monkeypatch
     kept = sorted(p.name for p in daily.glob("journal_*"))
     assert len(kept) == backup.DAILY_RETENTION
     newest = daily / kept[-1]
-    assert newest.name.startswith("journal_2026-") and newest.name != "journal_2026-11-09.sqlite.zst"
+    # Today's, just written: named for the date, whatever the year.
+    assert re.fullmatch(r"journal_\d{4}-\d{2}-\d{2}\.sqlite\.zst", newest.name) and newest.name != "journal_2026-11-09.sqlite.zst"
     restored = backup.STAGING_DIR / "restored.db"
     subprocess.run(["zstd", "-q", "-d", str(newest), "-o", str(restored)], check=True)
     assert backup.check_snapshot(restored) == {"pages": 3, "alembic_version": "d4f6b8a0c2e3"}
