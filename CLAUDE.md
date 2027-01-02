@@ -248,10 +248,15 @@ gated the same way.
 - Flag placement and line spacing are `utils/flagLayout.ts` and
   `utils/lineSpacing.ts`.
 
-A line's row (`ReviewLine.tsx`) is memoized, so every handler it gets must
-be the same function every render. That's why useLineEdits reads state
-through refs. `TranscriptionReview.test.tsx` fails if a click redraws
-more than its own rows, or a keystroke redraws anything.
+A line's row is memoized on both layouts (`ReviewLine.tsx`'s `Line` on a
+computer, `PhoneLine` in `PhoneReview.tsx`), so every prop it gets must be
+about that line alone or the same every render. So handlers are the same
+functions every render (useLineEdits reads state through refs; PhoneLine
+gets one `handlers` object, made once), and only the line holding the flag
+being decided is told which it is. `TranscriptionReview.test.tsx` fails if
+a click redraws more than its own rows or a keystroke redraws anything;
+`TranscriptionReview.phone.test.tsx` fails if a tap or a keystroke draws a
+line it doesn't change.
 
 **Split Review's line moves go through `moveLine`** (`SplitReview.tsx`,
 audit #18): the move shows at once and updates the scan by `scan_id`,
@@ -269,6 +274,9 @@ see `LanguagePicker.tsx`/`constants/languages.ts` (hardcoded list) and
 `constants/timezones.ts` (runtime-enumerated) for the two shapes this
 takes. Free text invites typos a dropdown can't produce, and a
 `searchable` Select scales fine even to large lists (400+ timezones).
+Mantine builds a Select's whole list with the box, hidden until it opens:
+one in something opened often, like a flag's choices, should build it on
+opening instead (`LanguageSelect`'s `comboboxProps`).
 
 ## Commands
 
