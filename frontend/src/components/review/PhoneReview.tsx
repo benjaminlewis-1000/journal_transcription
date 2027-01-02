@@ -530,6 +530,10 @@ export interface PhoneReviewProps {
 }
 
 const LOCKED_STYLE: React.CSSProperties = { pointerEvents: "none", opacity: 0.35, filter: "grayscale(1)" };
+// The bottom sheets (a flag's choices, a line's menu) slide in and out in
+// 0.15 s rather than Mantine's 0.25 s: every flag opens one, so a shorter
+// slide gets its choices there sooner (chosen 2027-01-02).
+export const SHEET_SLIDE = { duration: 150 };
 // How long a line gone to from the whole page stays tinted.
 export const FLASH_MS = 1500;
 
@@ -850,6 +854,7 @@ export default function PhoneReview(props: PhoneReviewProps) {
         position="bottom"
         // As tall as the choices, so the page stays in view above them.
         styles={{ content: { height: "auto", maxHeight: "85dvh" } }}
+        transitionProps={SHEET_SLIDE}
         trapFocus={false}
         title={active ? (active.lineN === null || !activeLine ? "Not in any line" : `Line ${active.lineN}`) : ""}
         data-testid="flag-sheet"
@@ -891,6 +896,7 @@ export default function PhoneReview(props: PhoneReviewProps) {
         onClose={() => setMenuLineN(null)}
         position="bottom"
         styles={{ content: { height: "auto", maxHeight: "85dvh" } }}
+        transitionProps={SHEET_SLIDE}
         trapFocus={false}
         title={menuLine ? `Line ${menuLine.n}` : ""}
       >

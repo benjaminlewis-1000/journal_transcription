@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import TranscriptionReview from "./TranscriptionReview";
 import { QUEUE_REFRESH_MS } from "../hooks/review/useReviewQueue";
 import { api, ReviewPage } from "../api/client";
-import { FLASH_MS, PHONE_QUERY, stripBand, zoomScrollFor } from "../components/review/PhoneReview";
+import { FLASH_MS, PHONE_QUERY, SHEET_SLIDE, stripBand, zoomScrollFor } from "../components/review/PhoneReview";
 import { lineAt, MAX_PAGE_ZOOM, pinchTo, ZOOM_STEP } from "../components/review/WholePage";
 import { boxInStrip } from "../components/review/PageBand";
 import { backClosesSettled } from "../hooks/useBackCloses";
@@ -655,6 +655,21 @@ describe("Flags on a phone", () => {
     await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
     await user.click(screen.getByText("wrld"));
     expect(within(await sheet()).getByText("Already decided")).toBeInTheDocument();
+  });
+
+  it("slides the choices, and a line's menu, in quicker than Mantine would", async () => {
+    await openPhonePage(PAGE);
+    const user = userEvent.setup();
+    const quicker = { transitionDuration: `${SHEET_SLIDE.duration}ms` };
+    expect(SHEET_SLIDE.duration).toBeLessThan(250);
+    await user.click(screen.getByText("wrld"));
+    await sheet();
+    expect(screen.getByRole("dialog")).toHaveStyle(quicker);
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "More for line 2" }));
+    await screen.findByTestId("line-menu");
+    expect(screen.getByRole("dialog")).toHaveStyle(quicker);
   });
 
   // A tap used to draw every line of the page again (2027-01-02: all 28 of
