@@ -105,6 +105,16 @@ export function languageName(code: string | null | undefined): string | null {
   return LANGUAGES.find((l) => l.value === code)?.label ?? code ?? null;
 }
 
+// Mantine builds a Select's whole list as soon as the box is drawn, hidden
+// until it opens. Every flag's choices have this box, so every flag opened
+// built all its languages (2027-01-02, on a phone-speed CPU: most of the
+// new pieces a tap made). Built when it opens instead, it's the same to
+// tap, click or type in. (With a keyboard, if Escape closes just the list
+// and the box keeps the focus, the first ↓ now only opens it again, and a
+// second picks out a language. In a flag's choices Escape closes the
+// choices themselves.)
+const BUILT_WHEN_OPENED = { keepMounted: false };
+
 /** Searchable, filter-as-you-type language picker -- selecting an option
  * both confirms it and fires `onSelect` right away (no separate confirm
  * button): there's nothing to double-check about which language was
@@ -135,6 +145,7 @@ export function LanguageSelect({
         if (code) onSelect(code);
       }}
       w={w}
+      comboboxProps={BUILT_WHEN_OPENED}
     />
   );
 }

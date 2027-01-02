@@ -139,6 +139,25 @@ describe.each<ChoiceSize>(["xs", "md"])("FlagChoices at size %s", (size) => {
   });
 });
 
+describe("FlagChoices' language box", () => {
+  // Built while closed, it made every flag's choices build all its
+  // languages, which was most of what opening them made on a phone.
+  it("builds its list only once it's opened", async () => {
+    show({ flags: [flag()] });
+    expect(screen.queryByText("Portuguese")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByPlaceholderText("Search language..."));
+    expect(await screen.findByText("Portuguese")).toBeInTheDocument();
+  });
+
+  it("picks a language from the keyboard too", async () => {
+    const onResolve = show({ flags: [flag()] });
+    const select = screen.getByPlaceholderText("Search language...");
+    await userEvent.click(select);
+    await userEvent.type(select, "Portug{ArrowDown}{Enter}");
+    expect(onResolve).toHaveBeenLastCalledWith(null, "pt");
+  });
+});
+
 describe("FlagChoices' A key", () => {
   it("accepts as it is while open, but not while typing in the box, nor once closed", async () => {
     const onResolve = show({ flags: [flag()] });
