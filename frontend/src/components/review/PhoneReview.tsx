@@ -1,5 +1,5 @@
 import { ActionIcon, Badge, Box, Button, Divider, Drawer, Group, Modal, Stack, Switch, Text, Textarea } from "@mantine/core";
-import { ReactNode, useEffect, useRef, useState } from "react";
+import { memo, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import type { DateCandidate, DateMarker, PageNeighbor, PageNeighbors, ReviewFlag, ReviewLine } from "../../api/client";
 import { DateChoices, dateChipLook } from "./DateChoices";
 import EmptyPageNote from "./EmptyPageNote";
@@ -317,6 +317,139 @@ function LineEditor({
   );
 }
 
+const NO_FLAGS: ReviewFlag[] = [];
+const NOTHING = () => undefined;
+
+/** The page's flags line by line. A line's list stays the same array from
+ * render to render while its flags do (deciding a flag gives only its own
+ * line a new list), so lines whose flags didn't change aren't drawn again
+ * (see PhoneLine). */
+function useFlagsByLine(flags: ReviewFlag[]): Map<number, ReviewFlag[]> {
+  const before = useRef<Map<number, ReviewFlag[]>>(new Map());
+  return useMemo(() => {
+    const byLine = new Map<number, ReviewFlag[]>();
+    for (const f of flags) {
+      const list = byLine.get(f.line);
+      if (list) list.push(f);
+      else byLine.set(f.line, [f]);
+    }
+    for (const [n, list] of byLine) {
+      const was = before.current.get(n);
+      if (was && was.length === list.length && was.every((f, i) => f === list[i])) byLine.set(n, was);
+    }
+    before.current = byLine;
+    return byLine;
+  }, [flags]);
+}
+
+/** What a line's row calls. Made once (see PhoneLine). */
+type LineHandlers = {
+  onTapFlag: (key: string) => void;
+  onStartEdit: (n: number, lineText: string, e: React.MouseEvent<HTMLElement>) => void;
+  onCommitEdit: (n: number) => void;
+  onStartLangTag: (n: number, text: string) => void;
+  onSelectLangTag: (n: number, text: string, code: string) => void;
+  onCancelLangTag: () => void;
+  onOpenMenu: (n: number) => void;
+  onZoom: (n: number) => void;
+};
+
+/** One line of the page: its handwriting (tapped, it's zoomed into), and
+ * under it its typed words and menu, or the box it's being typed in.
+ *
+ * Memoized, as the computer's line rows are (ReviewLine's Line). Measured
+ * 2027-01-02 with the CPU slowed to a phone's: tapping a flagged word drew
+ * all 28 lines of a page again, about 650 pieces, most of the wait for
+ * its choices. So every prop is about this line alone (`activeKey` is
+ * null unless the flag being decided is on it) or the same from render to
+ * render (`handlers`, the refs, the page's picture), and a tap draws only
+ * the lines it changes. TranscriptionReview.phone.test.tsx fails if it
+ * draws any other. */
+const PhoneLine = memo(function PhoneLine({
+  line,
+  layout,
+  lineFlags,
+  activeKey,
+  marker,
+  candidate,
+  isEditing,
+  langTagText,
+  flash,
+  imageUrl,
+  natural,
+  pitch,
+  cursorAtRef,
+  liveEditTextRef,
+  handlers,
+}: {
+  line: ReviewLine;
+  layout: LineLayout | undefined;
+  lineFlags: ReviewFlag[];
+  activeKey: string | null;
+  marker: DateMarker | null;
+  candidate: DateCandidate | null;
+  isEditing: boolean;
+  langTagText: string | null;
+  flash: boolean;
+  imageUrl: string;
+  natural: { w: number; h: number } | null;
+  pitch: number | null;
+  cursorAtRef: React.MutableRefObject<number | null>;
+  liveEditTextRef: React.MutableRefObject<string | null>;
+  handlers: LineHandlers;
+}) {
+  return (
+    // The scroll margin keeps a line scrolled to clear of the bars at the top.
+    <Box
+      data-testid={`phone-line-${line.n}`}
+      data-phone-line
+      data-flash={flash ? "" : undefined}
+      style={{
+        scrollMarginTop: 110,
+        borderRadius: 4,
+        transition: "background-color 600ms",
+        background: flash ? "var(--mantine-color-blue-1)" : undefined,
+      }}
+    >
+      {line.y !== null && natural && pitch ? (
+        <Box onClick={() => handlers.onZoom(line.n)} style={{ cursor: "zoom-in" }} aria-label={`Zoom into line ${line.n}`}>
+          <LineStrip imageUrl={imageUrl} natural={natural} y={line.y} pitch={pitch} flags={lineFlags} activeFlagId={activeKey} lineN={line.n} />
+        </Box>
+      ) : null}
+      {isEditing ? (
+        <LineEditor
+          line={line}
+          cursorAt={cursorAtRef.current}
+          liveEditTextRef={liveEditTextRef}
+          langTagText={langTagText}
+          onCommit={() => handlers.onCommitEdit(line.n)}
+          onStartLangTag={(text) => handlers.onStartLangTag(line.n, text)}
+          onSelectLangTag={(text, code) => handlers.onSelectLangTag(line.n, text, code)}
+          onCancelLangTag={handlers.onCancelLangTag}
+        />
+      ) : (
+        <Group wrap="nowrap" align="flex-start" gap={4}>
+          <Box style={{ flex: 1, minWidth: 0 }}>
+            <TypedLine
+              line={line}
+              layout={layout}
+              activeFlagId={activeKey}
+              marker={marker}
+              candidate={candidate}
+              onTapFlag={handlers.onTapFlag}
+              onTapText={(e) => handlers.onStartEdit(line.n, line.text, e)}
+              onTapDate={() => handlers.onOpenMenu(line.n)}
+            />
+          </Box>
+          <ActionIcon variant="subtle" color="gray" size="lg" aria-label={`More for line ${line.n}`} onClick={() => handlers.onOpenMenu(line.n)}>
+            ⋯
+          </ActionIcon>
+        </Group>
+      )}
+    </Box>
+  );
+});
+
 /** The end of the page before, or the start of the page after: there for
  * context, not part of this page. */
 function Neighbor({ neighbor, where }: { neighbor: PageNeighbor | null | undefined; where: "before" | "after" }) {
@@ -474,6 +607,29 @@ export default function PhoneReview(props: PhoneReviewProps) {
   const [menuLineN, setMenuLineN] = useState<number | null>(null);
   const menuLine = lines.find((l) => l.n === menuLineN) ?? null;
 
+  // What each line's row calls (see PhoneLine): made once, reaching the
+  // screen's handlers of the moment through a ref, so a line is never drawn
+  // again just for being handed a new function.
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const [lineHandlers] = useState<LineHandlers>(() => ({
+    onTapFlag: (key) => propsRef.current.onSetActiveGroup(key),
+    onStartEdit: (n, lineText, e) => {
+      cursorAtRef.current = clickedCharIndex(e, lineText);
+      propsRef.current.onStartEdit(n, lineText, e);
+    },
+    onCommitEdit: (n) => propsRef.current.onCommitEdit(n),
+    onStartLangTag: (n, text) => propsRef.current.onStartLangTag(n, text),
+    onSelectLangTag: (n, text, code) => propsRef.current.onSelectLangTag(n, text, code),
+    onCancelLangTag: () => propsRef.current.onCancelLangTag(),
+    onOpenMenu: setMenuLineN,
+    onZoom: setZoomLineN,
+  }));
+  const flagsByLine = useFlagsByLine(flags);
+  // The lines holding the flag being decided: only they are told which it is.
+  const activeIds = props.activeFlagId?.split("+") ?? [];
+  const activeLineNs = new Set(flags.filter((f) => activeIds.includes(f.id)).map((f) => f.line));
+
   // Back (Android's gesture, an iPhone's swipe from the edge) closes
   // whichever of these is open rather than leaving the screen. Back while
   // typing finishes the line, as Done does (Android's first back only
@@ -496,52 +652,6 @@ export default function PhoneReview(props: PhoneReviewProps) {
   };
   // Lines with a detected date nobody has confirmed or turned down yet.
   const openDateLines = lines.filter((line) => dateOf(line).candidate !== null);
-  // `interactive` false: shown for reading only (the zoomed line).
-  const typed = (line: ReviewLine, interactive = true) => {
-    if (interactive && props.editingLineN === line.n) {
-      return (
-        <LineEditor
-          line={line}
-          cursorAt={cursorAtRef.current}
-          liveEditTextRef={props.liveEditTextRef}
-          langTagText={props.langTagPrompt?.lineN === line.n ? props.langTagPrompt.text : null}
-          onCommit={() => props.onCommitEdit(line.n)}
-          onStartLangTag={(text) => props.onStartLangTag(line.n, text)}
-          onSelectLangTag={(text, code) => props.onSelectLangTag(line.n, text, code)}
-          onCancelLangTag={props.onCancelLangTag}
-        />
-      );
-    }
-    const { marker, candidate } = dateOf(line);
-    const typedLine = (
-      <TypedLine
-        line={line}
-        layout={props.lineLayout.get(line.n)}
-        activeFlagId={props.activeFlagId}
-        marker={marker}
-        candidate={candidate}
-        onTapFlag={interactive ? props.onSetActiveGroup : () => undefined}
-        onTapText={
-          interactive
-            ? (e) => {
-                cursorAtRef.current = clickedCharIndex(e, line.text);
-                props.onStartEdit(line.n, line.text, e);
-              }
-            : undefined
-        }
-        onTapDate={interactive ? () => setMenuLineN(line.n) : undefined}
-      />
-    );
-    if (!interactive) return typedLine;
-    return (
-      <Group wrap="nowrap" align="flex-start" gap={4}>
-        <Box style={{ flex: 1, minWidth: 0 }}>{typedLine}</Box>
-        <ActionIcon variant="subtle" color="gray" size="lg" aria-label={`More for line ${line.n}`} onClick={() => setMenuLineN(line.n)}>
-          ⋯
-        </ActionIcon>
-      </Group>
-    );
-  };
 
   const zoomed = (line: ReviewLine, centerOn: ReviewFlag[], openOnly: boolean) => (
     <Box
@@ -630,26 +740,23 @@ export default function PhoneReview(props: PhoneReviewProps) {
         )}
         <Stack gap={12} mt="xs">
           {lines.map((line) => (
-            // The scroll margin keeps a line scrolled to clear of the bars at the top.
-            <Box
+            <PhoneLine
               key={line.n}
-              data-testid={`phone-line-${line.n}`}
-              data-phone-line
-              data-flash={flashLineN === line.n ? "" : undefined}
-              style={{
-                scrollMarginTop: 110,
-                borderRadius: 4,
-                transition: "background-color 600ms",
-                background: flashLineN === line.n ? "var(--mantine-color-blue-1)" : undefined,
-              }}
-            >
-              {line.y !== null && natural && pitch ? (
-                <Box onClick={() => setZoomLineN(line.n)} style={{ cursor: "zoom-in" }} aria-label={`Zoom into line ${line.n}`}>
-                  {strip(line)}
-                </Box>
-              ) : null}
-              {typed(line)}
-            </Box>
+              line={line}
+              layout={props.lineLayout.get(line.n)}
+              lineFlags={flagsByLine.get(line.n) ?? NO_FLAGS}
+              activeKey={activeLineNs.has(line.n) ? props.activeFlagId : null}
+              {...dateOf(line)}
+              isEditing={props.editingLineN === line.n}
+              langTagText={props.langTagPrompt?.lineN === line.n ? props.langTagPrompt.text : null}
+              flash={flashLineN === line.n}
+              imageUrl={props.imageUrl}
+              natural={natural}
+              pitch={pitch}
+              cursorAtRef={cursorAtRef}
+              liveEditTextRef={props.liveEditTextRef}
+              handlers={lineHandlers}
+            />
           ))}
         </Stack>
         <Neighbor neighbor={props.around?.next} where="after" />
@@ -853,7 +960,16 @@ export default function PhoneReview(props: PhoneReviewProps) {
         {zoomLine && (
           <>
             {zoomed(zoomLine, flags.filter((f) => f.line === zoomLine.n), true)}
-            <Box mt="md">{typed(zoomLine, false)}</Box>
+            {/* For reading only: nothing here opens or edits anything. */}
+            <Box mt="md">
+              <TypedLine
+                line={zoomLine}
+                layout={props.lineLayout.get(zoomLine.n)}
+                activeFlagId={props.activeFlagId}
+                {...dateOf(zoomLine)}
+                onTapFlag={NOTHING}
+              />
+            </Box>
           </>
         )}
       </Modal>

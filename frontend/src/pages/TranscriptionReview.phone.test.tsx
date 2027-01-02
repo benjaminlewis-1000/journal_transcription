@@ -15,6 +15,20 @@ import { MemoryRouter, Route, Routes } from "react-router-dom";
 
 vi.mock("../api/client");
 vi.mock("../hooks/useActivityHeartbeat", () => ({ useActivityHeartbeat: () => undefined }));
+// Counts each time a band of the page picture is drawn, by its test id:
+// every line with a place on the picture draws its strip ("strip-3"), and
+// a flag's choices draw the line zoomed in ("strip-3-zoomed").
+const bandDrawn = vi.hoisted(() => vi.fn());
+vi.mock("../components/review/PageBand", async (importOriginal) => {
+  const real = await importOriginal<typeof import("../components/review/PageBand")>();
+  return {
+    ...real,
+    PageBand: ((props: Parameters<typeof real.PageBand>[0]) => {
+      bandDrawn(props.testId);
+      return real.PageBand(props);
+    }) as typeof real.PageBand,
+  };
+});
 // Which page comes next is the server's answer (api.reviewNext): here, the
 // next free page of the mocked queue.
 beforeEach(() => {
@@ -641,6 +655,67 @@ describe("Flags on a phone", () => {
     await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
     await user.click(screen.getByText("wrld"));
     expect(within(await sheet()).getByText("Already decided")).toBeInTheDocument();
+  });
+
+  // A tap used to draw every line of the page again (2027-01-02: all 28 of
+  // a page's, about 650 pieces, with the CPU slowed to a phone's), most of
+  // the wait for a flag's choices. Each line is memoized now, as on the
+  // computer, so a tap draws only the lines it changes.
+  const TWELVE_LINES: ReviewPage = {
+    ...PAGE,
+    lines: Array.from({ length: 12 }, (_, i) => ({
+      n: i + 1,
+      text: i === 2 ? "Hello wrld" : `plain line ${i + 1}`,
+      new_paragraph: i === 0,
+      y: 100 * (i + 1),
+    })),
+    flags: [
+      { ...PAGE.flags[0], line: 3, bbox: { x0: 300, y0: 290, x1: 450, y1: 380 } },
+      { ...PAGE.flags[0], id: "f2", line: 9, text: "plain", alts: ["plainer"], bbox: { x0: 0, y0: 890, x1: 200, y1: 980 } },
+    ],
+  };
+  const drawn = () => new Set(bandDrawn.mock.calls.map(([testId]) => testId));
+
+  it("draws again only the lines a tap changes, not all twelve", async () => {
+    await openPhonePage(TWELVE_LINES);
+    await waitFor(() => expect(api.pageNeighbors).toHaveBeenCalled());
+    await waitFor(() => expect(api.listPictures).toHaveBeenCalled());
+    const user = userEvent.setup();
+
+    bandDrawn.mockClear();
+    await user.click(screen.getByText("wrld"));
+    await sheet();
+    expect(drawn()).toEqual(new Set(["strip-3", "strip-3-zoomed"]));
+
+    bandDrawn.mockClear();
+    await user.click(within(await sheet()).getByRole("button", { name: "Next ▶" }));
+    await waitFor(() => expect(sheetTitle()).toBe("Line 9"));
+    expect(drawn()).toEqual(new Set(["strip-3", "strip-9", "strip-9-zoomed"]));
+
+    bandDrawn.mockClear();
+    await user.click(within(await sheet()).getByRole("button", { name: "Accept as-is" }));
+    await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
+    expect(drawn()).toEqual(new Set(["strip-9"]));
+
+    bandDrawn.mockClear();
+    await user.click(screen.getByRole("button", { name: "Next flag" }));
+    await waitFor(() => expect(sheetTitle()).toBe("Line 3"));
+    expect(drawn()).toEqual(new Set(["strip-3", "strip-3-zoomed"]));
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.queryByTestId("flag-sheet-body")).not.toBeInTheDocument());
+
+    bandDrawn.mockClear();
+    await user.click(screen.getByText("plain line 6"));
+    const box = await screen.findByRole("textbox", { name: "Line 6" });
+    expect(drawn()).toEqual(new Set(["strip-6"]));
+
+    // Typing goes to the box alone: nothing is drawn again.
+    bandDrawn.mockClear();
+    await user.type(box, " more");
+    expect(bandDrawn).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: "Done" }));
+    expect(screen.getByTestId("typed-6")).toHaveTextContent("plain line 6 more");
+    expect(drawn()).toEqual(new Set(["strip-6"]));
   });
 });
 
